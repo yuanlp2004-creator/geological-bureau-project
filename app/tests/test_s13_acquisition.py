@@ -308,8 +308,25 @@ def test_s13_published_method_binding_makes_completed_sample_available_to_s16(tm
             ).lastrowid
         )
 
-    method_option = next(item for item in service.options()["methods"] if item["method_id"] == method_id)
-    assert method_option == {"method_id": method_id, "method_version": 3, "name": "S13-S16 方法", 'conditions': {}}
+        historical_id = db.execute(
+            "INSERT INTO methods(name, work_type, status, current_version, created_at, updated_at) "
+            "VALUES ('A 历史方法', 'spectral', 'deleted', 1, ?, ?)",
+            (now, now),
+        ).lastrowid
+        db.executemany(
+            "INSERT INTO method_versions(method_id, version, state, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            [
+                (method_id, 2, "published", '{"conditions":{"frame_count":12}}', now),
+                (method_id, 4, "draft", '{}', now),
+                (historical_id, 1, "published", '{}', now),
+            ],
+        )
+
+    assert service.options()["methods"] == [
+        {"method_id": method_id, "method_version": 3, "name": "S13-S16 方法", "conditions": {}},
+        {"method_id": method_id, "method_version": 2, "name": "S13-S16 方法", "conditions": {"frame_count": 12}},
+        {"method_id": historical_id, "method_version": 1, "name": "A 历史方法", "conditions": {}},
+    ]
 
     task = service.create_task(
         {

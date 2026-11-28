@@ -1,4 +1,4 @@
-import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { OpenLegacyFile, type LegacyOpened } from '../../components/OpenLegacyFile'
 import { calculationProfileLabel } from '../../components/calculationProfile'
 import {
   BarChart3,
@@ -28,8 +28,13 @@ import { AnalysisStandards } from './AnalysisStandards'
 import { active, AnalysisView, Props, statusLabels } from './analysisView'
 import { useWorkbenchVisit } from '../../stores/workbenchStore'
 import { availableId, restoreAnalysisSelection } from '../../stores/workbenchRestore'
+import { useAnalysisOptions } from './useAnalysisOptions'
 
-export function AnalysisPage({
+export function AnalysisPage(props: Props) {
+  return <AnalysisWorkspace key={JSON.stringify([props.token, props.userId, props.permissionsKey, props.methodVersionId])} {...props} />
+}
+
+function AnalysisWorkspace({
   token,
   userId,
   permissionsKey,
@@ -48,7 +53,7 @@ export function AnalysisPage({
   onCurrentRunChange,
   onToast
 }: Props) {
-  const [options, setOptions] = useState<AnalysisOptions | null>(null)
+  const { data: options, error: optionsError, loadOptions, saveOutputDefaults } = useAnalysisOptions(token)
   const [runs, setRuns] = useState<AnalysisRun[]>([])
   const [selected, setSelected] = useState<AnalysisRun | null>(null)
   useEffect(() => { if (selected) onCurrentRunChange?.(selected) }, [selected, onCurrentRunChange])
@@ -119,7 +124,7 @@ export function AnalysisPage({
     const valid = () => current() && request.valid()
     setBusy(true)
     try {
-      const [nextOptions, nextRuns] = await Promise.all([api.analysisOptions(token), api.analysisRuns(token)])
+      const nextRuns = await api.analysisRuns(token)
       if (!valid()) return
       const runIds = nextRuns.map(run => run.id)
       let id = availableId(runIds, request.peek()?.selectedRunId)
@@ -138,7 +143,6 @@ export function AnalysisPage({
       if (!valid()) return
       const snapshot = request.consume()
       const restored = restoreAnalysisSelection(snapshot, runIds, detail, externalView.current)
-      setOptions(nextOptions)
       setRuns(nextRuns.filter(run => runIds.includes(run.id)))
       setSpectrumRevision(value => value + 1)
       if (detail) update(detail)
@@ -161,14 +165,17 @@ export function AnalysisPage({
 
   const grouped = useMemo(() => {
     const groups = new Map<number, AnalysisOptions['samples']>()
-    for (const sample of options?.samples ?? [])
-      groups.set(sample.acquisition_task_id, [...(groups.get(sample.acquisition_task_id) ?? []), sample])
+    for (const sample of options?.samples ?? []) {
+      const group = groups.get(sample.acquisition_task_id)
+      if (group) group.push(sample)
+      else groups.set(sample.acquisition_task_id, [sample])
+    }
     return [...groups.values()]
   }, [options])
 
   const create = async (event: FormEvent) => {
     event.preventDefault()
-    if (busy) return
+    if (busy || !options) return
     const reject = (message: string) => {
       setCreateError(message)
       onToast(message)
@@ -177,7 +184,7 @@ export function AnalysisPage({
     if (!reportInvalidNumericInput(event.currentTarget)) return reject('请先修正慢进超时（秒）的无效数值')
     if (!sampleIds.length) return reject('请至少选择一个已完成采集样品')
     setCreateError(null)
-    const methodVersionId = options?.samples.find((sample) => sampleIds.includes(sample.id))?.method_version_id
+    const methodVersionId = options.samples.find((sample) => sampleIds.includes(sample.id))?.method_version_id
     const created = await mutate(
       () =>
         api.createAnalysisRun(token, {
@@ -217,12 +224,15 @@ export function AnalysisPage({
     const valid = ticket()
     setBusy(true)
     const work = (async () => {
+      const measurementOptions = measurement ? await loadOptions() : null
+      if (!valid() || (measurement && !measurementOptions) || (measurement === 'advance' && cancelIntent.current)) return false
+      const preferences = measurementOptions?.preferences
       let next = await operation()
       if (!valid()) return false
       update(next)
       while (measurement === 'advance' && !cancelIntent.current && !next.slow_mode && next.status === 'running' && valid()) {
-        if (options?.preferences?.look_band && options.preferences.wait_time_ms>0)
-          await new Promise(resolve => window.setTimeout(resolve,options.preferences!.wait_time_ms))
+        if (preferences?.look_band && preferences.wait_time_ms > 0)
+          await new Promise(resolve => window.setTimeout(resolve, preferences.wait_time_ms))
         if (!valid() || cancelIntent.current)break
         next = await api.stepAnalysisRun(token, next.id)
         if (!valid()) return false
@@ -372,16 +382,49 @@ export function AnalysisPage({
     try {
       const result = await api.importLegacyAnalysisSources(token, ids, method)
       if (!valid()) return
-      const next = await api.analysisOptions(token)
-      if (!valid()) return
-      setOptions(next)
       setSampleIds(result.sample_ids)
       setProfile('legacy_2_0_2')
-      onToast('旧样品已按确切方法适配，请建立分析运行；源文件保持只读')
+      const next = await loadOptions('after-import')
+      if (valid() && next) onToast('旧样品已按确切方法适配，请建立分析运行；源文件保持只读')
     } catch (error) {
       if (valid()) onToast(error instanceof Error ? error.message : '旧样品适配失败')
     } finally {
       if (valid()) setBusy(false)
+    }
+  }
+
+  const openLegacy = async (result: LegacyOpened) => {
+    const valid = ticket()
+    const ids = result.records?.filter(record => record.sample_no > 0 && Boolean(record.sample_name?.trim())).map(record => record.id) ?? result.record_ids
+    setLegacyIds(ids)
+    if (!ids.length) {
+      setOpenedLegacy(value => value + 1)
+      onToast('文件已保存，但没有可直接分析的已编号样品，请核对样号')
+      return
+    }
+    if (!canExecute) return
+    setManager('setup')
+    try {
+      const next = await loadOptions('after-import')
+      if (!valid() || !next) return
+      const candidates = next.method_versions.filter(method => method.calculation_profile === 'legacy_2_0_2')
+      const method = candidates.find(method => method.method_version_id === legacyMethod) ?? (candidates.length === 1 ? candidates[0] : null)
+      if (!method) {
+        setOpenedLegacy(value => value + 1)
+        onToast('文件已保存，请选择对应方法，随后自动接入分析')
+        return
+      }
+      const adapted = await api.importLegacyAnalysisSources(token, ids, method.method_version_id)
+      if (!valid()) return
+      setLegacyMethod(method.method_version_id)
+      setSampleIds(adapted.sample_ids)
+      setProfile('legacy_2_0_2')
+      const refreshed = await loadOptions('after-import')
+      if (valid() && refreshed) onToast('旧样品已打开并接入准备分析')
+    } catch (error) {
+      if (!valid()) return
+      setOpenedLegacy(value => value + 1)
+      throw error
     }
   }
 
@@ -405,6 +448,19 @@ export function AnalysisPage({
   const span = Math.max(1, (chart[chart.length - 1]?.point_index ?? minPoint + 1) - minPoint)
   const requestedView = selected ? (viewByRun[selected.id] ?? (selected.status === 'completed' && initialView === 'raw' ? 'curve' : initialView)) : initialView
   const currentView = requestedView === 'quality' ? 'curve' : requestedView
+  const showRawOptions = Boolean(selected && manager === 'review' && currentView === 'raw')
+  const reviewNeedsOptions = manager === 'review' && (showRawOptions || !runs.length)
+  const requestOptions = useCallback(() => { void loadOptions().catch(() => {}) }, [loadOptions])
+  const refreshOptions = useCallback(() => { void loadOptions('refresh').catch(() => {}) }, [loadOptions])
+  useEffect(() => {
+    if (loadedVisit === visit && (manager === 'setup' || reviewNeedsOptions)) refreshOptions()
+  }, [loadedVisit, manager, refreshOptions, reviewNeedsOptions, visit])
+  const optionsStatus = optionsError
+    ? <div className="auth-error" role="alert">
+        <span>无法读取分析选项。{optionsError}</span>
+        <button type="button" className="secondary-button" onClick={refreshOptions}>重新读取分析选项</button>
+      </div>
+    : !options && <p role="status">正在读取分析选项…</p>
   const curveLine = selected?.curves.lines.find((item) => item.line_id === lineByRun[selected.id]) ?? selected?.curves.lines[0]
   const curveLineId = curveLine?.line_id
   useLayoutEffect(() => {
@@ -512,9 +568,11 @@ export function AnalysisPage({
             // The anchored forms share one area; closing a form retains its mounted draft.
             event.currentTarget.querySelectorAll<HTMLButtonElement>('button.disclosure-toggle[aria-expanded="true"]')
               .forEach((other) => { if (other !== toggle) other.click() })
+            if (manager === 'review' && !showRawOptions) refreshOptions()
           }}>
             <FormDisclosure title="旧 CDT/CMT 再分析" hasItems={!openedLegacy} objectKey={openedLegacy ? `opened-${openedLegacy}` : selected?.id}>
-              <section className="surface analysis-legacy-import">
+              {optionsStatus}
+              {options && <section className="surface analysis-legacy-import">
                 <p>打开样品文件，选择对应的已保存兼容算法方法；完整重复组校验通过后自动接入分析。</p>
                 <select
                   aria-label="旧样品分析方法"
@@ -554,7 +612,7 @@ export function AnalysisPage({
                 >
                   适配所选旧样品
                 </button>
-              </section>
+              </section>}
             </FormDisclosure>
             <FormDisclosure
               title="建立分析运行"
@@ -562,7 +620,8 @@ export function AnalysisPage({
               hasItems={Boolean(runs.length)}
               objectKey={selected?.id}
             >
-              <AnalysisRunForm
+              {optionsStatus}
+              {options && <AnalysisRunForm
                 create={create}
                 name={name}
                 setName={setName}
@@ -577,7 +636,7 @@ export function AnalysisPage({
                 toggleSample={toggleSample}
                 busy={busy}
                 canExecute={canExecute}
-              />
+              />}
             </FormDisclosure>
           </div>
           {selected && (
@@ -667,7 +726,8 @@ export function AnalysisPage({
                 <AnalysisRawResults
                   selected={selected}
                 />
-                {selected.status==='completed' && <IntensityOutput key={selected.id} token={token} runId={selected.id} defaults={options?.intensity_output_defaults}
+                {optionsStatus}
+                {selected.status==='completed' && options && <IntensityOutput key={selected.id} token={token} runId={selected.id} defaults={options.intensity_output_defaults}
                   canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute} onToast={onToast}/>}
                 </div>
               )}
@@ -748,28 +808,15 @@ export function AnalysisPage({
       <section className="analysis-hero">
         <div className="analysis-title"><span className="analysis-title-icon"><BarChart3 className="page-title-glyph" size={22} strokeWidth={1.75} aria-hidden="true" /></span><div><h1>样品分析</h1></div></div>
         <div className="analysis-header-actions file-actions">
-          <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="analysis" label="打开样品文件" disabled={busy || active.has(selected?.status ?? '')} onOpened={async result => {
-            const ids = result.records?.filter(record => record.sample_no > 0 && Boolean(record.sample_name?.trim())).map(record => record.id) ?? result.record_ids
-            setLegacyIds(ids)
-            const next = await api.analysisOptions(token)
-            setOptions(next)
-            if (!ids.length) { setOpenedLegacy(value => value + 1); onToast('文件已保存，但没有可直接分析的已编号样品，请核对样号'); return }
-            const candidates = next.method_versions.filter(method => method.calculation_profile === 'legacy_2_0_2')
-            const method = candidates.find(method => method.method_version_id === legacyMethod) ?? (candidates.length === 1 ? candidates[0] : null)
-            if (!method) { setOpenedLegacy(value => value + 1); setManager('setup'); onToast('文件已保存，请选择对应方法，随后自动接入分析'); return }
-            const adapted = await api.importLegacyAnalysisSources(token, ids, method.method_version_id)
-            setLegacyMethod(method.method_version_id); setSampleIds(adapted.sample_ids); setProfile('legacy_2_0_2')
-            setOptions(await api.analysisOptions(token))
-            setManager('setup')
-            onToast('旧样品已打开并接入准备分析')
-          }}/><select aria-label="选择分析批次" value={selected?.id ?? ''} disabled={busy || active.has(selected?.status ?? '')} onChange={event => { const run = runs.find(item => item.id === Number(event.target.value)); if (run) void choose(run) }}>
+          <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="analysis" label="打开样品文件" disabled={busy || active.has(selected?.status ?? '')} onOpened={openLegacy}/><select aria-label="选择分析批次" value={selected?.id ?? ''} disabled={busy || active.has(selected?.status ?? '')} onChange={event => { const run = runs.find(item => item.id === Number(event.target.value)); if (run) void choose(run) }}>
             <option value="">选择分析批次</option>{runs.map(run => <option key={run.id} value={run.id}>{run.name} · {statusLabels[run.status]}</option>)}
           </select></div>
       </section>
       <AnalysisDesk key={selected?.id ?? 'empty'} token={token} run={selected} canSaveMethod={canSaveMethod} canPrint={canPrint} canExecute={canExecute}
         information={information}
         revision={spectrumRevision}
-        sampleSources={grouped}
+        sampleSources={options?.samples}
+        sampleNamesOptionsStatus={!options && optionsStatus} onRequestSampleNames={requestOptions}
         repeatDefaults={options?.method_versions.find(method => method.method_version_id === selected?.method_version_id)?.repeat_defaults}
         onSaveSampleNames={saveSampleNames} onShowRail={() => setRailCollapsed(false)}
         onReview={() => { changeView(selected?.status === 'completed' ? 'curve' : 'raw'); setManager('review') }}
@@ -795,7 +842,7 @@ export function AnalysisPage({
           key={selected.id} token={token} runId={selected.id} runName={selected.name} defaults={options?.intensity_output_defaults}
           canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute}
           onClose={() => setCalculationRunId(null)}
-          onDefaultsSaved={defaults => setOptions(current => current && { ...current, intensity_output_defaults: defaults })}
+          onDefaultsSaved={saveOutputDefaults}
           onConfirm={() => {
             setCalculationRunId(null)
             changeView('curve')

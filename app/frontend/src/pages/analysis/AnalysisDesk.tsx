@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, saveFile, type AcquisitionTask, type AnalysisRun, type SpectrumRecord } from '../../api'
 import { getAnalysisSpectrum, printAnalysisSpectrum, previewDailyCalibration, saveDailyCalibration, type AnalysisRepeatDefaults, type AnalysisSampleNumber, type AnalysisSampleOption, type AnalysisSpectrum, type CalibrationPreview } from '../../api/analysis'
 import { SpectrumInspector, type SpectrumViewRange } from '../../components/SpectrumInspector'
@@ -21,8 +21,10 @@ type Props = {
   token: string; run: AnalysisRun | null; canSaveMethod: boolean; canPrint: boolean; canExecute: boolean
   busy: boolean; railCollapsed: boolean; paused: boolean
   revision: number
-  sampleSources: AnalysisSampleOption[][]
+  sampleSources?: AnalysisSampleOption[]
   repeatDefaults?: AnalysisRepeatDefaults
+  sampleNamesOptionsStatus: ReactNode
+  onRequestSampleNames: () => void
   onSaveSampleNames: (ids: number[], numbering: AnalysisSampleNumber[] | null) => Promise<boolean>
   onShowRail: () => void; onReview: () => void
   onHideRail: () => void; onPrepare: () => void; onStart: () => void; onPause: () => void; onClose: () => void
@@ -57,20 +59,29 @@ export function AnalysisDesk(p: Props) {
   const running = run?.status === 'running' && !p.paused
   const navigationLocked = running || p.busy
   const sampleNavigationLocked = recordLocked || navigationLocked
-  const sourcesById = new Map(p.sampleSources.flatMap(group => group.map(item => [item.id, item] as const)))
+  const runSources = useMemo(() => new Map(run?.sample_sources?.map(item => [item.id, item])), [run?.sample_sources])
+  const optionSources = useMemo(() => new Map(p.sampleSources?.map(item => [item.id, item])), [p.sampleSources])
+  const activeTaskSources = useMemo(() => new Map(task?.samples?.map(item => [item.id, item])), [task?.samples])
   const numbering = run?.input_snapshot?.sample_numbering
   const recordIds = numbering?.source_sample_ids ?? run?.samples.map(item => item.acquisition_sample_id) ?? []
-  const qcManagementPositions = new Set(numbering ? [] : run?.quality?.latest_snapshot?.groups
-    .filter(group => group.management_sample === true).flatMap(group => group.members.map(member => member.sample_position)))
+  const qcGroups = numbering ? undefined : run?.quality?.latest_snapshot?.groups
+  const qcByPosition = useMemo(() => new Map(qcGroups?.flatMap(group =>
+    group.members.map(member => [member.sample_position, group] as const))), [qcGroups])
   const samplePositionById = new Map(run?.samples.map(item => [item.acquisition_sample_id, item.position]))
-  const roleEvidenceFor = (id: number): SampleRoleEvidence => {
-    const origin = sourcesById.get(id)
-    const taskId = origin?.acquisition_task_id ?? (active?.acquisition_sample_id === id ? source?.task_id : undefined)
+  const taskIdFor = (id: number) => {
     const position = samplePositionById.get(id)
+    return runSources.get(id)?.task_id ?? optionSources.get(id)?.acquisition_task_id ?? activeTaskSources.get(id)?.task_id
+      ?? (position === undefined ? undefined : qcByPosition.get(position)?.acquisition_task_id)
+      ?? (source?.id === `sample:${id}` ? source.task_id : undefined)
+  }
+  const roleEvidenceFor = (id: number): SampleRoleEvidence => {
+    const taskId = taskIdFor(id)
+    const position = samplePositionById.get(id)
+    const group = position === undefined ? undefined : qcByPosition.get(position)
     return {
-      explicitManagementTask: taskId != null && managementTaskIds.has(taskId),
-      qualityManagementSample: position !== undefined && qcManagementPositions.has(position),
-      sourceKind: acquisitionSourceKind(origin),
+      explicitManagementTask: runSources.get(id)?.management_sample ?? (taskId != null && managementTaskIds.has(taskId)),
+      qualityManagementSample: group?.management_sample,
+      sourceKind: acquisitionSourceKind(runSources.get(id) ?? optionSources.get(id) ?? activeTaskSources.get(id) ?? group),
       sampleNumbering: !!numbering,
     }
   }
@@ -84,7 +95,7 @@ export function AnalysisDesk(p: Props) {
       groupNumbers.set(item.position, numbering.entries.slice(0, frozenPosition + 1).filter(entry => entry.repeats > 0).length)
       continue
     }
-    const taskId = sourcesById.get(item.acquisition_sample_id)?.acquisition_task_id
+    const taskId = taskIdFor(item.acquisition_sample_id)
     const previous = initialEntries[initialEntries.length - 1]
     if (taskId !== undefined && taskId === previousTask && item.sample_name && previous?.name === item.sample_name) previous.repeats++
     else {
@@ -94,7 +105,10 @@ export function AnalysisDesk(p: Props) {
     previousTask = taskId
     groupNumbers.set(item.position, validSamples)
   }
-  const inputNames = () => setDialog('names')
+  const inputNames = () => {
+    p.onRequestSampleNames()
+    setDialog('names')
+  }
   const namesDisabled = !run || !p.canExecute || p.busy || ['running', 'paused'].includes(run.status)
   useEffect(() => {
     let live = true
@@ -309,11 +323,13 @@ export function AnalysisDesk(p: Props) {
           emptyText={loading ? '正在读取分析谱图…' : error ? '谱图读取失败，请重试' : '打开样品文件或建立分析运行后显示谱图'} />
       </section>
     </div>
-    {dialog === 'names' && run && <AnalysisSampleNamesDialog token={token}
-      initialEntries={numbering?.entries ?? (validSamples ? initialEntries : [])} repeatDefaults={p.repeatDefaults}
-      methodStandardNames={methodStandardNames} bandEvidence={recordIds.map(roleEvidenceFor)}
-      capacity={recordIds.length} busy={namesDisabled} onSave={entries => p.onSaveSampleNames(recordIds, entries)}
-      onClose={() => setDialog(null)} />}
+    {dialog === 'names' && run && (p.sampleNamesOptionsStatus
+      ? <ViewerDialog title="输入样号" onClose={() => setDialog(null)}>{p.sampleNamesOptionsStatus}</ViewerDialog>
+      : <AnalysisSampleNamesDialog token={token}
+          initialEntries={numbering?.entries ?? (validSamples ? initialEntries : [])} repeatDefaults={p.repeatDefaults}
+          methodStandardNames={methodStandardNames} bandEvidence={recordIds.map(roleEvidenceFor)}
+          capacity={recordIds.length} busy={namesDisabled} onSave={entries => p.onSaveSampleNames(recordIds, entries)}
+          onClose={() => setDialog(null)} />)}
     {dialog === 'calibration' && <ViewerDialog title={scope === 'reference' ? '校参考线' : '校正谱线'} onClose={() => setDialog(null)}>
       {calibrating && <p role="status">正在处理谱线位置…</p>}
       <div className="viewer-dialog-fields"><label>位置来源<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="measured">本次实测位置</option><option value="stored">还原原方法保存位置</option><option value="theoretical">复位理论位置</option></select></label></div>

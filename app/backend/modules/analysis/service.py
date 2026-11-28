@@ -195,23 +195,11 @@ class AnalysisService:
             }
 
     def options(self) -> dict[str, Any]:
-        # 已固化采集样品、旧谱来源和已发布方法分别经当前存储及公开入口读取。
-        with self.database.read() as db:
-            samples = [
-                dict(row)
-                for row in db.execute(
-                    "SELECT s.id, s.sample_name, s.sample_kind, s.repeat_index, s.result_sha256 AS input_sha256,"
-                    " t.id AS acquisition_task_id, t.name AS acquisition_task_name, t.method_version_id,"
-                    " t.method_id, t.method_version FROM acquisition_samples s "
-                    "JOIN acquisition_tasks t ON t.id=s.task_id "
-                    "WHERE s.status='completed' AND s.finalized=1 AND t.method_version_id IS NOT NULL "
-                    "AND s.sample_kind<>'preheat' "
-                    "AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id) "
-                    "ORDER BY t.id DESC, s.repeat_index"
-                ).fetchall()
-            ]
-            from ..spectrum_migration import SpectrumMigrationService
+        from ..acquisition import AcquisitionService
+        from ..spectrum_migration import SpectrumMigrationService
 
+        with self.database.read() as db:
+            samples = AcquisitionService.analysis_sample_options(db)
             legacy_sources = SpectrumMigrationService.source_records(db, ("cdt", "cmt"))
             snapshots = self.methods.bind_snapshots(db).published()
         methods = [
@@ -240,6 +228,7 @@ class AnalysisService:
         if not sample_ids or len(sample_ids) != len(set(sample_ids)):
             raise AnalysisError("analysis_samples_invalid", "必须选择至少一个且不重复的采集样品", status_code=422)
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
             ordered, version, lines, profile, snapshot_samples, snapshot = self.inputs.prepare_run(db, payload, sample_ids)
             now = utc_now()
             cursor = db.execute(
@@ -304,7 +293,7 @@ class AnalysisService:
                     "SELECT id FROM analysis_runs ORDER BY id DESC LIMIT ?", (max(1, min(limit, 200)),)
                 ).fetchall()
             ]
-        return [self.repository.run(run_id) for run_id in ids]
+        return [self.repository.run(run_id, include_sample_sources=False) for run_id in ids]
 
 
     def _write_result(

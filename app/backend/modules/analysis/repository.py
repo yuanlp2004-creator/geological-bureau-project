@@ -110,7 +110,9 @@ class AnalysisRepository:
         item["publishable"] = bool(item["publishable"])
         return item
 
-    def _run_dict(self, db: sqlite3.Connection, run_id: int) -> dict[str, Any]:
+    def _run_dict(
+        self, db: sqlite3.Connection, run_id: int, *, include_sample_sources: bool = True,
+    ) -> dict[str, Any]:
         row = db.execute("SELECT * FROM analysis_runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
             raise AnalysisError("analysis_run_not_found", "分析运行不存在", status_code=404)
@@ -133,6 +135,13 @@ class AnalysisRepository:
             item["result_matrix"] = json.loads(item.pop("result_matrix_json") or "[]")
             samples.append(item)
         result["samples"] = samples
+        if include_sample_sources:
+            from ..acquisition import AcquisitionService
+
+            numbering = result["input_snapshot"].get("sample_numbering") or {}
+            source_ids = [sample["acquisition_sample_id"] for sample in samples]
+            source_ids.extend(numbering.get("source_sample_ids") or [])
+            result["sample_sources"] = AcquisitionService.analysis_sample_sources(db, list(dict.fromkeys(source_ids)))
         result["line_results"] = []
         for line in db.execute(
             "SELECT * FROM analysis_line_results WHERE run_id=? ORDER BY sample_position, line_position", (run_id,)
@@ -274,6 +283,6 @@ class AnalysisRepository:
         }
         return result
 
-    def run(self, run_id: int) -> dict[str, Any]:
+    def run(self, run_id: int, *, include_sample_sources: bool = True) -> dict[str, Any]:
         with self.database.read() as db:
-            return self._run_dict(db, run_id)
+            return self._run_dict(db, run_id, include_sample_sources=include_sample_sources)

@@ -256,6 +256,13 @@ export type AnalysisRun = {
     samples?: Array<{ sample_group_position?: number }>
     sample_numbering?: { source_sample_ids: number[]; entries: AnalysisSampleNumber[] }
   }
+  sample_sources?: Array<{
+    id: number
+    task_id: number
+    sample_name: string
+    sample_kind: string
+    management_sample: boolean
+  }>
   result_sha256: string | null
   failure_code: string | null
   failure_message: string | null

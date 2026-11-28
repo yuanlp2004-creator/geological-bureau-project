@@ -114,22 +114,16 @@ class AnalysisInputs:
         return candidate
 
     def prepare_run(self, db: sqlite3.Connection, payload: dict[str, Any], sample_ids: list[int]):
-        placeholders = ",".join("?" for _ in sample_ids)
-        rows = db.execute(
-            (
-                f"SELECT s.*, t.method_id, t.method_version_id, t.method_version FROM acquisition_samples s "
-                f"JOIN acquisition_tasks t ON t.id=s.task_id WHERE s.id IN ({placeholders})"
-            ),
-            sample_ids,
-        ).fetchall()
-        by_id = {int(row["id"]): row for row in rows}
+        from ..acquisition import AcquisitionService
+
+        by_id = AcquisitionService.analysis_sample_inputs(db, sample_ids)
         if len(by_id) != len(sample_ids):
             raise AnalysisError("analysis_sample_not_found", "一个或多个采集样品不存在", status_code=404)
-        if db.execute(f"SELECT 1 FROM acquisition_sample_disposals WHERE sample_id IN ({placeholders})", sample_ids).fetchone():
+        if any(row["discarded"] for row in by_id.values()):
             raise AnalysisError("analysis_sample_discarded", "已删除的异常样品不能用于新分析", status_code=409)
         # 数据库 IN 查询不保证顺序，必须按用户选择恢复样品顺序，再锁定同一已发布方法版本。
         ordered = [by_id[value] for value in sample_ids]
-        if any(row["sample_kind"] == "preheat" for row in ordered):
+        if any(row["preheat"] for row in ordered):
             raise AnalysisError("analysis_sample_preheat", "预热记录仅供观察，请选择正式摄谱样品", status_code=409)
         names = payload.get('sample_names')
         numbering = payload.get("sample_numbering")
@@ -144,7 +138,7 @@ class AnalysisInputs:
                 if row['task_id'] in grouped_names and grouped_names[row['task_id']] != name:
                     raise AnalysisError('analysis_repeat_names_mismatch', '同一样品的重复记录必须使用相同编号', status_code=422)
                 grouped_names[row['task_id']] = name
-        if any(row["status"] != "completed" or not row["finalized"] for row in ordered):
+        if any(not row["completed_and_finalized"] for row in ordered):
             raise AnalysisError("analysis_sample_not_finalized", "只能分析已完成且已固化的采集样品")
         method_version_ids = {row["method_version_id"] for row in ordered}
         selected_version_id = payload.get("method_version_id")
@@ -197,7 +191,6 @@ class AnalysisInputs:
             ordered = [item[0] for item in numbered_samples]
         snapshot_samples: list[dict[str, Any]] = []
         for position, row in enumerate(ordered):
-            from ..acquisition import AcquisitionService
             band_rows = AcquisitionService.band_metadata(db, row['id'])
             if not band_rows:
                 raise AnalysisError(

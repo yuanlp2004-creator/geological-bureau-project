@@ -4,9 +4,10 @@ import './context-menu.css'
 
 export type MenuItem = { label: string; run?: () => void; checked?: boolean; disabled?: boolean; children?: MenuGroup[] }
 export type MenuGroup = MenuItem[]
+type MenuTarget = { x: number; y: number; element: Element; container: Element }
 
 export function useContextMenu<T>() {
-  const [target, setTarget] = useState<{ x: number; y: number; element: Element; data: T } | null>(null)
+  const [target, setTarget] = useState<(MenuTarget & { data: T }) | null>(null)
   const open = (event: MouseEvent | KeyboardEvent, data: T) => {
     event.preventDefault()
     event.stopPropagation()
@@ -14,14 +15,16 @@ export function useContextMenu<T>() {
     const bounds = element.getBoundingClientRect()
     const x = 'clientX' in event && (event.clientX || event.clientY) ? event.clientX : bounds.left + 8
     const y = 'clientY' in event && (event.clientX || event.clientY) ? event.clientY : bounds.top + 8
-    setTarget({ x, y, element, data })
+    // A refresh may replace the anchor while the open menu still belongs to this workspace.
+    const container = element.closest('dialog[open]') ?? element.closest('.app-shell') ?? document.body
+    setTarget({ x, y, element, container, data })
   }
   const close = useCallback(() => setTarget(null), [])
   return { target, open, close }
 }
 
 export function ContextMenu({ target, groups, label, close }: {
-  target: { x: number; y: number; element: Element }; groups: MenuGroup[]; label: string; close: () => void
+  target: MenuTarget; groups: MenuGroup[]; label: string; close: () => void
 }) {
   const root = useRef<HTMLDivElement>(null)
   const [submenu, setSubmenu] = useState<string | null>(null)
@@ -77,5 +80,5 @@ export function ContextMenu({ target, groups, label, close }: {
           else { close(); focusOrigin(); item.run?.() }
         }}><span aria-hidden="true">{item.checked ? '✓' : ''}</span><span>{item.label}</span>{item.children && <span aria-hidden="true">›</span>}</button>)}
     </div>)}
-  </div>, target.element.closest('dialog[open]') ?? target.element.closest('.app-shell') ?? document.body)
+  </div>, target.container)
 }

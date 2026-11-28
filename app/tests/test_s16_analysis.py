@@ -469,6 +469,10 @@ def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path)
     database = Database(tmp_path / "analysis.sqlite3")
     version_id, sample_ids = _seed(database)
     service = Runtime(AppConfig(data_dir=database.path.parent), database=database).analysis_service()
+    candidates = service.options()["samples"]
+    assert [sample["id"] for sample in candidates] == sample_ids[::-1]
+    assert [sample["acquisition_task_name"] for sample in candidates] == ["task-1", "task-0"]
+    assert all(sample["method_version_id"] == version_id for sample in candidates)
     modern = _finish(
         service,
         service.create_run(
@@ -482,6 +486,10 @@ def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path)
     )
     assert modern["status"] == "completed"
     assert [sample["sample_name"] for sample in modern["samples"]] == ["S16-A", "S16-B"]
+    assert modern["input_snapshot"]["method_version_id"] == version_id
+    assert [sample["result_sha256"] for sample in modern["input_snapshot"]["samples"]] == [
+        sample["input_sha256"] for sample in reversed(candidates)
+    ]
     assert [item["line_id"] for item in modern["samples"][0]["result_matrix"]] == [
         "A-none",
         "A-background",
@@ -531,6 +539,82 @@ def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path)
     )
     assert replay["input_sha256"] == modern["input_sha256"]
     assert replay["result_sha256"] == modern["result_sha256"]
+
+
+def test_s16_rechecks_stale_candidates_and_keeps_validation_order(tmp_path: Path) -> None:
+    database = Database(tmp_path / "analysis-inputs.sqlite3")
+    _, (first_id, second_id) = _seed(database)
+    runtime = Runtime(AppConfig(data_dir=database.path.parent), database=database)
+    service = runtime.analysis_service()
+    options = service.options()["samples"]
+    assert [item["id"] for item in options] == [second_id, first_id]
+
+    runtime.acquisition_service().discard(options[0]["acquisition_task_id"], "样品异常")
+    with database.write() as db:
+        incomplete_id = db.execute(
+            "INSERT INTO acquisition_samples(task_id, repeat_index, sample_kind, storage_mode, status, "
+            "finalized, created_at, updated_at) "
+            "SELECT task_id, 1, sample_kind, storage_mode, 'completed', 0, created_at, updated_at "
+            "FROM acquisition_samples WHERE id=?",
+            (first_id,),
+        ).lastrowid
+
+    assert [item["id"] for item in service.options()["samples"]] == [first_id]
+    cases = [
+        ([second_id, 99_999], {}, "analysis_sample_not_found", 404),
+        ([incomplete_id, second_id], {"sample_names": []}, "analysis_sample_discarded", 409),
+        ([incomplete_id], {"sample_names": []}, "analysis_sample_names_invalid", 422),
+        ([incomplete_id], {}, "analysis_sample_not_finalized", 409),
+    ]
+    for ids, extra, code, status in cases:
+        with pytest.raises(AnalysisError) as rejected:
+            service.create_run({"acquisition_sample_ids": ids, **extra})
+        assert (rejected.value.code, rejected.value.status_code) == (code, status)
+    assert service.list_runs() == []
+
+
+def test_s16_run_sources_keep_same_named_tasks_separate_and_stay_in_run_scope(tmp_path: Path) -> None:
+    database = Database(tmp_path / "analysis-sources.sqlite3")
+    _, (first_id, second_id) = _seed(database)
+    service = Runtime(AppConfig(data_dir=database.path.parent), database=database).analysis_service()
+    with database.write() as db:
+        first_task, second_task = (
+            db.execute("SELECT task_id FROM acquisition_samples WHERE id=?", (sample_id,)).fetchone()[0]
+            for sample_id in (first_id, second_id)
+        )
+        db.execute("UPDATE acquisition_samples SET sample_name='D-同名' WHERE id IN (?, ?)", (first_id, second_id))
+        db.execute("INSERT INTO acquisition_management_tasks VALUES (?, ?)", (second_task, utc_now()))
+        blank_id, unrelated_id = [
+            db.execute(
+                "INSERT INTO acquisition_samples(task_id, repeat_index, sample_name, sample_kind, storage_mode, "
+                "status, finalized, created_at, updated_at) VALUES (?, ?, ?, ?, 'averaged', 'completed', 1, ?, ?)",
+                (first_task, repeat, name, kind, utc_now(), utc_now()),
+            ).lastrowid
+            for repeat, name, kind in [(1, "", "blank"), (2, "D-同名", "normal")]
+        ]
+
+    expected = [
+        {"id": first_id, "task_id": first_task, "sample_name": "D-同名", "sample_kind": "normal", "management_sample": False},
+        {"id": second_id, "task_id": second_task, "sample_name": "D-同名", "sample_kind": "normal", "management_sample": True},
+    ]
+    original = service.create_run({"acquisition_sample_ids": [first_id, second_id]})
+    assert "sample_numbering" not in original["input_snapshot"]
+    assert original["quality"]["latest_snapshot"] is None
+    assert service.run(original["id"])["sample_sources"] == expected
+
+    numbered = service.create_run({
+        "acquisition_sample_ids": [first_id, blank_id, second_id],
+        "sample_numbering": [
+            {"name": "编号一", "repeats": 1}, {"name": "", "repeats": 0}, {"name": "编号二", "repeats": 1},
+        ],
+    })
+    assert [item["acquisition_sample_id"] for item in numbered["samples"]] == [first_id, second_id]
+    assert numbered["sample_sources"] == [
+        *expected, {"id": blank_id, "task_id": first_task, "sample_name": "", "sample_kind": "blank", "management_sample": False},
+    ]
+    assert unrelated_id not in [item["id"] for item in numbered["sample_sources"]]
+    assert "sample_sources" not in numbered["input_snapshot"]
+    assert all("sample_sources" not in item for item in service.list_runs())
 
 
 def test_s16_slow_checkpoint_adjust_continue_cancel_and_timeout(tmp_path: Path) -> None:
@@ -682,7 +766,14 @@ def test_s16_api_permissions_and_manifest(tmp_path: Path, monkeypatch: pytest.Mo
         )
         assert created.status_code == 201
         run_id = created.json()["id"]
-        assert client.post(f"/api/v1/analyses/runs/{run_id}/start", headers=headers).status_code == 200
+        sources = created.json()["sample_sources"]
+        assert [sample["id"] for sample in sources] == sample_ids[:1]
+        detail = client.get(f"/api/v1/analyses/runs/{run_id}", headers=headers)
+        assert detail.status_code == 200 and detail.json()["sample_sources"] == sources
+        started = client.post(f"/api/v1/analyses/runs/{run_id}/start", headers=headers)
+        assert started.status_code == 200 and started.json()["sample_sources"] == sources
+        listed = client.get("/api/v1/analyses/runs", headers=headers)
+        assert listed.status_code == 200 and "sample_sources" not in listed.json()[0]
         capability = next(
             item for item in client.get("/api/v1/capabilities").json()["capabilities"] if item["key"] == "analysis"
         )

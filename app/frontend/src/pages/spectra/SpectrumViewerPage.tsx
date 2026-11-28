@@ -50,8 +50,9 @@ export function SpectrumViewerPage(props: ViewerProps) {
 }
 
 function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spectra', initialFileGroup = '', initialRecordId,
-  canExport = true, currentMethodVersionId, userId, scopeKey }: ViewerProps & { scopeKey: string | null }) {
+  canExport = false, currentMethodVersionId, userId, scopeKey }: ViewerProps & { scopeKey: string | null }) {
   const hasExplicitTarget = Boolean(initialFileGroup || initialRecordId)
+  const [useInitialTarget, setUseInitialTarget] = useState(hasExplicitTarget)
   const restoreIntentRef = useRef<RestoreIntent | null>(null)
   const sessionRevision = useRef<number | null>(null)
   const [queryReady, setQueryReady] = useState(!scopeKey || hasExplicitTarget)
@@ -69,6 +70,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const [sourceKind, setSourceKind] = useState('all')
   const [search, setSearch] = useState('')
   const listRequest = useRef(0)
+  const [listRevision, setListRevision] = useState(0)
   const [settledList, setSettledList] = useState<SettledRequest | null>(null)
   const [records, setRecords] = useState<SpectrumRecordSummary[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -116,15 +118,26 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const [printLayers, setPrintLayers] = useState<Array<'curve' | 'grayscale'>>(['curve'])
   const [printScale, setPrintScale] = useState<'fit_long' | 'fit_short' | 'ccd_10x'>('fit_long')
   const [printPaper, setPrintPaper] = useState<'A4' | 'A3' | 'Letter'>('A4')
-  const [busy, setBusy] = useState(false)
+  const [listBusy, setListBusy] = useState(false)
+  const [detailBusy, setDetailBusy] = useState(false)
+  const [openingFile, setOpeningFile] = useState(false)
+  const [outputBusy, setOutputBusy] = useState(false)
+  const outputPending = useRef(false)
+  const outputVisit = useRef(0)
+  useLayoutEffect(() => {
+    outputPending.current = false
+    setOutputBusy(false)
+    return () => { outputVisit.current++ }
+  }, [token, canExport])
+  const busy = listBusy || detailBusy || openingFile || outputBusy
   const detailRequest = useRef(0)
   const [settledDetail, setSettledDetail] = useState<SettledRequest | null>(null)
   const palette = ['#1c68b2', '#c75b39', '#27805d', '#8b5bb5', '#d18b22', '#247c8b', '#b54769', '#58677a']
-  const openingRequestedGroup = Boolean(initialFileGroup && fileGroup === initialFileGroup &&
+  const openingRequestedGroup = Boolean(useInitialTarget && initialFileGroup && fileGroup === initialFileGroup &&
     sourceKind === 'all' && !search && angleFilter === 'all')
-  const openingRequestedRecord = Boolean(initialRecordId && !initialFileGroup && !fileGroup &&
+  const openingRequestedRecord = Boolean(useInitialTarget && initialRecordId && !initialFileGroup && !fileGroup &&
     sourceKind === 'all' && !search && angleFilter === 'all')
-  const listQuery = JSON.stringify([token, viewing, fileGroup, sourceKind, search, angleFilter])
+  const listQuery = JSON.stringify([token, viewing, fileGroup, sourceKind, search, angleFilter, listRevision])
 
   useLayoutEffect(() => {
     if (!scopeKey || userId === undefined) return
@@ -155,7 +168,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const loadRecords = useCallback(async () => {
     if (!queryReady) return
     const requestId = ++listRequest.current
-    setBusy(true)
+    setListBusy(true)
     try {
       const scope=viewing==='evaporation'?'evaporation':'all', angle=angleFilter==='all'?undefined:Number(angleFilter)
       const files=await api.spectrumFiles(token,scope,sourceKind,search,angle)
@@ -191,15 +204,17 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       }
       if (requestId !== listRequest.current) return
       const filtered = viewing==='evaporation' ? next.filter(item=>item.format==='edt'||item.task_kind==='evaporation') : next
+      const firstRecord = [...filtered].sort(compareRecords)[0]
+      const freshIds = new Set(next.map(item => item.id))
       setFileSources(files)
       setPageRecords(filtered)
-      setRecords((current) => [...current.filter((item) => !next.some((fresh) => fresh.id === item.id)), ...next])
+      setRecords(current => [...current.filter(item => !freshIds.has(item.id)), ...next])
       setSettledList({ query: listQuery, requestId })
       const intent = restoreIntentRef.current
       if (intent) {
         const snapshot = intent.snapshot
         const restored = filtered.find(item => item.id === snapshot.selectedId)
-        const record = restored ?? [...filtered].sort(compareRecords)[0]
+        const record = restored ?? firstRecord
         restoreIntentRef.current = record ? { phase: 'viewport', snapshot, recordId: record.id } : null
         if (intent.phase === 'list' && snapshot.selectedId && !restored) onToast(record
           ? '原选中谱图记录已不存在，已切换至首条记录'
@@ -229,17 +244,17 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       }
       const first = requestedId
         ? filtered.find(item => item.id === requestedId)?.id ?? null
-        : [...filtered].sort(compareRecords)[0]?.id ?? null
+        : firstRecord?.id ?? null
       setSelectedId(current => filtered.some(item=>item.id===current) ? current : first)
       setPriorityId(current => filtered.some(item=>item.id===current) ? current : first)
     } catch (error) {
       if (requestId === listRequest.current) onToast(error instanceof Error ? error.message : '无法读取谱图记录')
     } finally {
-      if (requestId === listRequest.current) setBusy(false)
+      if (requestId === listRequest.current) setListBusy(false)
     }
   }, [queryReady, token, onToast, sourceKind, angleFilter, search, viewing, fileGroup, openingRequestedGroup, openingRequestedRecord, initialRecordId, listQuery])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void loadRecords()
     return () => {
       listRequest.current++
@@ -252,6 +267,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     const intent = restoreIntentRef.current
     if (intent?.phase === 'viewport' && intent.recordId === selectedId) return
     setOverlayIds([]);setViewLine('')
+    if (selected) setMode(defaultMode(selected))
     setExposure([1, Math.max(1, selected?.burn_count ?? 1)])
   },[selectedId])
 
@@ -265,9 +281,12 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const hasSettledDetail = settledDetail?.query === detailQuery && settledDetail.requestId === detailRequest.current
 
   const loadDetails = useCallback(async () => {
-    if (!displayIds.length) return
+    if (!displayIds.length) {
+      setDetailBusy(false)
+      return
+    }
     const requestId = ++detailRequest.current
-    setBusy(true);setDetails({});setDetailError('');setCursor(null);setLocked(false)
+    setDetailBusy(true);setDetails({});setDetailError('');setCursor(null);setLocked(false)
     try {
       const loaded = await Promise.all(
         displayIds.map(async (id) => {
@@ -297,10 +316,10 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     } catch (error) {
       if (requestId === detailRequest.current) {setDetailError(error instanceof Error ? error.message : '无法读取谱图数据');onToast(error instanceof Error ? error.message : '无法读取谱图数据')}
     } finally {
-      if (requestId === detailRequest.current) setBusy(false)
+      if (requestId === detailRequest.current) setDetailBusy(false)
     }
   }, [token, onToast, displayIds, records, ccd, line, raw, exposureEnabled, exposureStart, exposureEnd, detailQuery])
-  useEffect(() => {
+  useLayoutEffect(() => {
     void loadDetails()
     return () => {
       detailRequest.current++
@@ -535,6 +554,31 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     setFrameVisible(false)
     setMode(defaultMode(record))
   }
+  const changeFile = (group: string) => {
+    cancelRestore()
+    setUseInitialTarget(false)
+    // Explicitly reopening a file also refreshes its paginated catalog.
+    listRequest.current++
+    detailRequest.current++
+    setListRevision(value => value + 1)
+    setPageRecords([])
+    setDetails({})
+    setDetailError('')
+    setSelectedId(null)
+    setPriorityId(null)
+    setOverlayIds([])
+    setCursor(null)
+    setLocked(false)
+    setMultiMode('auto')
+    setFrameVisible(false)
+    setCcd(0)
+    setLine(0)
+    setMode('mean')
+    pendingCoordinate.current = null
+    pendingLine.current = null
+    multiTableScroll.current = 0
+    setFileGroup(group)
+  }
   const moveRecord = (delta: number) => {
     if (!selectedId || !visibleRecords.length) return
     const index = visibleRecords.findIndex((item) => item.id === selectedId)
@@ -561,7 +605,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const loadFrame = async () => {
     if (!active || !raw || !selectedId || !validFrameNumber) return
     const requestId = ++detailRequest.current
-    setBusy(true)
+    setDetailBusy(true)
     setCursor(null);setLocked(false)
     try {
       const next = await api.spectrum(token, active.id, {
@@ -580,7 +624,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     } catch (error) {
       if (requestId === detailRequest.current) onToast(error instanceof Error ? error.message : '原始帧不可用')
     } finally {
-      if (requestId === detailRequest.current) setBusy(false)
+      if (requestId === detailRequest.current) setDetailBusy(false)
     }
   }
   const boxSelect = (range: SpectrumViewRange) => {
@@ -652,70 +696,66 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       return onToast('请先在设备参数中设置屏幕宽度、分辨率和 CCD 点宽')
     setPointCoordinates(true);setPixelMode(mode);setPanX(0);setCursor(null);setLocked(false)
   }
-  const exportVisible = async () => {
-    if (!active || busy) return
+  const saveOutput = async <T extends { blob: Blob; filename: string }>(
+    format: 'csv' | 'pdf',
+    create: (record: SpectrumRecord) => Promise<T>,
+    savedMessage: (path: string, result: T) => string
+  ) => {
+    if (!canExport || !active || busy || outputPending.current) return
     const requestId = detailRequest.current
+    const visit = outputVisit.current
+    const isCurrent = () => requestId === detailRequest.current && visit === outputVisit.current
+    outputPending.current = true
+    setOutputBusy(true)
     try {
-      const result = await api.exportSpectrum(token, active.id, {
-        ccd,
-        line,
-        detail: visibleFrame ? 'frame' : 'summary',
-        phase: visibleFrame?.phase === 'dark' ? 'dark' : 'burn',
-        frame: visibleFrame?.index ?? 0,
-        exposureStart: !visibleFrame && raw && exposureEnabled ? exposureStart : undefined,
-        exposureEnd: !visibleFrame && raw && exposureEnabled ? exposureEnd : undefined,
-        xMin: nativeX(xStart),
-        xMax: nativeX(xEnd),
-        referenceShift, intensityMode:active.intensity_mode
-      })
-      if (requestId !== detailRequest.current) return
+      const result = await create(active)
+      if (!isCurrent()) return
       const filename =
-        result.filename.match(/filename="?([^";]+)/)?.[1] ?? `spectrum-${active.id.replace(':', '-')}.csv`
+        result.filename.match(/filename="?([^";]+)/)?.[1] ?? `spectrum-${active.id.replace(':', '-')}.${format}`
       const path = await saveFile(result.blob, filename)
-      onToast(path ? `当前可见范围已保存：${path}` : '已取消保存')
+      if (isCurrent()) onToast(path ? savedMessage(path, result) : '已取消保存')
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '导出失败')
-    }
-  }
-  const printVisible = async () => {
-    if (!active || busy) return
-    const requestId = detailRequest.current
-    setBusy(true)
-    try {
-      const result = await api.printSpectrumPdf(token, active.id, {
-        print_scope: raw ? printScope : 'visible',
-        intensity_mode: active.intensity_mode,
-        print_layers: raw ? printLayers : ['curve'],
-        print_scale: raw ? printScale : 'fit_long',
-        paper: printPaper,
-        visible_x_min: nativeX(xStart),
-        visible_x_max: nativeX(xEnd),
-        visible_y_min: yStart,
-        visible_y_max: yEnd,
-        ccd,
-        line,
-        mode: frameVisible ? 'frame' : mode,
-        reference_shift: referenceShift,
-        selected_record_ids: frameVisible?[active.id]:displayIds,
-        priority_record_id: priorityId ?? selectedId ?? undefined,
-        frame_phase: visibleFrame?.phase === 'dark' ? 'dark' : 'burn',
-        frame_index: visibleFrame?.index ?? 0,
-        exposure_start: !visibleFrame && raw && exposureEnabled ? exposureStart : undefined,
-        exposure_end: !visibleFrame && raw && exposureEnabled ? exposureEnd : undefined
-      })
-      if (requestId !== detailRequest.current) return
-      const filename =
-        result.filename.match(/filename="?([^";]+)/)?.[1] ?? `spectrum-${active.id.replace(':', '-')}.pdf`
-      const path = await saveFile(result.blob, filename)
-      onToast(
-        path ? `谱图 PDF 已保存：${path}；${result.curveCount} 条曲线，${result.pointCount} 个可见点` : '已取消保存'
-      )
-    } catch (error) {
-      if (requestId === detailRequest.current) onToast(error instanceof Error ? error.message : '打印准备失败')
+      if (isCurrent()) onToast(error instanceof Error ? error.message : format === 'csv' ? '导出失败' : '打印准备失败')
     } finally {
-      if (requestId === detailRequest.current) setBusy(false)
+      if (visit === outputVisit.current) {
+        outputPending.current = false
+        setOutputBusy(false)
+      }
     }
   }
+  const exportVisible = () => saveOutput('csv', record => api.exportSpectrum(token, record.id, {
+    ccd,
+    line,
+    detail: visibleFrame ? 'frame' : 'summary',
+    phase: visibleFrame?.phase === 'dark' ? 'dark' : 'burn',
+    frame: visibleFrame?.index ?? 0,
+    exposureStart: !visibleFrame && raw && exposureEnabled ? exposureStart : undefined,
+    exposureEnd: !visibleFrame && raw && exposureEnabled ? exposureEnd : undefined,
+    xMin: nativeX(xStart),
+    xMax: nativeX(xEnd),
+    referenceShift, intensityMode: record.intensity_mode
+  }), path => `当前可见范围已保存：${path}`)
+  const printVisible = () => saveOutput('pdf', record => api.printSpectrumPdf(token, record.id, {
+    print_scope: raw ? printScope : 'visible',
+    intensity_mode: record.intensity_mode,
+    print_layers: raw ? printLayers : ['curve'],
+    print_scale: raw ? printScale : 'fit_long',
+    paper: printPaper,
+    visible_x_min: nativeX(xStart),
+    visible_x_max: nativeX(xEnd),
+    visible_y_min: yStart,
+    visible_y_max: yEnd,
+    ccd,
+    line,
+    mode: frameVisible ? 'frame' : mode,
+    reference_shift: referenceShift,
+    selected_record_ids: frameVisible ? [record.id] : displayIds,
+    priority_record_id: priorityId ?? selectedId ?? undefined,
+    frame_phase: visibleFrame?.phase === 'dark' ? 'dark' : 'burn',
+    frame_index: visibleFrame?.index ?? 0,
+    exposure_start: !visibleFrame && raw && exposureEnabled ? exposureStart : undefined,
+    exposure_end: !visibleFrame && raw && exposureEnabled ? exposureEnd : undefined
+  }), (path, result) => `谱图 PDF 已保存：${path}；${result.curveCount} 条曲线，${result.pointCount} 个可见点`)
 
   const observationLines=active?.observation_lines??methodLines.map(item=>({id:item.id,element:item.element,wavelength_nm:item.actual_wavelength_nm??item.wavelength_nm,ccd_index:null,point_index:null,exposure_start_frame:item.exposure_start_frame,exposure_end_frame:item.exposure_end_frame}))
   const canCalibrate = viewing === 'spectra' && raw && active && !busy && !frameVisible && !calibrating
@@ -909,13 +949,13 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       ...(!showRecords ? [{ label: '显示样品列表', run: () => setShowRecords(true) }] : [])
     ]]} />}
     <PageFileActions target={actionsTarget}>
-      <OpenLegacyFile onBusyChange={setBusy} token={token} purpose={viewing==='evaporation'?'evaporation':'spectra'} label={viewing==='evaporation'?'打开蒸发文件':'打开谱文件'} disabled={busy||recordLocked} onOpened={async(result,path)=>{
-        cancelRestore()
+      <OpenLegacyFile onBusyChange={setOpeningFile} token={token} purpose={viewing==='evaporation'?'evaporation':'spectra'} label={viewing==='evaporation'?'打开蒸发文件':'打开谱文件'} disabled={busy||recordLocked} onOpened={(result,path)=>{
         setFileNames(current=>({...current,[result.source_sha256]:path.split(/[\\/]/).pop()||path}))
-        setFileGroup(`raw:${result.source_sha256}`);setSourceKind('raw');setSearch(result.source_sha256);setAngleFilter('all');setOverlayIds([]);setMultiMode('auto')
-        const next=await api.spectrumRecords(token,'raw',undefined,0,result.source_sha256)
-        setRecords(current=>[...current.filter(item=>!next.some(fresh=>fresh.id===item.id)),...next]);setPageRecords(next);setSelectedId(next[0]?.id??null);setPriorityId(next[0]?.id??null);setCcd(0);setLine(0)
-      }}/><button className="secondary-button" disabled={!active||busy} onClick={()=>void exportVisible()}><Download size={14}/>导出</button>
+        setSourceKind('raw')
+        setSearch(result.source_sha256)
+        setAngleFilter('all')
+        changeFile(`raw:${result.source_sha256}`)
+      }}/><button className="secondary-button" disabled={!canExport||!active||busy} onClick={()=>void exportVisible()}><Download size={14}/>导出</button>
       <button className="secondary-button" disabled={busy} onClick={()=>void loadRecords()}><RefreshCw size={14}/>刷新</button>
     </PageFileActions>
     <LegacyViewingDesk>
@@ -1017,8 +1057,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       {operation==='files'&&<div className="viewer-dialog-fields">
         <label>谱文件<select aria-label="当前谱文件" value={currentGroup} disabled={busy||recordLocked} onChange={event=>{
           if(event.target.value===currentGroup)return
-          cancelRestore()
-          multiTableScroll.current=0;setDetails({});setSelectedId(null);setPriorityId(null);setPageRecords([]);setCursor(null);setLocked(false);setOverlayIds([]);setMultiMode('auto');setFileGroup(event.target.value);setCcd(0);setLine(0)
+          changeFile(event.target.value)
           setOperation(null)
         }}>
           {requestedGroupMissing ? <option value="" disabled>{busy ? '正在读取谱图' : '所选谱图已不可用'}</option>
@@ -1053,7 +1092,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
           <label>打印比例<select aria-label="CCD 打印比例" value={printScale} disabled={!raw} onChange={event=>setPrintScale(event.target.value as typeof printScale)}><option value="fit_long">纸张宽边</option><option value="fit_short">纸张窄边</option><option value="ccd_10x">十倍 CCD</option></select></label>
           <label>纸型<select aria-label="CCD 打印纸型" value={printPaper} onChange={event=>setPrintPaper(event.target.value as typeof printPaper)}><option>A4</option><option>A3</option><option>Letter</option></select></label>
         </div>
-        <button className="primary-button" disabled={!active||busy} onClick={()=>void printVisible()}>保存谱图 PDF</button>
+        <button className="primary-button" disabled={!canExport||!active||busy} onClick={()=>void printVisible()}>保存谱图 PDF</button>
       </>}
       {operation==='evaporation'&&active&&<EvaporationFrameStatistics token={token} taskId={active.task_id} legacyId={active.kind==='raw'?Number(active.id.split(':')[1]):undefined} initialCcd={Number(active.ccd?.index??ccd)}/>}
     </ViewerDialog>}

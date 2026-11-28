@@ -67,10 +67,21 @@ async function logIn(page, username, password) {
 }
 
 try {
+  let analysisFixture
+  const testAnalysisOptions = process.argv.includes('--analysis-options')
+  const adminName = testAnalysisOptions ? 'spec-gap-operator' : 'r4-admin'
+  const adminPassword = testAnalysisOptions ? 'correct-horse' : 'r4-test-password'
   if (process.argv.includes('--analysis-units')) {
+    assert.ok(!testAnalysisOptions, 'Run the two analysis fixtures in separate browser runs')
     const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python', [path.join(app, 'tests/seed_analysis_units.py'), data],
       { cwd: app, windowsHide: true, encoding: 'utf8' })
     assert.equal(seeded.status, 0, seeded.stderr)
+  }
+  if (testAnalysisOptions) {
+    const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python', [path.join(app, 'tests/seed_analysis_options.py'), data],
+      { cwd: app, windowsHide: true, encoding: 'utf8' })
+    assert.equal(seeded.status, 0, seeded.stderr)
+    analysisFixture = JSON.parse(await readFile(path.join(data, 'operator-fixture.json'), 'utf8'))
   }
   const backendPort = await freePort(),
     frontendPort = await freePort()
@@ -108,17 +119,25 @@ try {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto(url)
-  await page.getByRole('heading', { name: '初始化本地管理员' }).waitFor()
-  await page.getByLabel('用户名', { exact: true }).fill('r4-admin')
-  await page.getByLabel('密码', { exact: true }).fill('r4-test-password')
-  await page.getByLabel('确认密码', { exact: true }).fill('r4-test-password')
-  await page.getByRole('button', { name: '创建管理员' }).click()
+  if (!testAnalysisOptions) {
+    await page.getByRole('heading', { name: '初始化本地管理员' }).waitFor()
+    await page.getByLabel('用户名', { exact: true }).fill(adminName)
+    await page.getByLabel('密码', { exact: true }).fill(adminPassword)
+    await page.getByLabel('确认密码', { exact: true }).fill(adminPassword)
+    await page.getByRole('button', { name: '创建管理员' }).click()
+  }
   await page.getByRole('heading', { name: '登录工作台' }).waitFor()
+  await page.getByLabel('用户名', { exact: true }).fill(adminName)
   await page.getByLabel('密码', { exact: true }).fill('wrong-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByText('用户名或密码错误', { exact: true }).waitFor()
-  await logIn(page, 'r4-admin', 'r4-test-password')
-  checks.push('real UI bootstrap, invalid password and successful login')
+  await logIn(page, adminName, adminPassword)
+  checks.push(testAnalysisOptions ? 'invalid password and successful login using the seeded operator' : 'real UI bootstrap, invalid password and successful login')
+  if (analysisFixture) {
+    await page.getByTestId('workspace').waitFor()
+    const { checkAnalysisOptions } = await import('./analysis_options_workflow.mjs')
+    await checkAnalysisOptions(page, checks, analysisFixture)
+  }
 
   const history = await page.evaluate(async () => {
     const headers = { Authorization: `Bearer ${sessionStorage.getItem('geospectrum.token')}` }
@@ -188,6 +207,10 @@ try {
     const { checkLegacyExposure } = await import('./legacy_exposure_workflow.mjs')
     await checkLegacyExposure(page, checks, output)
   }
+  if (process.argv.includes('--spectrum-file-workflows')) {
+    const { checkSpectrumFileWorkflows } = await import('./spectrum_file_workflow.mjs')
+    await checkSpectrumFileWorkflows(page, data, checks, logIn)
+  }
   if (process.argv.includes('--analysis-units')) {
     const { checkAnalysisUnits } = await import('./analysis_units_workflow.mjs')
     await checkAnalysisUnits(page, checks, output)
@@ -202,7 +225,7 @@ try {
     await checkDeviceDebug(page, {}, result, output)
     await writeFile(path.join(output, 'device-debug.json'), JSON.stringify(result, null, 2))
     await page.getByRole('button', { name: '退出登录', exact: true }).click()
-    await logIn(page, 'r4-admin', 'r4-test-password')
+    await logIn(page, adminName, adminPassword)
   }
   if (process.argv.includes('--continuous-capture') || process.argv.includes('--mercury-positioning')) {
     const { checkPreliminaryContinuousCapture } = await import('./continuous_capture_workflow.mjs')

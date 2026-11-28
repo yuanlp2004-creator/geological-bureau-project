@@ -20,6 +20,16 @@ from .values import AcquisitionError, AcquisitionState, _SAMPLE_KINDS, _STORAGE_
 from ..methods import MethodService
 
 
+_ANALYSIS_SAMPLE_SELECT = """
+    SELECT s.id, s.task_id, s.sample_name, s.sample_kind, s.repeat_index, s.result_sha256,
+           t.name AS task_name, t.method_version_id, t.method_id, t.method_version,
+           s.status='completed' AND s.finalized=1 AS completed_and_finalized,
+           s.sample_kind='preheat' AS preheat,
+           EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id) AS discarded
+    FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id
+"""
+
+
 class AcquisitionRepository:
     def __init__(self, database: Database):
         self.database = database
@@ -216,6 +226,27 @@ class AcquisitionRepository:
             ]
         return [self._task_dict(task_id) for task_id in ids]
 
+    @staticmethod
+    def analysis_sample_options(db: sqlite3.Connection) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            for row in db.execute(
+                f"""SELECT id, sample_name, sample_kind, repeat_index, result_sha256 AS input_sha256,
+                           task_id AS acquisition_task_id, task_name AS acquisition_task_name,
+                           method_version_id, method_id, method_version
+                    FROM ({_ANALYSIS_SAMPLE_SELECT})
+                    WHERE completed_and_finalized AND NOT preheat AND NOT discarded
+                          AND method_version_id IS NOT NULL
+                    ORDER BY task_id DESC, repeat_index"""
+            )
+        ]
+
+    @staticmethod
+    def analysis_sample_inputs(db: sqlite3.Connection, sample_ids: list[int]) -> dict[int, dict[str, Any]]:
+        placeholders = ",".join("?" for _ in sample_ids)
+        rows = db.execute(f"SELECT * FROM ({_ANALYSIS_SAMPLE_SELECT}) WHERE id IN ({placeholders})", sample_ids)
+        return {row["id"]: dict(row) for row in rows}
+
     def options(self) -> dict[str, Any]:
         with self.database.read() as db:
             profiles = [
@@ -241,15 +272,11 @@ class AcquisitionRepository:
                 }
                 for row in db.execute("SELECT * FROM ccd_layouts ORDER BY id").fetchall()
             ]
+            snapshots = MethodService(self.database).bind_snapshots(db).published()
             methods = [
-                {"method_id": row["method_id"], "method_version": row["version"], "name": row["name"],
-                 "conditions": MethodService(self.database).bind_snapshots(db).by_id(row['version_id']).payload.get('conditions', {})}
-                for row in db.execute(
-                    (
-                        "SELECT m.id AS method_id, m.name, v.id AS version_id, v.version FROM methods m JOIN method_versions "
-                        "v ON v.method_id=m.id WHERE v.state='published' ORDER BY m.id, v.version DESC"
-                    )
-                ).fetchall()
+                {"method_id": item.method.id, "method_version": item.version, "name": item.method.name,
+                 "conditions": item.payload.get("conditions", {})}
+                for item in sorted(snapshots, key=lambda item: (item.method.id, -item.version))
             ]
         return {
             "task_kinds": sorted(_TASK_KINDS),

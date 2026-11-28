@@ -1049,6 +1049,36 @@ class AcquisitionService:
         from .turns import decoded_bands
         return decoded_bands(connection, sample_id)
 
+    @staticmethod
+    def analysis_sample_options(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+        """Return eligible acquisition summaries using the caller's connection."""
+        return AcquisitionRepository.analysis_sample_options(connection)
+
+    @staticmethod
+    def analysis_sample_inputs(
+        connection: sqlite3.Connection, sample_ids: list[int],
+    ) -> dict[int, dict[str, Any]]:
+        """Read selected samples and their eligibility flags in the caller's transaction."""
+        return AcquisitionRepository.analysis_sample_inputs(connection, sample_ids)
+
+    @staticmethod
+    def analysis_sample_sources(
+        connection: sqlite3.Connection, sample_ids: list[int],
+    ) -> list[dict[str, Any]]:
+        """Read source identities for an existing analysis, including historical samples."""
+        if not sample_ids:
+            return []
+        placeholders = ",".join("?" for _ in sample_ids)
+        rows = connection.execute(
+            f"""SELECT s.id, s.task_id, s.sample_name, s.sample_kind,
+                       EXISTS(SELECT 1 FROM acquisition_management_tasks m WHERE m.task_id=s.task_id) AS management_sample
+                FROM acquisition_samples s
+                WHERE s.id IN ({placeholders})""",
+            sample_ids,
+        )
+        sources = {row["id"]: dict(row) | {"management_sample": bool(row["management_sample"])} for row in rows}
+        return [sources[sample_id] for sample_id in sample_ids if sample_id in sources]
+
     def pause(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         with self._control_scope(task_id):
             return self._pause(task_id, actor_user_id)
