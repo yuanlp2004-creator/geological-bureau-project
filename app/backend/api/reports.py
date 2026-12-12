@@ -12,6 +12,7 @@ from ..auth import Session
 from ..modules.reports import ReportError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -56,20 +57,16 @@ def create_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(ReportError, report_error):
         return runtime.reports_service().create(payload.model_dump(mode="json"), session.user_id)
-    except ReportError as exc:
-        raise report_error(exc) from exc
 
 
 @router.get("/api/v1/reports/{report_id}", tags=["reports"])
 def get_report(
     report_id: int, _: Session = Depends(require_permission("reports.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(ReportError, report_error):
         return runtime.reports_service().get(report_id)
-    except ReportError as exc:
-        raise report_error(exc) from exc
 
 
 @router.get("/api/v1/reports/{report_id}/preview", response_class=HTMLResponse, tags=["reports"])
@@ -79,12 +76,10 @@ def preview_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> HTMLResponse:
-    try:
+    with translate_errors(ReportError, report_error):
         return HTMLResponse(
             runtime.reports_service().preview(report_id, session.user_id), headers={"Cache-Control": "no-store"}
         )
-    except ReportError as exc:
-        raise report_error(exc) from exc
 
 
 @router.post("/api/v1/reports/{report_id}/confirm", tags=["reports"])
@@ -94,10 +89,8 @@ def confirm_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(ReportError, report_error):
         return runtime.reports_service().confirm(report_id, session.user_id)
-    except ReportError as exc:
-        raise report_error(exc) from exc
 
 
 @router.post("/api/v1/reports/{report_id}/exports", tags=["reports"])
@@ -108,10 +101,8 @@ def export_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Any:
-    try:
+    with translate_errors(ReportError, report_error):
         result = runtime.reports_service().export(report_id, payload.model_dump(mode="json"), session.user_id)
-    except ReportError as exc:
-        raise report_error(exc) from exc
     return result
 
 

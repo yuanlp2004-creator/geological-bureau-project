@@ -462,10 +462,11 @@ def validate_spectral_lines(
         start, end = line.get('exposure_start_frame'), line.get('exposure_end_frame')
         if start is not None or end is not None:
             maximum_frame = 255 if conditions.get('exposure_mode') == 'simple_mean' else int(conditions.get('frame_count', 20))
+            minimum_span = 0 if conditions.get('storage_profile') == 'legacy_specdirect_202' else 1
             if (isinstance(start, bool) or isinstance(end, bool) or not isinstance(start, int)
-                or not isinstance(end, int) or not 1 <= start < end <= maximum_frame):
+                or not isinstance(end, int) or not 1 <= start <= end <= maximum_frame or end - start < minimum_span):
                 errors.append(_issue(f'{prefix}.exposure_end_frame', 'line_exposure_invalid',
-                                     '谱线曝光段须在方法帧数内且至少包含两帧'))
+                                     '谱线曝光段须在方法帧数内' if minimum_span == 0 else '谱线曝光段须在方法帧数内且至少包含两帧'))
 
         points = line.get("standard_points")
         if line_type == "analysis":
@@ -474,7 +475,7 @@ def validate_spectral_lines(
                     _issue(f"{prefix}.standard_points", "standard_point_count", "分析线必须配置 4–50 个标准点")
                 )
             else:
-                point_values: list[float] = []
+                point_values: list[tuple[int, float]] = []
                 for point_index, point in enumerate(points):
                     point_path = f"{prefix}.standard_points.{point_index}.value"
                     value = point.get("value") if isinstance(point, dict) else None
@@ -489,9 +490,14 @@ def validate_spectral_lines(
                         )
                         continue
                     numeric = float(value)
-                    if any(abs(numeric - existing) * unit_scale(line.get("unit", "")) <= STANDARD_VALUE_TOLERANCE for existing in point_values):
-                        errors.append(_issue(point_path, "standard_value_duplicate", "标准点数值不能重复"))
-                    point_values.append(numeric)
+                    duplicate = next((index for index, existing in point_values
+                                      if abs(numeric - existing) * unit_scale(line.get("unit", "")) <= STANDARD_VALUE_TOLERANCE), None)
+                    if duplicate is not None:
+                        errors.append({
+                            **_issue(point_path, "standard_value_duplicate", "标准点数值不能重复"),
+                            "related_field": f"{prefix}.standard_points.{duplicate}.value",
+                        })
+                    point_values.append((point_index, numeric))
         elif isinstance(points, list) and points:
             errors.append(
                 _issue(f"{prefix}.standard_points", "standard_points_not_allowed", "只有分析线可以配置标准点")
@@ -502,11 +508,10 @@ def validate_spectral_lines(
             if right_index <= left_index:
                 continue
             if abs(left_wave - right_wave) <= DUPLICATE_WAVELENGTH_TOLERANCE_NM:
-                errors.append(
-                    _issue(
-                        f"lines.{right_index}.wavelength_nm", "line_wavelength_duplicate", "±0.01 nm 内已存在近似谱线"
-                    )
-                )
+                errors.append({
+                    **_issue(f"lines.{right_index}.wavelength_nm", "line_wavelength_duplicate", "±0.01 nm 内已存在近似谱线"),
+                    "related_field": f"lines.{left_index}.wavelength_nm",
+                })
 
     graph: dict[str, list[str]] = {}
     for index, line in enumerate(lines):

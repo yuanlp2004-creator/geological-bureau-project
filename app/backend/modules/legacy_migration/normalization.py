@@ -7,7 +7,7 @@ from copy import deepcopy
 from typing import Any
 from ..methods import DEFAULT_CONDITIONS
 from .errors import LegacyMigrationError
-from .records import _number, _blob
+from .records import _number, _blob, _flag
 from .configuration import _typed_cfg, _typed_opt
 from .records import LegacyRecordDecoder
 
@@ -147,7 +147,7 @@ class LegacyNormalizer:
             normalized_lines: list[dict[str, Any]] = []
             line_evidence: list[dict[str, Any]] = []
             frame_count = int(_number(burn.get('BurnCount'), integer=True, default=20))
-            exposure_enabled = bool(_number(primary.get('ExpSegMode'), integer=True))
+            exposure_enabled = _flag(primary.get('ExpSegMode'))
             for index, row in enumerate(raw_lines):
                 line_type_value = int(_number(row.get("LineType"), integer=True, default=-1))
                 if line_type_value not in LINE_TYPES:
@@ -179,7 +179,7 @@ class LegacyNormalizer:
                 if peak_mode == "max_single_point":
                     peak_width = 1
                 segment_start, segment_end = int(_number(row.get('ExpSegL'), integer=True)), int(_number(row.get('ExpSegR'), integer=True))
-                has_segment = exposure_enabled and 1 <= segment_start < segment_end <= frame_count
+                has_segment = exposure_enabled and 1 <= segment_start <= segment_end <= frame_count
                 line = {
                     "id": line_ids[index],
                     "order": index + 1,
@@ -256,10 +256,10 @@ class LegacyNormalizer:
                     "control_repeats": int(_number(primary.get("RepOfDiag"), integer=True, default=1)),
                     "standard_sample_name": str(primary.get("DefaultSamName") or ""),
                     "maximum_id_deviation": float(_number(primary.get("LimitIda"), default=5.0)),
-                    "rsd_enabled": bool(primary.get("CheckRsd")),
+                    "rsd_enabled": _flag(primary.get("CheckRsd")),
                     "rsd_threshold": float(_number(primary.get("LimitRsd"), default=5.0)),
                     "angle_exposures": [
-                        {"angle_deg": 0.0, "storage_mode": "full_interval" if primary.get('ExpSegMode') else "averaged",
+                        {"angle_deg": 0.0, "storage_mode": "full_interval" if exposure_enabled else "averaged",
                          "start_frame": 1, "end_frame": frame_count}
                     ],
                     "storage_profile": "legacy_specdirect_202",

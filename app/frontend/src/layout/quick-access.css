@@ -71,7 +71,7 @@
   color: var(--blue);
 }
 .topbar .workspace-method-split button:focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 1px solid var(--blue);
   outline-offset: -2px;
 }
 .workspace-method-split button:disabled {
@@ -123,10 +123,6 @@
   color: var(--blue);
   border-color: var(--line);
   background: color-mix(in srgb, var(--blue) 9%, var(--surface));
-}
-:root .app-shell .quick-access-button:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: -2px;
 }
 :root .app-shell .quick-access-button:disabled {
   opacity: .45;

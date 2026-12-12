@@ -1,7 +1,7 @@
 """分析模块共享查询、结果装配与事务内写入辅助；不创建独立写事务。"""
 
 from __future__ import annotations
-from .rules import _operational_lines, _analysis_lines, _base_curve_points
+from .rules import _operational_lines, _analysis_lines, _base_curve_points, _qc_group_publishable
 
 import json
 import sqlite3
@@ -51,29 +51,62 @@ class AnalysisRepository:
         if version is None:
             raise AnalysisError("analysis_method_version_not_found", "分析运行引用的方法版本不存在")
         payload = version.payload
-        return run, payload, _operational_lines(payload)
+        legacy_line_map = json.loads(run["input_snapshot_json"]).get("legacy_line_map")
+        return run, payload, _operational_lines(payload, legacy_line_map=legacy_line_map)
 
 
     @staticmethod
-    def _latest_qc(db: sqlite3.Connection, run_id: int) -> sqlite3.Row:
+    def _latest_qc(db: sqlite3.Connection, run_id: int, *, required: bool = True) -> dict | None:
         row = db.execute(
             "SELECT * FROM analysis_qc_snapshots WHERE run_id=? ORDER BY sequence DESC LIMIT 1", (run_id,)
         ).fetchone()
-        if row is None:
+        if row is None and required:
             raise AnalysisError("analysis_qc_missing", "请先计算重复测量质控")
-        return row
+        return AnalysisRepository._current_qc(db, row) if row else None
 
+    @staticmethod
+    def _current_qc(db, row) -> dict:
+        groups = json.loads(row['groups_json'])
+        # 旧快照可能沿用了剔除或恢复前的确认。当前视图依据不可变决定重新识别该状态。
+        if any(group['warning_accepted'] for group in groups):
+            last_accept = {(item['acquisition_task_id'], item['sample_group_position'], item['line_id']): item['id']
+                           for item in db.execute(
+                "SELECT id, acquisition_task_id, sample_group_position, line_id FROM analysis_qc_decisions "
+                "WHERE run_id=? AND action='accept' AND line_result_id IS NULL ORDER BY id", (row['run_id'],),
+            )}
+            for group in groups:
+                if group['warning_accepted']:
+                    key = group['acquisition_task_id'], group.get('sample_group_position'), group['line_id']
+                    group['warning_accepted'] = last_accept.get(key, 0) > max(
+                        (member['last_decision_id'] or 0 for member in group['members']), default=0,
+                    )
+        return dict(row) | {'groups_json': _json(groups), 'publishable': all(_qc_group_publishable(group) for group in groups)
+                            if groups else bool(row['publishable'])}
+
+
+    @staticmethod
+    def _line_qc_groups(qc, line_id: str) -> list[dict]:
+        return [group for group in json.loads(qc['groups_json']) if group['line_id'] == line_id]
+
+    @classmethod
+    def _current_line_qc_ids(cls, db, run_id: int, line_id: str, latest_qc) -> list[int]:
+        # 其他谱线的质控决定不使本线已确认的拟合过期。
+        groups = cls._line_qc_groups(latest_qc, line_id)
+        return [row['id'] for row in db.execute(
+            'SELECT id, groups_json FROM analysis_qc_snapshots WHERE run_id=? ORDER BY sequence DESC', (run_id,)
+        ) if row['id'] == latest_qc['id'] or cls._line_qc_groups(row, line_id) == groups]
 
     def _curve_workspace(
-        self, db: sqlite3.Connection, run_id: int, line: dict[str, Any], qc: sqlite3.Row
+        self, db: sqlite3.Connection, run_id: int, line: dict[str, Any], qc: sqlite3.Row,
+        current_qc_ids: list[int] | None = None,
     ) -> dict[str, Any]:
-        latest = db.execute(
-            (
-                "SELECT * FROM analysis_curve_adjustment_sets WHERE run_id=? AND line_id=? AND "
-                "qc_snapshot_id=? ORDER BY sequence DESC LIMIT 1"
-            ),
-            (run_id, str(line["id"]), qc["id"]),
-        ).fetchone()
+        line_id = str(line['id'])
+        if current_qc_ids is None:
+            current_qc_ids = self._current_line_qc_ids(db, run_id, line_id, qc)
+        latest = next((item for item in db.execute(
+            'SELECT * FROM analysis_curve_adjustment_sets WHERE run_id=? AND line_id=? ORDER BY sequence DESC',
+            (run_id, line_id),
+        ) if item['qc_snapshot_id'] in current_qc_ids), None)
         if latest is None:
             run = db.execute('SELECT method_version_id,calculation_profile FROM analysis_runs WHERE id=?', (run_id,)).fetchone()
             stored = None
@@ -120,6 +153,9 @@ class AnalysisRepository:
         if method is None:
             raise AnalysisError("analysis_run_not_found", "分析运行不存在", status_code=404)
         result = dict(row)
+        measurement_calibration = result.pop('measurement_calibration_json')
+        if measurement_calibration is not None:
+            result['measurement_calibration'] = json.loads(measurement_calibration)
         result["method_name"] = method.name
         result["slow_mode"] = bool(result["slow_mode"])
         for field in ("input_snapshot_json", "failure_details_json"):
@@ -187,8 +223,13 @@ class AnalysisRepository:
             item["groups"] = json.loads(item.pop("groups_json"))
             item["publishable"] = bool(item["publishable"])
             qc_snapshots.append(item)
+        latest_qc_row = self._current_qc(db, qc_rows[-1]) if qc_rows else None
+        latest_qc = None
+        if latest_qc_row:
+            latest_qc = qc_snapshots[-1] | {'groups': json.loads(latest_qc_row['groups_json']),
+                                            'publishable': latest_qc_row['publishable']}
         result["quality"] = {
-            "latest_snapshot": qc_snapshots[-1] if qc_snapshots else None,
+            "latest_snapshot": latest_qc,
             "snapshot_history": [
                 {key: item[key] for key in ("id", "sequence", "publishable", "result_sha256", "created_at")}
                 for item in qc_snapshots
@@ -197,7 +238,6 @@ class AnalysisRepository:
         }
         version = self.methods.bind_snapshots(db).by_id(row["method_version_id"])
         payload = version.payload if version else {}
-        latest_qc_row = qc_rows[-1] if qc_rows else None
         active = {
             str(item["line_id"]): int(item["curve_snapshot_id"])
             for item in db.execute("SELECT * FROM analysis_active_curves WHERE run_id=?", (run_id,)).fetchall()
@@ -206,15 +246,16 @@ class AnalysisRepository:
         # 曲线页面同时读取固定方法谱线、当前质控工作区、拟合快照和发布指针。
         for line in _analysis_lines(payload):
             line_id = str(line["id"])
+            current_qc_ids = self._current_line_qc_ids(db, run_id, line_id, latest_qc_row) if latest_qc_row else []
             snapshots = [
-                self._curve_row(item)
+                self._curve_row(item) | {'qc_current': item['qc_snapshot_id'] in current_qc_ids}
                 for item in db.execute(
                     "SELECT * FROM analysis_curve_snapshots WHERE run_id=? AND line_id=? ORDER BY sequence",
                     (run_id, line_id),
                 ).fetchall()
             ]
             workspace = (
-                self._curve_workspace(db, run_id, line, latest_qc_row)
+                self._curve_workspace(db, run_id, line, latest_qc_row, current_qc_ids)
                 if latest_qc_row is not None
                 else {
                     "fit_mode": line.get("fit_mode", "linear"),

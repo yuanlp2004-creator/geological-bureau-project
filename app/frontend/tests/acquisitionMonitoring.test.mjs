@@ -37,7 +37,16 @@ test('状态、重采次数和禁用接受的原因可见', () => {
   assert.match(html, /<button(?=[^>]*disabled)(?=[^>]*value="accept")[^>]*>接受当前帧/)
   assert.match(html, /继续重采/)
   assert.match(html, /安全停机/)
-  assert.match(render({ ...waiting, status: 'unmonitored', awaiting_intervention: false }), /未监测/)
+})
+
+test('常态监测和已接受状态不占据工作台高度，实际告警仍显示', () => {
+  for (const status of ['pending', 'unmonitored', 'normal', 'accepted']) {
+    assert.equal(render({ ...waiting, status, awaiting_intervention: false }), '')
+  }
+  const alert = render({ ...waiting, status: 'alert', awaiting_intervention: false })
+  assert.match(alert, /异常告警/)
+  assert.match(alert, /CCD 帧损坏/)
+  assert.doesNotMatch(alert, /继续重采/)
 })
 
 test('人工动作要求权限、接管状态、说明及可接受的完整帧', () => {

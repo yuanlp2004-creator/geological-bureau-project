@@ -5,6 +5,17 @@ export const ZOOM_OUT = 2
 export type SpectrumAxis = 'x' | 'y'
 export type SpectrumViewRange = { xMin: number; xMax: number; yMin: number; yMax: number }
 
+export function spectrumZoomLevels(view: SpectrumViewRange, full: SpectrumViewRange) {
+  return {
+    x: (full.xMax - full.xMin) / (view.xMax - view.xMin),
+    y: (full.yMax - full.yMin) / (view.yMax - view.yMin),
+  }
+}
+
+export function spectrumAxisZoomState(level = 1) {
+  return { canEnlarge: level < MAX_SPECTRUM_ZOOM - 1e-6, canShrink: level > 1 + 1e-6 }
+}
+
 export function clampSpectrumZoom(zoom: number) {
   return Math.max(1, Math.min(MAX_SPECTRUM_ZOOM, zoom))
 }

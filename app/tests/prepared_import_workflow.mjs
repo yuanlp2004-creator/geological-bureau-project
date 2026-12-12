@@ -25,7 +25,8 @@ export async function checkPreparedImport(page, result, output) {
   await workspace.getByLabel('输出样品集', { exact: true }).fill(meanName)
   await workspace.getByLabel('导入区间', { exact: true }).fill('1-4')
   await workspace.getByRole('button', { name: '导入记录', exact: true }).click()
-  await workspace.getByRole('alert').filter({hasText:'有效的帧区间'}).waitFor()
+  await workspace.getByRole('alert').filter({hasText:'所选记录范围内的帧区间'}).waitFor()
+  assert.equal(await workspace.getByLabel('导入区间', {exact:true}).getAttribute('aria-invalid'), 'true')
   result.checks.push('独立工具入口、当前文件全选反选及越界区间拒绝')
   await workspace.getByLabel('导入区间', { exact: true }).fill('2-3')
   let attempts=[]

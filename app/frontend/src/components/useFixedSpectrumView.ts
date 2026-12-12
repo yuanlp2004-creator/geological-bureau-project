@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 
-export function useFixedSpectrumView() {
+export function useFixedSpectrumView(initialDetails = false) {
   const [enabled, setEnabled] = useState(true)
-  const [showDetails, setShowDetails] = useState(false)
+  const [showDetails, setShowDetails] = useState(initialDetails)
   const lastRange = useRef<{ scope: string; xMin: number; xMax: number } | null>(null)
   return { enabled, lastRange, toggle: () => setEnabled(value => !value), showDetails, setShowDetails }
 }

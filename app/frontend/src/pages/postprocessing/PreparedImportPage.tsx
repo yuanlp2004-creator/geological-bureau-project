@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import { api, type CurrentMethodState, type PreparedImportOptions, type PreparedImportInput } from '../../api'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { formatMeasureTime } from './formatting'
 import './prepared-import.css'
@@ -19,7 +20,7 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
   const [useMethod, setUseMethod] = useState(true)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const feedback = useFormFeedback()
   const [conflict, setConflict] = useState(false)
   const [status, setStatus] = useState('')
   const generation = useRef(0)
@@ -32,7 +33,7 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
 
   async function load(sha = source, reset = false) {
     const current = ++generation.current
-    setLoading(true); setError('')
+    setLoading(true); feedback.clear()
     try {
       const result = await api.preparedImportOptions(token, sha)
       if (current !== generation.current) return
@@ -44,7 +45,7 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
         setStatus('')
       }
     } catch (failure) {
-      if (current === generation.current) setError(failure instanceof Error ? failure.message : '读取导入数据失败')
+      if (current === generation.current) feedback.report(failure, '读取导入数据失败', { prepared_source_missing: 'source' })
     } finally { if (current === generation.current) setLoading(false) }
   }
 
@@ -63,12 +64,12 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
   const prepare = (): Omit<PreparedImportInput, 'request_id' | 'same_name_strategy'> | null => {
     const parts = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(interval)
     const start = parts ? Number(parts[1]) : 0, end = parts ? Number(parts[2] ?? parts[1]) : 0
-    if (!source) { setError('请选择蒸发记录，或打开 EDT 文件'); return null }
-    if (!selected.length) { setError('请选择要导入的记录'); return null }
-    if (!targetName.trim()) { setError('请填写输出样品集名称'); return null }
-    if (!methodId) { setError('请先打开当前方法'); return null }
+    if (!source) { feedback.show('请选择蒸发记录或打开 EDT 文件', ['source']); return null }
+    if (!selected.length) { feedback.show('请选择要导入的记录', ['record_ids']); return null }
+    if (!targetName.trim()) { feedback.show('请填写输出样品集名称', ['target_name']); return null }
+    if (!methodId) { feedback.show('请先打开当前方法'); return null }
     if (!start || start > end || selected.some(id => end > (records.find(item => item.id === id)?.ignition.burn_count ?? 0))) {
-      setError('请填写有效的帧区间，例如 1-20，且不超出所选记录'); return null
+      feedback.show('请输入所选记录范围内的帧区间，如 1–20', ['start_frame']); return null
     }
     return { ...(nativeSource ? { source_task_id: Number(source.slice(5)) } : { source_sha256: source }),
       record_ids: records.filter(record => selected.includes(record.id)).map(record => record.id),
@@ -85,33 +86,37 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
     const payload = { ...input, same_name_strategy: strategy }
     const key = JSON.stringify(payload)
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
-    pending.current = true; setBusy(true); setError(''); setConflict(false)
+    pending.current = true; setBusy(true); feedback.clear(); setConflict(false)
     try {
       const result = await api.importPreparedRecords(token, { ...payload, request_id: request.current.id })
       setOptions(current => current ? { ...current, targets: [...current.targets.filter(item => item.id !== result.target.id), result.target] } : current)
       request.current = null
       setStatus(`已导入 ${selected.length} 条记录，输出样品集共 ${result.target.records.length} 条`)
       onToast('预备摄谱记录已导入，可在“查看谱图”中查看')
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '导入失败，请重试') }
+    } catch (failure) { feedback.report(failure, '导入记录失败', {
+      prepared_source_missing: 'source', prepared_selection_duplicate: 'record_ids', prepared_source_mismatch: 'record_ids',
+      prepared_interval_invalid: 'start_frame', prepared_interval_short: 'start_frame',
+      prepared_target_name: 'target_name', prepared_target_exists: 'target_name',
+    }) }
     finally { pending.current = false; setBusy(false) }
   }
 
   const saveDispersion = async () => {
     if (pending.current || !canWrite || !source || nativeSource || !methodId) return
-    pending.current = true; setBusy(true); setError('')
+    pending.current = true; setBusy(true); feedback.clear()
     try {
       const result = await api.savePreparedDispersion(token, source, methodId)
       setStatus(result.message); await load(source)
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '保存色散失败') }
+    } catch (failure) { feedback.report(failure, '保存色散失败') }
     finally { pending.current = false; setBusy(false) }
   }
 
   const disabled = busy || loading
   return <div className="page-content prepared-import-page refined-page" data-testid="prepared-import-page" aria-busy={disabled}>
-    <section className="surface prepared-import-workspace">
+    <section className="surface prepared-import-workspace" onChangeCapture={feedback.clear}>
       <div className="prepared-file-row">
         <label className="prepared-source-field field"><span>蒸发记录来源</span>
-          <select aria-label="导入蒸发文件" value={source} disabled={disabled} onChange={event => void selectSource(event.target.value)}>
+          <select {...feedback.field('source', 'source_task_id', 'source_sha256')} aria-label="导入蒸发文件" value={source} disabled={disabled} onChange={event => void selectSource(event.target.value)}>
             <option value="">选择系统蒸发任务或已打开的 EDT 文件</option>
             {!!options?.sources.length && <optgroup label="已打开的 EDT 文件">
               {options.sources.map(item => <option key={item.sha256} value={item.sha256}>{item.name} · {item.record_count} 条</option>)}
@@ -124,27 +129,27 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
         </label>
         <OpenLegacyFile token={token} purpose="edt-conversion" label="打开蒸发文件" disabled={disabled || !canWrite}
           onBusyChange={setBusy} onOpened={async result => { await selectSource(result.source_sha256) }} />
-        <label className="prepared-interval field"><span>导入区间</span><input aria-label="导入区间" value={interval} disabled={disabled}
+        <label className="prepared-interval field"><span>导入区间</span><input {...feedback.field('start_frame', 'end_frame')} aria-label="导入区间" value={interval} disabled={disabled}
           placeholder="例如 1-20" onChange={event => setInterval(event.target.value)} /></label>
       </div>
       <div className="prepared-file-row prepared-output-row">
-        <label className="prepared-output-field field"><span>输出样品集</span><input aria-label="输出样品集" maxLength={120}
+        <label className="prepared-output-field field"><span>输出样品集</span><input {...feedback.field('target_name')} aria-label="输出样品集" maxLength={120}
           value={targetName} disabled={disabled} placeholder="填写新名称，或选择已有样品集"
           onChange={event => setTargetName(event.target.value)} /></label>
         <label className="prepared-existing-field field"><select aria-label="选择已有输出" value={target?.id ?? ''} disabled={disabled} onChange={event => {
           const item = options?.targets.find(value => value.id === event.target.value)
           if (item) { setTargetName(item.name); setStorage(item.storage_mode) }
         }}><option value="">已有样品集…</option>{options?.targets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label className="prepared-format field"><span>导出格式</span><select aria-label="导出格式" value={storage} disabled={disabled}
+        <label className="prepared-format field"><span>导出格式</span><select {...feedback.field('storage_mode')} aria-label="导出格式" value={storage} disabled={disabled}
           onChange={event => { setStorage(event.target.value as typeof storage); setTargetName(''); setConflict(false) }}>
           <option value="averaged">均值样品</option><option value="full_interval">全时样品</option></select></label>
       </div>
       <div className="prepared-context"><span>当前方法：{options?.method.title ?? '未打开方法'}</span>
         <button className="prepared-refresh" disabled={disabled} onClick={()=>void load()}><RefreshCw size={14}/>刷新</button></div>
-      {error && <p className="auth-error prepared-feedback" role="alert">{error}</p>}
+      <FormFeedback feedback={feedback} className="prepared-feedback" />
       {status && <p className="prepared-feedback" role="status">{status}</p>}
       <div className="prepared-columns">
-        <section className="prepared-record-panel" aria-label="源记录">
+        <section {...feedback.field('record_ids')} className="prepared-record-panel" aria-label="源记录">
           <div className="prepared-selection-bar"><button className="secondary-button" disabled={disabled || !records.length}
             onClick={()=>setSelected(records.map(item=>item.id))}>全部选择</button>
             <button className="secondary-button" disabled={disabled || !records.length}

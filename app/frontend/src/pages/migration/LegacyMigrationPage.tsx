@@ -1,7 +1,9 @@
+import { runPageAction } from '../../layout/runPageAction'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { SectionHeading } from '../../components/SectionHeading'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { LegacySourcePicker } from '../../components/LegacySourcePicker'
-import { confirmAction } from '../../platform/dialogs'
+import { useConfirmation } from '../../components/ActionConfirmation'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
@@ -9,13 +11,13 @@ import {
   CheckCircle2,
   ChevronRight,
   Database,
-  FolderOpen,
   Info,
   RefreshCw
 } from 'lucide-react'
 import { api, type AuthUser, type LegacyMigrationDiagnostic, type LegacyMigrationRun } from '../../api'
 import { CopyableCode } from '../../components/InformationDisplay'
 import { MigrationCheckList } from './MigrationCheckList'
+import { MigrationLayout } from './MigrationLayout'
 import { formatDateTime } from '../../components/dateFormat'
 
 export function LegacyMigrationPage({
@@ -27,50 +29,58 @@ export function LegacyMigrationPage({
   currentUser: AuthUser
   onToast: (message: string) => void
 }) {
+  const confirm = useConfirmation()
   const [diagnostic, setDiagnostic] = useState<LegacyMigrationDiagnostic | null>(null)
   const [runs, setRuns] = useState<LegacyMigrationRun[]>([])
   const [activeRun, setActiveRun] = useState<LegacyMigrationRun | null>(null)
+  const [batchRunId, setBatchRunId] = useState<string>()
   const [paths, setPaths] = useState({ mtd_path: '', cfg_path: '', opt_path: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [preferences,setPreferences]=useState<{settings:Record<string,unknown>;excluded:string[];applied:boolean}|null>(null)
   const canWrite = currentUser.permissions.includes('migration.write')
 
-  const load = useCallback(async () => {
-    try {
-      const [nextDiagnostic, history] = await Promise.all([
-        api.legacyMigrationDiagnostics(token),
-        api.legacyMigrationRuns(token)
-      ])
+  const load = useCallback(() => {
+    return runPageAction(setError, '无法读取迁移状态', () => Promise.all([
+      api.legacyMigrationDiagnostics(token),
+      api.legacyMigrationRuns(token)
+    ]), ([nextDiagnostic, history]) => {
       setDiagnostic(nextDiagnostic)
       setRuns(history.runs)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法读取迁移状态')
-    }
+    })
   }, [token])
 
   useEffect(() => {
     void load()
   }, [load])
 
+  const stageFeedback = useFormFeedback()
   const stage = async (event: FormEvent) => {
     event.preventDefault()
+    stageFeedback.clear()
     setBusy(true)
     setError(null)
     try {
       const run = await api.stageLegacyMigration(token, paths)
+      setBatchRunId(undefined)
       setActiveRun(run)
       await load()
       onToast(run.already_committed ? '相同源文件已经提交，没有创建重复数据' : '旧版文件已只读暂存并通过结构校验')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '暂存失败')
+      const type = cause instanceof Error && /^(MTD|CFG|OPT) 文件扩展名/.exec(cause.message)?.[1]
+      stageFeedback.report(cause, '旧版文件暂存失败', type
+        ? { legacy_source_extension_invalid: `${type.toLowerCase()}_path` } : undefined)
     } finally {
       setBusy(false)
     }
   }
 
   const commit = async () => {
-    if (!activeRun || !(await confirmAction('确认把本次暂存的方法、谱线、色散和配置快照原子写入当前项目？'))) return
+    if (!activeRun || !(await confirm({
+      title: '提交旧版方法迁移',
+      message: '确认把本次暂存的方法、谱线、色散和配置快照原子写入当前项目？',
+      confirmLabel: '提交',
+    }))) return
     setBusy(true)
     setError(null)
     try {
@@ -87,46 +97,19 @@ export function LegacyMigrationPage({
 
   const openRun = async (run: LegacyMigrationRun) => {
     setPreferences(null)
-    setBusy(true)
-    try {
-      setActiveRun(await api.legacyMigrationRun(token, run.id))
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法读取迁移报告')
-    } finally {
-      setBusy(false)
-    }
+    return runPageAction(setError, '无法读取迁移报告', () => api.legacyMigrationRun(token, run.id), setActiveRun, { setBusy })
   }
 
   const counts = activeRun?.report.counts
   const issues = activeRun?.report.issues ?? []
   const sourceEntries = Object.entries(activeRun?.source_files ?? {})
-  return (
-    <div className="page-content migration-page refined-page remaining-page" data-testid="legacy-migration-page">
-
-
-      
-      {error && (
-        <div className="auth-error migration-error">
-          <AlertTriangle size={15} />
-          {error}
-        </div>
-      )}
-      <div className="migration-top-grid">
-        {activeRun?.status==='committed' && <section className="surface">
-          <h2>旧版软件偏好</h2><p>先核对分析等待、空白时间、两类预备激发条件、强度输出和报告设置，再应用到当前软件。已有方法、结果和旧文件保持。</p>
-          <button className="secondary-button" disabled={busy} onClick={async () => {
-            setBusy(true);try {setPreferences(await api.legacyPreferences(token,activeRun.id))} catch(e){setError(e instanceof Error?e.message:'读取配置失败')} finally{setBusy(false)}
-          }}>预览旧版偏好</button>
-          {preferences && <><pre>{JSON.stringify(preferences.settings,null,2)}</pre><p>{preferences.excluded.join('；')}</p>
-            <button className="primary-button" disabled={busy || !canWrite || !currentUser.permissions.includes('settings.write')} onClick={async () => {
-              setBusy(true);try {setPreferences(await api.legacyPreferences(token,activeRun.id,true));onToast('旧版偏好已应用；重新打开相关工作区即可载入')}catch(e){setError(e instanceof Error?e.message:'应用失败')}finally{setBusy(false)}
-            }}>应用这些软件偏好</button></>}
-        </section>}
-        <form className="surface migration-source-surface" onSubmit={stage}>
+  const source = (
+        <form className="surface migration-source-surface" onChangeCapture={stageFeedback.clear} onSubmit={stage}>
           <div className="surface-heading">
             <SectionHeading title={<>选择旧版源文件</>} />
             <div className="file-actions"> <div className="hero-actions file-actions">
           <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="batch-methods" label="批量迁移方法库" multiple disabled={busy} onOpened={async result => {
+        setBatchRunId(result.run_id)
         setActiveRun(await api.legacyMigrationRun(token, result.run_id)); await load()
       }}/>
           <span className={`migration-reader-pill ${diagnostic?.available ? 'ready' : 'unavailable'}`} title={diagnostic?.message}>
@@ -143,23 +126,26 @@ export function LegacyMigrationPage({
             <Info size={14} />
             源文件不会由 Jet 直接打开；服务先复制到操作系统临时目录，并在前后核对 SHA-256、大小和修改时间。
           </p>
+          <FormFeedback feedback={stageFeedback} />
           <LegacySourcePicker
             token={token}
             kind="legacy-migration"
             disabled={!canWrite || busy}
             selectedPath={paths.mtd_path}
-            onSelect={(source) =>
+            onSelect={(source) => {
+              stageFeedback.clear()
               setPaths({
                 mtd_path: source.paths.mtd_path ?? '',
                 cfg_path: source.paths.cfg_path ?? '',
                 opt_path: source.paths.opt_path ?? ''
               })
-            }
+            }}
           />
           <div className="migration-paths">
             <label className="field">
               <span>方法库 · DIRECT.MTD</span>
               <input
+                {...stageFeedback.field('mtd_path')}
                 value={paths.mtd_path}
                 onChange={(event) => setPaths({ ...paths, mtd_path: event.target.value })}
                 placeholder="C:\\...\\DIRECT.MTD"
@@ -170,6 +156,7 @@ export function LegacyMigrationPage({
             <label className="field">
               <span>设备配置 · DIRECT.CFG</span>
               <input
+                {...stageFeedback.field('cfg_path')}
                 value={paths.cfg_path}
                 onChange={(event) => setPaths({ ...paths, cfg_path: event.target.value })}
                 placeholder="C:\\...\\DIRECT.CFG"
@@ -180,6 +167,7 @@ export function LegacyMigrationPage({
             <label className="field">
               <span>软件选项 · DIRECT.OPT</span>
               <input
+                {...stageFeedback.field('opt_path')}
                 value={paths.opt_path}
                 onChange={(event) => setPaths({ ...paths, opt_path: event.target.value })}
                 placeholder="C:\\...\\DIRECT.OPT"
@@ -196,9 +184,9 @@ export function LegacyMigrationPage({
             </button>
           </div>
         </form>
-      </div>
+  )
 
-      {activeRun && (
+  const report = activeRun && <>
         <section className="surface migration-report-surface" data-testid="migration-report">
           <div className="surface-heading">
             <div>
@@ -296,8 +284,19 @@ export function LegacyMigrationPage({
             )}
           </div>
         </section>
-      )}
+        {activeRun.status === 'committed' && <section className="surface migration-preferences-surface">
+          <h2>旧版软件偏好</h2><p>先核对分析等待、空白时间、两类预备激发条件、强度输出和报告设置，再应用到当前软件。已有方法、结果和旧文件保持。</p>
+          <button className="secondary-button" disabled={busy} onClick={async () => {
+            setBusy(true);try {setPreferences(await api.legacyPreferences(token,activeRun.id))} catch(e){setError(e instanceof Error?e.message:'读取配置失败')} finally{setBusy(false)}
+          }}>预览旧版偏好</button>
+          {preferences && <><pre>{JSON.stringify(preferences.settings,null,2)}</pre><p>{preferences.excluded.join('；')}</p>
+            <button className="primary-button" disabled={busy || !canWrite || !currentUser.permissions.includes('settings.write')} onClick={async () => {
+              setBusy(true);try {setPreferences(await api.legacyPreferences(token,activeRun.id,true));onToast('旧版偏好已应用；重新打开相关工作区即可载入')}catch(e){setError(e instanceof Error?e.message:'应用失败')}finally{setBusy(false)}
+            }}>应用这些软件偏好</button></>}
+        </section>}
+  </>
 
+  const history = (
       <section className="surface migration-history-surface">
         <div className="surface-heading">
           <div>
@@ -334,6 +333,19 @@ export function LegacyMigrationPage({
           </div>
         )}
       </section>
+  )
+
+  return (
+    <div className="page-content migration-page refined-page remaining-page" data-testid="legacy-migration-page">
+      {error && (
+        <div className="auth-error migration-error">
+          <AlertTriangle size={15} />
+          {error}
+        </div>
+      )}
+      <MigrationLayout sourceTitle="选择旧版源文件" source={source} history={history} report={report}
+        reportId={activeRun?.id} sourceName={sourceEntries.map(([, file]) => file.name).join(' · ')}
+        keepSourceOpen={Boolean(activeRun && batchRunId === activeRun.id)} />
     </div>
   )
 }

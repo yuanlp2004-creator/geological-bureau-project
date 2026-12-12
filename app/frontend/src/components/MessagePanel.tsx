@@ -13,7 +13,11 @@ import './message-panel.css'
 type Channel = 'general' | 'communication'
 type Level = 'detailed' | 'default' | 'brief'
 const channelOf = (event: RuntimeEvent): Channel => event.details?.channel === 'communication' ? 'communication' : 'general'
-const limitHeight = (height: number) => Math.round(Math.max(120, Math.min(height, 360, window.innerHeight / 2)))
+const defaultHeight = 208
+const minHeight = 120
+const maxHeight = 360
+const limitHeight = (height: number, maximum = maxHeight) => Math.round(Math.max(minHeight, Math.min(height, maximum)))
+const windowHeightLimit = () => limitHeight(Math.floor(window.innerHeight / 2))
 const sourceLabel: Record<string, string> = {
   devices: '设备调试', acquisition: '样品采集', analysis: '样品分析', dispersion: '色散采集',
   hardware: '转角采集', mercury: '汞灯校正'
@@ -36,12 +40,15 @@ function eventContext(event: RuntimeEvent) {
 function preferences(key: string) {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? '{}')
+    // Older releases saved the default as well as manual changes. Upgrade the old compact heights once.
+    const savedHeight = Number.isFinite(value.expandedHeight) ? value.expandedHeight
+      : Number.isFinite(value.height) && value.height > 184 ? value.height : defaultHeight
     return {
       legacyCollapsed: value.layoutVersion !== 2 || value.collapsed !== false,
-      height: limitHeight(Number.isFinite(value.height) ? value.height : 184),
+      height: limitHeight(savedHeight),
       level: (['detailed', 'default', 'brief'].includes(value.level) ? value.level : 'default') as Level
     }
-  } catch { return { legacyCollapsed: true, height: 184, level: 'default' as Level } }
+  } catch { return { legacyCollapsed: true, height: defaultHeight, level: 'default' as Level } }
 }
 
 function RuntimeDeviceStatus() {
@@ -70,7 +77,9 @@ export function MessagePanel({ userId, health, canReadDevices, onHeightChange, e
   const [level, setLevel] = useState<Level>(initial.level)
   const [filter, setFilter] = useState('')
   const collapsed = !expanded
-  const [height, setHeight] = useState(initial.height)
+  const [preferredHeight, setPreferredHeight] = useState(initial.height)
+  const [heightLimit, setHeightLimit] = useState(windowHeightLimit)
+  const height = Math.min(preferredHeight, heightLimit)
   const [snapshot, setSnapshot] = useState<RuntimeEvent[] | null>(null)
   const [cleared, setCleared] = useState<Record<Channel, number>>({ general: 0, communication: 0 })
   const panel = useRef<HTMLElement>(null)
@@ -97,8 +106,8 @@ export function MessagePanel({ userId, health, canReadDevices, onHeightChange, e
 
   useEffect(() => {
     // Preserve the old expansion preference for accounts still reading it on startup.
-    try { localStorage.setItem(storageKey, JSON.stringify({ layoutVersion: 2, collapsed: initial.legacyCollapsed, height, level })) } catch { /* Storage may be unavailable. */ }
-  }, [storageKey, initial.legacyCollapsed, height, level])
+    try { localStorage.setItem(storageKey, JSON.stringify({ layoutVersion: 2, collapsed: initial.legacyCollapsed, expandedHeight: preferredHeight, level })) } catch { /* Storage may be unavailable. */ }
+  }, [storageKey, initial.legacyCollapsed, preferredHeight, level])
   useEffect(() => {
     if (expanded && events === runtimeEventsStore.getSnapshot()) shellLayoutStore.markEventsSeen(userId, maxEventId)
   }, [expanded, events, maxEventId, userId])
@@ -112,13 +121,18 @@ export function MessagePanel({ userId, health, canReadDevices, onHeightChange, e
     return () => observer.disconnect()
   }, [onHeightChange])
   useEffect(() => {
-    const resize = () => setHeight(value => limitHeight(value))
+    const resize = () => setHeightLimit(windowHeightLimit())
     window.addEventListener('resize', resize)
     return () => window.removeEventListener('resize', resize)
   }, [])
   useLayoutEffect(() => {
     if (!paused && !collapsed && follow.current && list.current) list.current.scrollTop = list.current.scrollHeight
-  }, [rows, paused, collapsed])
+  }, [rows, paused, collapsed, height])
+
+  const resizePanel = (next: number) => {
+    const resized = limitHeight(next, heightLimit)
+    setPreferredHeight(value => resized === Math.min(value, heightLimit) ? value : resized)
+  }
 
   const chooseChannel = (next: Channel) => { follow.current = true; setChannel(next) }
   const clearScreen = () => {
@@ -131,15 +145,16 @@ export function MessagePanel({ userId, health, canReadDevices, onHeightChange, e
     <section ref={panel} className={`runtime-message-panel${collapsed ? ' is-collapsed' : ''}`} data-testid="runtime-messages"
       aria-label="信息记录" style={collapsed ? undefined : { height }}>
       {!collapsed && <div className="runtime-message-resizer" role="separator" aria-label="调整信息记录高度"
-        aria-orientation="horizontal" aria-valuemin={120} aria-valuemax={Math.min(360, Math.floor(window.innerHeight / 2))}
+        aria-orientation="horizontal" aria-valuemin={minHeight} aria-valuemax={heightLimit}
         aria-valuenow={height} tabIndex={0}
         onKeyDown={event => {
           if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-            event.preventDefault(); setHeight(value => limitHeight(value + (event.key === 'ArrowUp' ? 16 : -16)))
+            event.preventDefault()
+            resizePanel(height + (event.key === 'ArrowUp' ? 16 : -16))
           }
         }}
         onPointerDown={event => { drag.current = { y: event.clientY, height }; event.currentTarget.setPointerCapture(event.pointerId) }}
-        onPointerMove={event => { if (drag.current) setHeight(limitHeight(drag.current.height + drag.current.y - event.clientY)) }}
+        onPointerMove={event => { if (drag.current) resizePanel(drag.current.height + drag.current.y - event.clientY) }}
         onPointerUp={event => { drag.current = null; event.currentTarget.releasePointerCapture(event.pointerId) }}
         onPointerCancel={() => { drag.current = null }} />}
       <div className="runtime-message-toolbar">

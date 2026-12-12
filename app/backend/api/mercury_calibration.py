@@ -7,6 +7,7 @@ from ..auth import Session
 from ..modules.devices import DeviceError, LegacyMercuryService
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -40,7 +41,5 @@ def get_mercury_calibration_session(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, mercury_error):
         return LegacyMercuryService(runtime.database).session(session_id, include_points=include_points)
-    except DeviceError as exc:
-        raise mercury_error(exc) from exc

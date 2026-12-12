@@ -133,15 +133,12 @@
   max-height:230px; overflow:auto; padding:6px 8px; background:var(--surface-soft, var(--surface));
   overflow-wrap:anywhere;
 }
-.spectrum-concentration-method { color:var(--ui-muted); margin-bottom:4px; }
 .spectrum-concentration-panel ul { margin:0; padding:0; list-style:none; }
 .spectrum-concentration-panel li {
   display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:2px 6px; align-items:baseline;
   border-top:1px solid var(--line); padding:4px 0;
 }
 .spectrum-concentration-value { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
-.spectrum-concentration-message { grid-column:1 / -1; text-align:left; color:var(--muted); font-size:11.5px; line-height:1.45; }
-.spectrum-record-list .spectrum-concentration-panel small { white-space:normal; overflow:visible; }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools { flex-wrap:wrap; }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools .inspector-icon-button { flex:0 0 22px; width:22px; min-width:22px; height:24px; min-height:24px; padding:3px; }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools .spectroscopy-ccd-choice select { min-width:40px; width:44px; max-width:44px; height:24px; min-height:24px; }
@@ -156,8 +153,6 @@
 :root .app-shell .spectrum-record-list[data-record-kind='sample'] col.record-concentration { width:var(--viewer-record-concentration,28px); }
 :root .app-shell .legacy-viewing-page .legacy-view-desk .spectrum-record-list[data-record-kind='sample'] th { font-size:12px; line-height:22px; white-space:nowrap; }
 :root .app-shell .legacy-viewing-page .legacy-view-desk .spectrum-record-list[data-record-kind='sample'] :is(th,td):is(.row-indicator,.spectrum-concentration-toggle) { padding-inline:0; }
-.analysis-observation-exposure { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
-.analysis-observation-exposure > button.secondary-button { min-height:24px; padding:2px 6px; font-size:12px; }
 :root .app-shell .legacy-spectrum-visual .legacy-grayscale { flex-shrink:1; min-height:44px; }
 :root .app-shell .legacy-spectrum-visual .legacy-peak-plot { min-height:140px; }
 @media(max-width:1150px) {
@@ -175,12 +170,12 @@
 :root .app-shell .legacy-view-center.dispersion-curve-monitor > .dispersion-spectrum-view.legacy-view-center { padding:0; gap:0; }
 :root .app-shell .legacy-viewing-page.dispersion-page[data-view='curve'] .legacy-view-center.dispersion-curve-monitor { padding:0; }
 @media(max-height:800px) {
- :root .app-shell .legacy-viewing-page .legacy-grayscale { height:48px; flex-basis:48px; min-height:44px; }
- :root .app-shell .legacy-viewing-page .legacy-spectrum-banner { margin-bottom:3px; }
+ :root .app-shell :is(.legacy-viewing-page,.dispersion-run-panel) .legacy-grayscale { height:48px; flex-basis:48px; min-height:44px; }
+ :root .app-shell :is(.legacy-viewing-page,.dispersion-run-panel) .legacy-spectrum-banner { margin-bottom:3px; }
  :root .app-shell .legacy-viewing-page .plot-y-axis-title { display:none; }
- :root .app-shell .legacy-viewing-page .legacy-view-top input:not([type='checkbox']) { width:48px; }
+ :root .app-shell :is(.legacy-viewing-page,.analysis-legacy-page) .legacy-view-top input:not([type='checkbox']) { width:48px; }
  :root .app-shell .legacy-viewing-page .legacy-view-top select { width:130px; }
- :root .app-shell .legacy-viewing-page .legacy-view-top .spectroscopy-line-bar select { width:110px; }
+ :root .app-shell :is(.legacy-viewing-page,.analysis-legacy-page) .legacy-view-top .spectroscopy-line-bar select { width:110px; }
  :root .app-shell .legacy-viewing-page .spectrum-inspector .inspector-readout input { min-height:24px; height:24px; max-height:24px; }
 }
 
@@ -197,7 +192,6 @@
  border-color:#90c3e5 !important; background:#d9effc !important; box-shadow:none;
 }
 :root[data-theme='dark'] .app-shell .legacy-view-desk .inspector-icon-button:is([aria-label='十字线'],[aria-label='区域放大'],[aria-label='滚动工具'])[aria-pressed='true'] { background:#294a65 !important; border-color:#5d92b9 !important; }
-:root .app-shell .legacy-view-desk .inspector-icon-button:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
 :root .app-shell .legacy-view-desk .inspector-icon-button:disabled { border-color:transparent !important; background:transparent !important; box-shadow:none; }
 :root .app-shell .legacy-view-desk .spectroscopy-action-icon { width:16px; height:16px; }
 :root .app-shell .legacy-view-desk .legacy-observation-toolbar {
@@ -208,7 +202,6 @@
  width:36px; min-width:36px; height:24px; flex:0 0 36px; padding:3px 4px; border:1px solid transparent;
 }
 :root .app-shell .legacy-view-desk .legacy-ccd-picker:not(:has(select:disabled)):hover { background:var(--surface); border-color:var(--line); }
-:root .app-shell .legacy-view-desk .legacy-ccd-picker:focus-within { outline:2px solid var(--blue); outline-offset:-2px; }
 :root .app-shell .legacy-view-desk .legacy-ccd-arrow { width:0; height:0; border-inline:3px solid transparent; border-top:4px solid var(--ink); }
 :root .app-shell .legacy-view-desk .legacy-ccd-picker select {
  position:absolute; inset:0; opacity:0; width:100%; height:100%; min-width:0; min-height:0; max-width:none; padding:0; cursor:pointer;
@@ -226,7 +219,6 @@
 :root .app-shell .legacy-view-top > .inspector-icon-button + .spectroscopy-line-bar,
 :root .app-shell .legacy-view-top > .spectroscopy-line-bar + .inspector-workflow-tools { margin-inline-start:var(--spectrum-tool-group-gap); }
 :root .app-shell .legacy-toolbar-separator { height:22px; width:1px; margin-inline:calc((var(--spectrum-tool-group-gap) - 1px) / 2); background:var(--line); flex:0 0 1px; }
-:root .app-shell .legacy-exposure-range { display:inline-flex; align-items:center; height:24px; border:1px solid var(--line); background:var(--surface); }
 :root .app-shell .legacy-view-top input[aria-invalid="true"][data-observation-input] { border-color: var(--danger, #b42318); }
 
 /* Shared spectrum surfaces. */
@@ -235,7 +227,7 @@
   border-color: var(--spec-board-border);
   border-radius: 6px;
 }
-:root .app-shell :is(.analysis-legacy-page,.spectrum-viewer-page.legacy-viewing-page,.dispersion-page[data-view='curve']) .legacy-spectrum-banner {
+:root .app-shell :is(.analysis-legacy-page,.spectrum-viewer-page.legacy-viewing-page,.dispersion-page[data-view='curve'],.dispersion-run-panel) .legacy-spectrum-banner {
   padding-inline: 8px;
   border-radius: 4px;
   box-shadow: inset 0 0 0 1px var(--spec-board-border);
@@ -270,7 +262,7 @@
   box-shadow: 0 2px 6px rgb(17 36 59 / 12%);
   font-variant-numeric: tabular-nums;
 }
-:root .app-shell :is(.analysis-legacy-page,.spectrum-viewer-page[data-viewing='spectra']) .legacy-view-top label > input:not([type='checkbox']) {
+:root .app-shell .spectrum-viewer-page[data-viewing='spectra'] .legacy-view-top label > input:not([type='checkbox']) {
   width: var(--spectrum-entry-width);
   padding-inline: 5px;
   font-size: 12px;

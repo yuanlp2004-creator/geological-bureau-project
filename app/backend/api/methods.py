@@ -23,6 +23,7 @@ from ..auth import Session
 from ..modules.methods import MethodDomainError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -79,10 +80,8 @@ def set_current_method(
             status_code=422,
             detail={"code": "method_id_required", "message": "必须提供 method_id", "field_errors": ["method_id"]},
         )
-    try:
+    with translate_errors(MethodDomainError, method_error):
         runtime.methods_service().open(payload.method_id, session.user_id)
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
     return MethodCurrentResponse(**runtime.methods_service().current())
 
 
@@ -100,30 +99,24 @@ def create_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().create(payload, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.get("/api/v1/methods/{method_id}", response_model=MethodResponse, tags=["methods"])
 def get_method(
     method_id: int, _: Session = Depends(require_permission("methods.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().get(method_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.get("/api/v1/methods/{method_id}/versions", response_model=list[MethodVersion], tags=["methods"])
 def method_versions(
     method_id: int, _: Session = Depends(require_permission("methods.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> list[MethodVersion]:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return [MethodVersion(**item) for item in runtime.methods_service().versions(method_id)]
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post('/api/v1/methods/{method_id}/legacy-semantics', response_model=MethodResponse, tags=['methods'])
@@ -144,10 +137,8 @@ def update_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().update(method_id, payload, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/save", response_model=MethodResponse, tags=["methods"])
@@ -158,10 +149,8 @@ def save_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().save(method_id, payload, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/publish", response_model=MethodResponse, tags=["methods"])
@@ -171,10 +160,8 @@ def publish_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().publish(method_id, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/copy", response_model=MethodResponse, status_code=201, tags=["methods"])
@@ -185,10 +172,8 @@ def copy_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().copy(method_id, payload.name, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/open", response_model=MethodResponse, tags=["methods"])
@@ -199,10 +184,8 @@ def open_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().open(method_id, session.user_id, resume_paused=resume_paused))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/pause", response_model=MethodResponse, tags=["methods"])
@@ -212,10 +195,8 @@ def pause_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().pause(method_id, session.user_id, paused=True))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/resume", response_model=MethodResponse, tags=["methods"])
@@ -225,10 +206,8 @@ def resume_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.methods_service().pause(method_id, session.user_id, paused=False))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.delete("/api/v1/methods/{method_id}", status_code=200, tags=["methods"])
@@ -238,10 +217,8 @@ def delete_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return runtime.methods_service().delete(method_id, session.user_id)
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.get("/api/v1/spectral-lines/options", tags=["spectral-lines"])
@@ -256,10 +233,8 @@ def list_spectral_lines(
     method_id: int, _: Session = Depends(require_permission("methods.read")), *,
     version: int | None = Query(default=None, ge=1), runtime: Runtime = Depends(get_runtime)
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return runtime.spectral_lines_service().list(method_id, version=version)
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/lines/detect", tags=["spectral-lines"])
@@ -270,7 +245,7 @@ def detect_spectral_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return runtime.spectral_lines_service().detect(
             method_id,
             payload.wavelength_nm,
@@ -278,8 +253,6 @@ def detect_spectral_line(
             payload.scan_width_points,
             payload.line_id,
         )
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post(
@@ -292,10 +265,8 @@ def create_spectral_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.spectral_lines_service().create(method_id, payload, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.patch("/api/v1/methods/{method_id}/lines/{line_id}", response_model=MethodResponse, tags=["spectral-lines"])
@@ -307,10 +278,8 @@ def update_spectral_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.spectral_lines_service().update(method_id, line_id, payload, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.delete("/api/v1/methods/{method_id}/lines/{line_id}", response_model=MethodResponse, tags=["spectral-lines"])
@@ -321,10 +290,8 @@ def delete_spectral_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.spectral_lines_service().delete(method_id, line_id, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/lines/reorder", response_model=MethodResponse, tags=["spectral-lines"])
@@ -335,10 +302,8 @@ def reorder_spectral_lines(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodResponse(**runtime.spectral_lines_service().reorder(method_id, payload.line_ids, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.get("/api/v1/method-print/settings", response_model=MethodPrintSettings, tags=["method-print"])
@@ -355,10 +320,8 @@ def save_method_print_settings(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodPrintSettings:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return MethodPrintSettings(**runtime.method_print_service().save_settings(payload, session.user_id))
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.get("/api/v1/method-print/printers", tags=["method-print"])
@@ -373,10 +336,8 @@ def list_printer_papers(
     printer_name: str = Query(min_length=1, max_length=255),
     _: Session = Depends(require_permission("methods.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return {"papers": runtime.method_print_service().papers(printer_name)}
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/method-print/check-connection", tags=["method-print"])
@@ -384,10 +345,8 @@ def check_printer_connection(
     payload: MethodPrintSettings, _: Session = Depends(require_permission("methods.read")),
     *, runtime: Runtime = Depends(get_runtime)
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return runtime.method_print_service().check_connection(payload)
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.post("/api/v1/methods/{method_id}/preview", response_class=HTMLResponse, tags=["method-print"])
@@ -398,12 +357,10 @@ def preview_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> HTMLResponse:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         markup, document = runtime.method_print_service().preview(
             method_id, payload.version, payload.settings, session.user_id
         )
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
     return HTMLResponse(
         markup,
         headers={
@@ -422,12 +379,10 @@ def export_method_pdf(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Response:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         pdf_bytes, document = runtime.method_print_service().pdf(
             method_id, payload.version, payload.settings, session.user_id
         )
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
     method_name = document["snapshot"]["method"]["name"]
     version = document["snapshot"]["version"]["version"]
     filename = f"{method_name}-v{version}-方法参数.pdf"
@@ -446,10 +401,8 @@ def export_method_pdf(
 @router.post('/api/v1/methods/{method_id}/text', tags=['method-print'])
 def export_method_text(method_id: int, payload: MethodRenderRequest,
     session: Session = Depends(require_permission('methods.read')), *, runtime: Runtime = Depends(get_runtime)) -> Response:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         content = runtime.method_print_service().text(method_id,payload.version,session.user_id)
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
     return Response(content,media_type='text/plain; charset=utf-8',headers={'Content-Disposition':f'attachment; filename=method-{method_id}.txt'})
 
 
@@ -461,7 +414,7 @@ def print_method(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return runtime.method_print_service().print_method(
             method_id,
             payload.version,
@@ -469,8 +422,6 @@ def print_method(
             payload.printer_name,
             session.user_id,
         )
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.get("/api/v1/methods/{method_id}/print-jobs", tags=["method-print"])
@@ -481,17 +432,13 @@ def list_method_print_jobs(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return {"jobs": runtime.method_print_service().jobs(method_id, limit)}
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc
 
 
 @router.get("/api/v1/method-print/jobs/{job_id}", tags=["method-print"])
 def get_method_print_job(
     job_id: str, _: Session = Depends(require_permission("methods.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict:
-    try:
+    with translate_errors(MethodDomainError, method_error):
         return runtime.method_print_service().job(job_id)
-    except MethodDomainError as exc:
-        raise method_error(exc) from exc

@@ -5,7 +5,7 @@ import sqlite3
 from typing import Any
 from ...db import Database, utc_now
 from .codec import _unpack_points
-from .fitting import _evaluate, _fit_polynomial, legacy_results, validate_calibration_points
+from .fitting import _evaluate, _fit_polynomial, legacy_quadratic_fit, legacy_results, validate_calibration_points
 from .repository import DispersionRepository
 from .values import DispersionError, _finite, _json
 
@@ -447,7 +447,8 @@ class CalibrationService:
             wavelengths = [item[1] for item in values]
             positions = [item[2] for item in values]
             validate_calibration_points(wavelengths, positions)
-            coefficients = _fit_polynomial(wavelengths, positions, degree)
+            coefficients = (legacy_quadratic_fit(wavelengths, positions) if degree == 2 and payload.get('use_legacy_limit')
+                            else _fit_polynomial(wavelengths, positions, degree))
             residuals = []
             errors = []
             for row, wavelength, actual in values:

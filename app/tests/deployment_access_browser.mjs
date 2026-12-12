@@ -182,10 +182,11 @@ try {
       await page.locator('.method-composer').waitFor({ state: 'hidden' })
       const remove = page.getByTitle('删除方法', { exact: true })
       await remove.waitFor()
-      page.once('dialog', dialog => dialog.accept())
       const deleted = page.waitForResponse(response => response.request().method() === 'DELETE'
         && response.url().endsWith(`/api/v1/methods/${newMethod.id}`))
       await remove.click()
+      await page.getByRole('alertdialog', { name: '删除方法', exact: true })
+        .getByRole('button', { name: '删除', exact: true }).click()
       assert.equal((await deleted).status(), 200)
     }
     const analysisShortcut = shortcuts.getByRole('button', { name: '样品分析', exact: true })

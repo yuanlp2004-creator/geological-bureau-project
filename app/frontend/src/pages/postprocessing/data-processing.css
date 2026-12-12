@@ -5,7 +5,6 @@
 .data-processing-page .postprocessing-page > .hero-row p { display: none; }
 .data-processing-page .postprocessing-page > .hero-row { justify-content: flex-end; }
 .data-processing-page .reports-page > .hero-row { justify-content: flex-end; }
-.data-processing-page .postprocessing-view-tabs { margin-bottom: 16px; }
 .data-processing-page details.postprocessing-subsection > summary { cursor: pointer; font-weight: 600; }
 .data-processing-page details.postprocessing-subsection > p { margin: 10px 0; }
 .data-processing-page .postprocessing-workbench > div:empty { display: none; }
@@ -27,7 +26,6 @@
 .intensity-report-page .report-preview-modal > div { background: var(--surface); }
 :root .app-shell .data-processing-page > [role='tabpanel'] > .page-content { padding: 0; }
 :root .app-shell .data-processing-page > [role='tabpanel'] .reports-page { position: relative; }
-:root .app-shell .data-processing-page .postprocessing-view-tabs { margin-bottom: 8px; }
 :root .app-shell .data-processing-page .reports-grid { gap: 12px; }
 :root .app-shell .data-processing-page .reports-page .empty-state:not(.report-empty) { min-height: 64px; padding: 12px; }
 :root .app-shell .data-processing-page .report-summary { margin: 12px 0 0; }

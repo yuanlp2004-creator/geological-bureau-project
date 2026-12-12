@@ -9,8 +9,6 @@
 :root .app-shell .legacy-observation-toolbar button[aria-pressed='true'] { background:var(--surface-soft); border-color:var(--blue); color:var(--blue); }
 :root .app-shell .legacy-observation-toolbar select { max-width:140px; min-width:60px; min-height:28px; height:28px; padding:2px 4px; border:1px solid var(--line); border-radius:4px; background:var(--surface); color:var(--ink); font-size:12px; }
 :root .app-shell .observation-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; min-height:32px; padding:5px 0; font-size:12px; color:var(--muted); }
-:root .app-shell .observation-details { margin-top:12px; border-top:1px solid var(--line); padding-top:8px; }
-:root .app-shell .observation-details > summary { cursor:pointer; color:var(--muted); font-size:12px; }
 :root .app-shell .observation-plot { min-width:0; height:clamp(300px, 48vh, 580px); }
 :root .app-shell .observation-plot > .spectrum-plot-stage {
   height:100%; width:100%;

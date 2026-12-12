@@ -12,6 +12,7 @@ from ..modules.legacy_migration import LegacyMigrationError
 from ..modules.legacy_sources import discover_sources
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -25,10 +26,8 @@ def evaporation_records(_: Session = Depends(require_permission('acquisition.rea
 @router.get('/api/v1/spectrum-migration/evaporation-records/{identifier}/curve', tags=['spectrum-migration'])
 def evaporation_curve(identifier: int, _: Session = Depends(require_permission('acquisition.read')),
                       runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(LegacyMigrationError, spectrum_migration_error):
         return runtime.spectrum_migration_service().evaporation_curve(identifier)
-    except LegacyMigrationError as exc:
-        raise spectrum_migration_error(exc) from exc
 
 
 def spectrum_migration_error(exc: LegacyMigrationError) -> HTTPException:
@@ -42,10 +41,8 @@ def discover_spectrum_sources(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(LegacyMigrationError, spectrum_migration_error):
         return discover_sources("spectra", root)
-    except LegacyMigrationError as exc:
-        raise spectrum_migration_error(exc) from exc
 
 
 @router.get("/api/v1/spectrum-migration/diagnostics", tags=["spectrum-migration"])
@@ -62,10 +59,8 @@ def stage_spectrum_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(LegacyMigrationError, spectrum_migration_error):
         return runtime.spectrum_migration_service().stage(payload.path, session.user_id)
-    except LegacyMigrationError as exc:
-        raise spectrum_migration_error(exc) from exc
 
 
 @router.get("/api/v1/spectrum-migration/runs", tags=["spectrum-migration"])
@@ -85,10 +80,8 @@ def get_spectrum_migration_run(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(LegacyMigrationError, spectrum_migration_error):
         return runtime.spectrum_migration_service().get(run_id)
-    except LegacyMigrationError as exc:
-        raise spectrum_migration_error(exc) from exc
 
 
 @router.post("/api/v1/spectrum-migration/commit", tags=["spectrum-migration"])
@@ -98,7 +91,5 @@ def commit_spectrum_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(LegacyMigrationError, spectrum_migration_error):
         return runtime.spectrum_migration_service().commit(payload.run_id, session.user_id)
-    except LegacyMigrationError as exc:
-        raise spectrum_migration_error(exc) from exc

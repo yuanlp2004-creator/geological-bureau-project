@@ -1,6 +1,37 @@
-import type { AnalysisCurvePoint, AnalysisCurveSnapshot, AnalysisRun } from '../../api/analysis'
+import type { AnalysisCurveLine, AnalysisCurvePoint, AnalysisCurveSnapshot, AnalysisQcGroup, AnalysisRun } from '../../api/analysis'
 
 type CurveDiagnostics = AnalysisCurveSnapshot['diagnostics']
+
+export function curveQcIsCurrent(snapshot: AnalysisCurveSnapshot | undefined, qcId: number | undefined) {
+  return Boolean(snapshot && (snapshot.qc_current ?? (snapshot.qc_snapshot_id === qcId)))
+}
+
+export function qcGroupBlocksPublishing(group: AnalysisQcGroup) {
+  return group.statistics.effective_count === 0 || (group.warnings.length > 0 && !group.warning_accepted)
+}
+
+export function currentCurveFit(line: AnalysisCurveLine, qcId: number | undefined) {
+  const fit = line.snapshots[line.snapshots.length - 1]
+  const { workspace } = line
+  return fit && curveQcIsCurrent(fit, qcId) && fit.adjustment_set_id === workspace.adjustment_set_id
+    && fit.fit_mode === workspace.fit_mode && fit.coordinate_type === workspace.coordinate_type ? fit : undefined
+}
+
+export function nextReviewLine(run: AnalysisRun, index: number) {
+  const lines = run.curves.lines
+  return lines[index + 1] ?? lines.find(line => {
+    const fit = currentCurveFit(line, run.quality.latest_snapshot?.id)
+    return !fit || fit.id !== line.active_curve_snapshot_id
+  })
+}
+
+export function hasCurrentMergedResults(run: AnalysisRun) {
+  const ids = run.curves.merges[run.curves.merges.length - 1]?.curve_snapshot_ids
+  return Boolean(ids?.length && ids.length === run.curves.lines.length && run.quality.latest_snapshot?.publishable
+    && run.curves.lines.every(line =>
+    line.active_curve_snapshot_id != null && ids.includes(line.active_curve_snapshot_id)
+    && currentCurveFit(line, run.quality.latest_snapshot?.id)?.id === line.active_curve_snapshot_id))
+}
 
 const finiteNumber = (value: number | null | undefined): value is number =>
   value != null && Number.isFinite(value)

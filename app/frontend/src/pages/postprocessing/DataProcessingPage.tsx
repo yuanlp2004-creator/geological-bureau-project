@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { PageHeading } from '../../components/PageHeading'
 import { ReportsPage } from '../reports/ReportsPage'
 import type { ReportSource } from '../reports/ReportBuilder'
 import { PostProcessingPage } from './PostProcessingPage'
@@ -42,36 +43,39 @@ export function DataProcessingPage({
     if (reportsActive) setVisitedReports(true)
   }, [reportsActive])
 
-  return <div className={`page-content data-processing-page refined-page remaining-page${recalculate ? ' data-processing-recalculate' : ''}`} data-testid="data-processing-page">
-    {!recalculate && <div className="output-workspace-toolbar"><nav className="postprocessing-view-tabs" role="tablist" aria-label="打印与导出内容">
-      {tabs.filter((item) => item.allowed).map((item) => <button key={item.id} id={`output-tab-${item.id}`}
-        type="button" role="tab" aria-selected={outputTab === item.id} aria-controls={`output-panel-${item.id}`}
-        className={outputTab === item.id ? 'active' : ''} onClick={() => onViewChange(item.id)}
-      >{item.label}</button>)}
-    </nav><div ref={setActionsTarget} className="page-file-actions-slot"/></div>}
-    {canReadReports && (reportsActive || visitedReports) && <div id="output-panel-reports" role="tabpanel" aria-labelledby="output-tab-reports"
-      hidden={!reportsActive}>
-      <ReportsPage embedded actionsTarget={actionsTarget} actionsActive={reportsActive} token={token} canWrite={permissions.includes('reports.write')}
-        source={reportSource} onSourceChange={onReportSourceChange}
-        canExport={permissions.includes('reports.export')} canReadAnalysis={canReadAnalysis} onToast={onToast} />
-    </div>}
-    <div id="output-panel-intensity" role={recalculate ? undefined : 'tabpanel'}
-      aria-labelledby={recalculate ? undefined : 'output-tab-intensity'}
-      style={recalculate || outputTab === 'intensity' ? undefined : { display: 'none' }}>
-      {canReadAnalysis && <AnalysisIntensityOutput actionsTarget={actionsTarget} token={token} hidden={recalculate || outputTab !== 'intensity'}
-        canPrint={permissions.includes('analysis.print')} onToast={onToast} />}
-      {recalculate && canReadProcessing && <div>
+  const navigation = <nav className="page-heading-switcher" role="tablist" aria-label="打印与导出内容">
+    {tabs.filter((item) => item.allowed).map((item) => <button key={item.id} id={`output-tab-${item.id}`}
+      type="button" role="tab" aria-selected={outputTab === item.id} aria-controls={`output-panel-${item.id}`}
+      onClick={() => onViewChange(item.id)}
+    >{item.label}</button>)}
+  </nav>
+  return <>
+    {!recalculate && <PageHeading title="打印与导出" icon="print" navigation={navigation} actionsRef={setActionsTarget} />}
+    <div className={`page-content data-processing-page refined-page remaining-page${recalculate ? ' data-processing-recalculate' : ''}`} data-testid="data-processing-page">
+      {canReadReports && (reportsActive || visitedReports) && <div id="output-panel-reports" role="tabpanel" aria-labelledby="output-tab-reports"
+        hidden={!reportsActive}>
+        <ReportsPage embedded actionsTarget={actionsTarget} actionsActive={reportsActive} token={token} canWrite={permissions.includes('reports.write')}
+          source={reportSource} onSourceChange={onReportSourceChange}
+          canExport={permissions.includes('reports.export')} canReadAnalysis={canReadAnalysis} onToast={onToast} />
+      </div>}
+      <div id="output-panel-intensity" role={recalculate ? undefined : 'tabpanel'}
+        aria-labelledby={recalculate ? undefined : 'output-tab-intensity'}
+        style={recalculate || outputTab === 'intensity' ? undefined : { display: 'none' }}>
+        {canReadAnalysis && <AnalysisIntensityOutput actionsTarget={actionsTarget} token={token} hidden={recalculate || outputTab !== 'intensity'}
+          canPrint={permissions.includes('analysis.print')} onToast={onToast} />}
+        {recalculate && canReadProcessing && <div>
           <PostProcessingPage key={JSON.stringify([userId, permissionsKey, methodVersionId])}
             userId={userId} permissionsKey={permissionsKey} methodVersionId={methodVersionId}
             registerDirtyGuard={registerDirtyGuard} embedded actionsTarget={actionsTarget} token={token} view="recalculate"
             canWrite={permissions.includes('postprocessing.write')} canExecute={permissions.includes('postprocessing.execute')}
             canExport={permissions.includes('postprocessing.export')} onToast={onToast} />
         </div>}
+      </div>
+      {!recalculate && outputTab === 'full-time' &&
+        <div id="output-panel-full-time" role="tabpanel" aria-labelledby="output-tab-full-time">
+          <FullTimeExportPanel token={token} canExport={permissions.includes('postprocessing.export')} onToast={onToast} />
+        </div>}
     </div>
-    {!recalculate && outputTab === 'full-time' &&
-      <div id="output-panel-full-time" role="tabpanel" aria-labelledby="output-tab-full-time">
-        <FullTimeExportPanel token={token} canExport={permissions.includes('postprocessing.export')} onToast={onToast} />
-      </div>}
-  </div>
+  </>
 }
 

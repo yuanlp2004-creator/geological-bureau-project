@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChartSpline, FlaskConical, LockKeyhole } from 'lucide-react'
+import { ChartSpline, FlaskConical } from 'lucide-react'
 import type { CurrentMethodState } from '../../api'
 import { navigationAvailability, type NavigationEntry } from '../../navigation'
 import { DispersionPage } from '../dispersion/DispersionPage'
@@ -43,47 +43,43 @@ export function SpectroscopyWorkbench({ mode, view = 'capture', token, permissio
   }, [reason, onLockChange])
   const selected = spectroscopyModes.find((item) => item.page === mode)!
   const headerRef = useRef<HTMLElement>(null)
-  const lockRef = useRef<HTMLParagraphElement>(null)
   const HeadingIcon = view === 'curve' ? ChartSpline : FlaskConical
   const capturing = view === 'capture' && Boolean(captureScreens[mode])
   useLayoutEffect(() => {
     const header = headerRef.current
     const workbench = header?.parentElement
     if (!capturing || !header || !workbench) return
-    const lock = lockRef.current
     const measure = () => {
-      const height = header.getBoundingClientRect().height + (lock?.getBoundingClientRect().height ?? 0)
-      workbench.style.setProperty('--capture-heading-height', height + 'px')
+      workbench.style.setProperty('--capture-heading-height', `${header.getBoundingClientRect().height}px`)
     }
     const observer = new ResizeObserver(measure)
     observer.observe(header)
-    if (lock) observer.observe(lock)
     measure()
     return () => {
       observer.disconnect()
       workbench.style.removeProperty('--capture-heading-height')
     }
-  }, [capturing, reason])
+  }, [capturing])
   const viewSpectra = (group: string, recordId?: string) => {
     const currentBlock = hardwareLockStore.blockedReason() ?? reason
     if (currentBlock) onToast(currentBlock)
     else onViewSpectra(group, recordId)
   }
   return (
-    <div className={`page-content spectroscopy-workbench refined-page remaining-page ${view === 'curve' ? 'spectroscopy-curve-workbench' : ''}`} data-testid="spectroscopy-workbench" data-mode={mode} data-view={view} data-stage={capturing ? 'capture' : 'tasks'}>
-      <section ref={headerRef} className="spectroscopy-header">
+    <div className={`page-content spectroscopy-workbench refined-page remaining-page ${view === 'curve' ? 'spectroscopy-curve-workbench' : ''}`} data-testid="spectroscopy-workbench" data-mode={mode} data-view={view} data-stage={capturing ? 'capture' : 'tasks'} data-switch-locked={Boolean(switchReason)}>
+      <section ref={headerRef} className="spectroscopy-header page-heading-row">
         <div className="spectroscopy-heading">
           <span className="spectroscopy-icon"><HeadingIcon className="page-title-glyph" size={22} strokeWidth={1.75} aria-hidden="true" /></span>
           <div><h1>{view === 'curve' ? '色散曲线' : capturing ? selected.label : '建立摄谱'}</h1></div>
         </div>
-        {view === 'capture' && !capturing && <nav className="spectroscopy-modes" aria-label="摄谱方式">
+        {view === 'capture' && !capturing && <nav className="page-heading-switcher spectroscopy-modes" aria-label="摄谱方式">
           {spectroscopyModes.map((item) => {
             const entry = entries.find((entry) => entry.page === item.page && entry.view !== 'curve')
             if (!entry) return null
             const availability = navigationAvailability(entry, currentMethod)
             const disabledReason = item.page === mode ? null : switchReason || availability.reason
             return <button key={item.page} type="button" aria-current={item.page === mode ? 'page' : undefined}
-              disabled={Boolean(disabledReason)} title={disabledReason ?? item.description}
+              disabled={Boolean(disabledReason)} title={item.label} aria-description={disabledReason ?? undefined}
               onClick={() => {
                 if (item.page === mode) return
                 const currentBlock = hardwareLockStore.blockedReason() ?? reason
@@ -92,12 +88,8 @@ export function SpectroscopyWorkbench({ mode, view = 'capture', token, permissio
               }}>{item.label}</button>
           })}
         </nav>}
-        <div className="spectroscopy-page-actions"><div ref={setActionsTarget} className="page-file-actions-slot"/>{view === 'curve' && <button className="secondary-button" disabled={Boolean(switchReason)} onClick={() => {
-          const entry = entries.find((entry) => entry.page === 'dispersion' && entry.view !== 'curve')
-          if (entry) onNavigate(entry)
-        }}>返回色散摄谱</button>}</div>
+        <div className="spectroscopy-page-actions"><div ref={setActionsTarget} className="page-file-actions-slot"/></div>
       </section>
-      {switchReason && <p ref={lockRef} className="spectroscopy-lock" role="status"><LockKeyhole size={14} />{switchReason}</p>}
       <SpectroscopySession.Provider value={report}>
         {spectroscopyModes.filter((item) => item.page === mode || visited.includes(item.page)).map((item) => (
           <div key={item.page} className="spectroscopy-mode-panel" hidden={item.page !== mode}>

@@ -18,6 +18,7 @@ from ..modules.devices.motor_turn import MotorBinding, motor_binding
 from ..modules.methods import MethodDomainError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission, require_session
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -28,7 +29,9 @@ def prepare_device_exit(*, runtime: Runtime = Depends(get_runtime)) -> dict[str,
     # owning desktop process; browser/development APIs cannot invoke it.
     if not runtime.process_key:
         raise HTTPException(status_code=403, detail="仅允许配对桌面进程停止设备后退出")
-    errors = runtime.shutdown(resume_on_failure=True)
+    errors = runtime.shutdown()
+    if not errors and runtime.sidecar_recovery is not None:
+        runtime.sidecar_recovery.confirm_shutdown()
     return {"safe_to_exit": not errors, "errors": errors}
 
 
@@ -38,29 +41,23 @@ def device_error(exc: DeviceError) -> HTTPException:
 
 @router.get("/api/v1/devices/ports", tags=["devices"])
 def list_device_ports(_: Session = Depends(require_permission("devices.read"))) -> list[dict[str, Any]]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return available_serial_ports()
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.get('/api/v1/devices/bluetooth', tags=['devices'])
 def list_bluetooth_connections(_: Session = Depends(require_permission('devices.read')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.devices_service().bluetooth_devices()
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.delete('/api/v1/devices/bluetooth/{address}', tags=['devices'])
 def hide_bluetooth_device(address: str, session: Session = Depends(require_permission('devices.write')), *,
                           runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DeviceError, device_error):
         if runtime.active_serial_captures():
             raise DeviceError('device_busy', '请先停止摄谱任务，再从列表删除', status_code=409)
         return runtime.devices_service().hide_bluetooth_device(address, session.user_id)
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.post("/api/v1/devices/profiles/{profile_id}/connection-test", tags=["devices"])
@@ -71,13 +68,11 @@ def test_device_connection(profile_id: int, purpose: str = "devices",
                    "dispersion": "dispersion.execute"}
     if purpose not in permissions or permissions[purpose] not in session.permissions:
         raise HTTPException(status_code=403, detail="permission denied")
-    try:
+    with translate_errors(DeviceError, device_error):
         if purpose == 'devices':
             return runtime.devices_service().test_connection(profile_id, actor_user_id=session.user_id)
         owner = {'acquisition': 'sample-acquisition', 'dispersion': 'dispersion'}[purpose]
         return runtime.devices_service().test_connection(profile_id, session.user_id, handoff=True, owner=owner)
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.get("/api/v1/devices/profiles", tags=["devices"])
@@ -97,10 +92,8 @@ def current_device_profile(_: Session = Depends(require_permission('devices.read
 def select_device_profile(payload: DeviceConnectRequest,
                           session: Session = Depends(require_permission('devices.write')), *,
                           runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.devices_service().select_profile(payload.profile_id, session.user_id)
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.get("/api/v1/devices/profiles/{profile_id}", tags=["devices"])
@@ -110,46 +103,38 @@ def get_device_profile(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.devices_service().profile(profile_id)
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.get("/api/v1/devices/profiles/{profile_id}/motor-binding", tags=["devices"])
 def get_motor_binding(profile_id: int, _: Session = Depends(require_permission("devices.read")), *,
                       runtime: Runtime = Depends(get_runtime)) -> MotorBinding | None:
-    try:
+    with translate_errors(DeviceError, device_error):
         runtime.devices_service().profile(profile_id)
         return motor_binding(runtime.database, profile_id)
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.put("/api/v1/devices/profiles/{profile_id}/motor-binding", tags=["devices"])
 def update_motor_binding(profile_id: int, payload: MotorBinding, session: Session = Depends(require_permission("devices.write")), *,
                          runtime: Runtime = Depends(get_runtime)) -> MotorBinding:
-    try:
+    with translate_errors(DeviceError, device_error):
         if runtime.active_serial_captures():
             raise DeviceError("device_busy", "请先停止当前采集，再修改电机绑定", status_code=409)
         runtime.devices_service().update_motor_binding(profile_id, payload, session.user_id)
         return payload
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.put('/api/v1/devices/port', tags=['devices'])
 def select_device_port(payload: DevicePortSelection,
                        session: Session = Depends(require_permission('devices.write')), *,
                        runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DeviceError, device_error):
         if payload.bluetooth_address:
             if payload.transport != 'serial' or payload.port is None:
                 raise DeviceError('bluetooth_port_mismatch', '蓝牙设备须选择对应的真实COM口', status_code=409)
             validate_bluetooth_binding(payload.bluetooth_address, payload.port)
         return runtime.devices_service().select_port(payload.transport, payload.port, session.user_id)
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.post("/api/v1/devices/profiles", status_code=201, tags=["devices"])
@@ -159,10 +144,8 @@ def create_device_profile(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.devices_service().create_profile(payload.model_dump(), actor_user_id=session.user_id)
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.patch("/api/v1/devices/profiles/{profile_id}", tags=["devices"])
@@ -173,12 +156,10 @@ def update_device_profile(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.devices_service().update_profile(
             profile_id, payload.model_dump(exclude_none=True), actor_user_id=session.user_id
         )
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.get("/api/v1/devices/diagnostics", tags=["devices"])
@@ -187,7 +168,8 @@ def device_diagnostics(
 ) -> dict[str, Any]:
     current = runtime.devices_service()
     ownership = runtime.device_ownership.snapshot()
-    return {"profiles": current.profiles(), "adapter": current.diagnostics(),
+    adapter = current.diagnostics()
+    return {"profiles": current.profiles(), "adapter": adapter,
             "ownership": ownership, "active_captures": runtime.active_serial_captures(ownership=ownership)}
 
 
@@ -217,20 +199,22 @@ def connect_device(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.messages.device(runtime.devices_service().connect(payload.profile_id, actor_user_id=session.user_id))
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.post("/api/v1/devices/disconnect", tags=["devices"])
 def disconnect_device(
-    session: Session = Depends(require_permission("devices.execute")), *, runtime: Runtime = Depends(get_runtime)
+    session: Session = Depends(require_permission("devices.execute")), *,
+    confirmed_connection_test_id: str | None = None,
+    runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
+        if confirmed_connection_test_id is not None:
+            return runtime.messages.device(runtime.devices_service().confirm_connection_test_stopped(
+                confirmed_connection_test_id, session.user_id,
+            ))
         return runtime.messages.device(runtime.disconnect_devices(session.user_id))
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.post("/api/v1/devices/debug/start", tags=["devices"])
@@ -240,27 +224,21 @@ def start_device_debug(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.messages.device(runtime.devices_service().start_debug(payload.model_dump(), actor_user_id=session.user_id))
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.post("/api/v1/devices/debug/step", tags=["devices"])
 def step_device_debug(
     session: Session = Depends(require_permission("devices.execute")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.messages.device(runtime.devices_service().step_debug(actor_user_id=session.user_id))
-    except DeviceError as exc:
-        raise device_error(exc) from exc
 
 
 @router.post("/api/v1/devices/debug/stop", tags=["devices"])
 def stop_device_debug(
     session: Session = Depends(require_permission("devices.execute")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DeviceError, device_error):
         return runtime.messages.device(runtime.devices_service().stop_debug(actor_user_id=session.user_id))
-    except DeviceError as exc:
-        raise device_error(exc) from exc

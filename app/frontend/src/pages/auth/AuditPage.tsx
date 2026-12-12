@@ -1,8 +1,7 @@
 import { SectionHeading } from '../../components/SectionHeading'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, RefreshCw, ClipboardList } from 'lucide-react'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { api, type AuditEvent } from '../../api'
-import { ExpandableValue } from '../../components/InformationDisplay'
 import { formatTime } from '../../components/dateFormat'
 
 export function AuditPage({ token }: { token: string }) {
@@ -63,12 +62,7 @@ export function AuditPage({ token }: { token: string }) {
                       {event.target_type} {event.target_id ?? ''}
                     </td>
                     <td>
-                      <ExpandableValue
-                        value={event.details_json}
-                        summary={event.details_json}
-                        code
-                        className="audit-details"
-                      />
+                      <code className="audit-details">{event.details_json || '—'}</code>
                     </td>
                   </tr>
                 ))}

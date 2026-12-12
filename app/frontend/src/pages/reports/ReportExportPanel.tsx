@@ -1,3 +1,4 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { api, type Report, type PrinterOption } from '../../api'
 import { PrintExportPanel, type OutputFormat } from '../../components/PrintExportPanel'
 import { reportOutputAllowed, runReportOutput } from './reportPreviewActions'
@@ -21,14 +22,9 @@ export function ReportExportPanel({ token, report, printers, canWrite, canExport
   if (!canExport) {
     if (!canWrite || report.status !== 'draft') return null
     return <div className="report-preview-output">
-      <button className="primary-button" disabled={pending} onClick={() => void run(async () => {
-        if (!isCurrent()) return
-        try {
-          await confirm()
-          if (isCurrent()) onToast('报告已确认')
-        } catch (error) {
-          if (isCurrent()) onToast(error instanceof Error ? error.message : '报告确认失败')
-        }
+      <button className="primary-button" disabled={pending} onClick={() => void run(() => {
+        if (!isCurrent()) return Promise.resolve()
+        return runPageAction(onToast, '报告确认失败', confirm, () => onToast('报告已确认'), { isCurrent })
       })}>确认报告</button>
     </div>
   }

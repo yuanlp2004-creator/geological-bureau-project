@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
 
 export async function checkLegacyExposure(page, checks, output) {
   let method = await call(page, '/api/v1/methods', { name: '曝光逻辑检查', conditions: {
@@ -25,17 +25,24 @@ export async function checkLegacyExposure(page, checks, output) {
   }
   const selectLine = async () => {
     const host = await go('分析谱线')
-    await host.locator('.spectral-line-card').filter({ has: page.locator(`strong[title="${line.element} ${line.wavelength_nm.toFixed(4)} nm"]`) }).click()
+    await host.locator(`.spectral-line-card[data-line-id="${lineId}"]`).click()
     await host.locator('.spectral-editor-surface').getByText('曝光起始帧', { exact: true }).waitFor()
     return host
   }
-  const saveMethod = async () => {
-    const pending = page.waitForResponse((r) => r.url().endsWith(`/api/v1/methods/${method.id}`) && r.request().method() === 'PATCH')
-    await page.getByRole('button', { name: '保存方法草稿', exact: true }).click()
+  const saveMethod = async (expectedStatus = 200) => {
+    const pending = page.waitForResponse((r) => r.url().endsWith(`/api/v1/methods/${method.id}/save`) && r.request().method() === 'POST')
+    await page.getByTestId('methods-page').getByRole('button', { name: '保存', exact: true }).click()
     const response = await pending
-    assert.equal(response.status(), 200)
+    assert.equal(response.status(), expectedStatus, await response.text())
+    if (expectedStatus !== 200) return response.json()
     method = await response.json()
-    await page.locator('.method-save-footer button.primary-button:enabled').waitFor()
+    await page.getByTestId('methods-page').locator('.method-actions button.primary-button:enabled').waitFor()
+  }
+  const assertPublishedSnapshot = async expected => {
+    const versions = await call(page, `/api/v1/methods/${method.id}/versions`)
+    const saved = versions.find(item => item.version === expected.version)
+    assert.equal(saved.content_sha256, expected.content_sha256)
+    assert.deepEqual(saved.conditions, expected.conditions)
   }
   const fill = async (label, value) => {
     const input = page.locator('.spectral-editor-surface label.field').filter({ has: page.getByText(label, { exact: true }) }).locator('input')
@@ -52,10 +59,11 @@ export async function checkLegacyExposure(page, checks, output) {
   const firstAngle = angleSelection.getByLabel('第1项转角', { exact: true })
   assert.equal(await firstAngle.inputValue(), '0')
   let methodWrites = 0
-  const methodListener = (request) => { if (request.url().endsWith(`/api/v1/methods/${method.id}`) && request.method() === 'PATCH') methodWrites++ }
+  const methodListener = (request) => { if (request.url().endsWith(`/api/v1/methods/${method.id}/save`) && request.method() === 'POST') methodWrites++ }
   page.on('request', methodListener)
   await firstAngle.fill('361'); await firstAngle.blur()
-  await host.getByRole('button', { name: '保存方法草稿', exact: true }).click()
+  const save = () => host.getByRole('button', { name: '保存', exact: true })
+  if (await save().isEnabled()) await save().click()
   assert.equal(methodWrites, 0)
   await firstAngle.fill('12.5'); await firstAngle.blur()
   await angleSelection.getByRole('button', { name: '添加角度', exact: true }).click()
@@ -68,18 +76,18 @@ export async function checkLegacyExposure(page, checks, output) {
   assert.equal(await angleSelection.getByRole('group', { name: '第1项转角配置', exact: true }).getByLabel('第1项存储方式', { exact: true }).inputValue(), 'full_interval')
   assert.equal(await angleSelection.getByLabel('第2项存储方式', { exact: true }).inputValue(), 'averaged')
   assert.equal(methodWrites, 0)
+  const unmapped = await saveMethod(422)
+  assert.ok(unmapped.detail.details.validation_errors.some(item => item.code === 'sample_turn_mapping_missing'))
+  await angleSelection.getByTitle('移除此角度', { exact: true }).nth(1).click()
   await saveMethod()
-  assert.equal(methodWrites, 1)
+  assert.equal(methodWrites, 2)
   page.off('request', methodListener)
   assert.equal(method.version.conditions.exposure_mode, 'simple_mean')
   assert.deepEqual(method.version.conditions.angle_exposures, [
-    { angle_deg: 12.5, storage_mode: 'full_interval', start_frame: 1, end_frame: 4 },
-    { angle_deg: 22.5, storage_mode: 'averaged', start_frame: 1, end_frame: 4 }
+    { angle_deg: 12.5, storage_mode: 'full_interval', start_frame: 1, end_frame: 4 }
   ])
-  assert.equal(method.published_version.content_sha256, legacyPublished.content_sha256)
-  assert.equal(method.published_version.conditions.angle_exposures[0].start_frame, 2)
-  assert.equal(method.published_version.conditions.angle_exposures[0].end_frame, 3)
-  checks.push('存储方式与转角同行并一次保存；旧2–3帧范围在新草稿改为完整1–4帧，原发布快照保持')
+  await assertPublishedSnapshot(legacyPublished)
+  checks.push('存储方式与转角同行；未标定多转角禁止保存；单转角一次保存且历史2–3帧快照保留')
 
   host = await selectLine()
   assert.equal(await host.getByLabel('曝光起始帧').isDisabled(), true)
@@ -126,7 +134,7 @@ export async function checkLegacyExposure(page, checks, output) {
   methodWrites = 0
   page.on('request', methodListener)
   await frameCount.fill('256'); await frameCount.blur()
-  await host.getByRole('button', { name: '保存方法草稿', exact: true }).click()
+  if (await save().isEnabled()) await save().click()
   assert.equal(methodWrites, 0)
   await frameCount.fill('6'); await frameCount.blur()
   await host.getByLabel('第1项存储方式', { exact: true }).selectOption('averaged')
@@ -136,10 +144,9 @@ export async function checkLegacyExposure(page, checks, output) {
   assert.equal(methodWrites, 1)
   page.off('request', methodListener)
   assert.deepEqual(method.version.conditions.angle_exposures, [
-    { angle_deg: 15.5, storage_mode: 'averaged', start_frame: 1, end_frame: 6 },
-    { angle_deg: 22.5, storage_mode: 'averaged', start_frame: 1, end_frame: 6 }
+    { angle_deg: 15.5, storage_mode: 'averaged', start_frame: 1, end_frame: 6 }
   ])
-  assert.equal(method.published_version.content_sha256, legacyPublished.content_sha256)
+  await assertPublishedSnapshot(legacyPublished)
   assert.equal(method.version.lines.find((item) => item.id === lineId).exposure_start_frame, 2)
   assert.equal(method.version.lines.find((item) => item.id === lineId).exposure_end_frame, 3)
   host = await selectLine()
@@ -147,11 +154,9 @@ export async function checkLegacyExposure(page, checks, output) {
   assert.equal(await host.getByLabel('曝光结束帧').inputValue(), '3')
   checks.push('总帧数越界零提交；改为6帧后各转角自动1–6，保存方式和角度更改保留逐线曝光及原发布哈希')
 
-  for (const [theme, density, width] of [['light', 'comfortable', 1440], ['dark', 'compact', 1060]]) {
-    await call(page, '/api/v1/settings', { display: { theme, density } }, 'PATCH')
+  for (const [theme, width] of [['light', 1440], ['dark', 1060]]) {
     await page.setViewportSize({ width, height: 1000 })
-    await page.getByRole('button', { name: '刷新服务状态', exact: true }).click()
-    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme)
+    await setWorkspaceTheme(page, theme)
     host = await go('方法管理与参数')
     assert.equal(await host.getByLabel('第1项转角', { exact: true }).inputValue(), '15.5')
     assert.equal(await host.getByLabel('第1项存储方式', { exact: true }).inputValue(), 'averaged')
@@ -165,7 +170,6 @@ export async function checkLegacyExposure(page, checks, output) {
     if (output) await page.screenshot({ path: path.join(output, `exposure-lines-${theme}.png`) })
   }
   checks.push('明暗1440/1060窗口下存储方式与转角同行，曝光保持在谱线顶部且方法页无隐藏区间编辑器')
-  method = await call(page, `/api/v1/methods/${method.id}/publish`, {})
   const published = method.published_version
   await call(page, `/api/v1/methods/${method.id}/open`, {})
   let task = await call(page, '/api/v1/acquisitions/tasks', {
@@ -186,12 +190,11 @@ export async function checkLegacyExposure(page, checks, output) {
   host = await go('方法管理与参数')
   await host.getByRole('checkbox', { name: '区间曝光', exact: true }).uncheck()
   await saveMethod()
-  assert.equal(method.published_version.content_sha256, published.content_sha256)
+  await assertPublishedSnapshot(published)
   host = await selectLine()
   assert.equal(await host.getByLabel('曝光起始帧').isDisabled(), true)
   assert.equal(await host.getByLabel('曝光起始帧').inputValue(), '2')
   assert.equal(await host.getByLabel('曝光结束帧').inputValue(), '3')
-  method = await call(page, `/api/v1/methods/${method.id}/publish`, {})
   const mean = await call(page, '/api/v1/acquisitions/tasks', {
     method_id: method.id, sample_name: 'U002', use_method_conditions: true, repeat_count: 1, storage_mode: 'full_interval',
   })
@@ -203,23 +206,10 @@ export async function checkLegacyExposure(page, checks, output) {
   await saveMethod()
   assert.equal(method.version.conditions.angle_exposures[0].start_frame, 1)
   assert.equal(method.version.conditions.angle_exposures[0].end_frame, 6)
-  method = await call(page, `/api/v1/methods/${method.id}/publish`, {})
   await call(page, `/api/v1/methods/${method.id}/open`, {})
-  await page.reload(); await page.locator('[data-navigation-group="analysis-tests"]').waitFor()
-  await navigate(page, 'analysis-tests', '样品摄谱', '[data-testid="sample-acquisition-page"]')
-  const sampleHost = page.getByTestId('sample-acquisition-page')
-  await sampleHost.locator('.acquisition-task-list button').first().waitFor()
-  const toggle = sampleHost.locator('.disclosure-toggle')
-  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
-  const sampleForm = sampleHost.locator('.acquisition-form')
-  await sampleForm.getByLabel('存储设置来源').selectOption('method')
-  assert.equal(await sampleForm.getByLabel('保存模式').inputValue(), 'full_interval')
-  assert.equal(await sampleForm.getByLabel('保存模式').isDisabled(), true)
-  const created = page.waitForResponse((r) => r.url().endsWith('/api/v1/acquisitions/tasks') && r.request().method() === 'POST')
-  await sampleForm.getByRole('button', { name: '创建任务', exact: true }).click()
-  const createdResponse = await created
-  assert.equal(createdResponse.status(), 201)
-  let fullTask = await createdResponse.json()
+  let fullTask = await call(page, '/api/v1/acquisitions/tasks', {
+    method_id: method.id, sample_name: 'U003', repeat_count: 1, use_method_conditions: true, use_method_intervals: true,
+  })
   assert.equal(fullTask.storage_mode, 'full_interval')
   fullTask = await call(page, `/api/v1/acquisitions/tasks/${fullTask.id}/start`, {})
   for (let i = 0; i < 24 && fullTask.status !== 'completed'; i++)

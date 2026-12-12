@@ -11,15 +11,16 @@ const code = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText
 
-function transport(fetch, { desktop = true, timeout = false, onTimer } = {}) {
+function transport(fetch, { desktop = true, timeout = false, onTimer, runtime } = {}) {
   const exports = {}
   vm.runInNewContext(code, {
     exports,
     require: () => ({
-      desktopRuntime: async () => (desktop ? { api_base: 'http://localhost', process_key: 'test' } : null)
+      desktopRuntime: runtime ?? (async () => (desktop ? { api_base: 'http://localhost', process_key: 'test' } : null))
     }),
     fetch,
     AbortController,
+    Headers,
     DOMException,
     Error,
     window: { setTimeout: (fn, ms) => { onTimer?.(ms); return setTimeout(fn, timeout && ms === 8000 ? 1 : ms) }, clearTimeout }
@@ -35,6 +36,82 @@ test('a command whose response is lost is sent only once', async () => {
   })
   await assert.rejects(requestRaw('/create', { method: 'POST' }), { code: 'request_outcome_unknown' })
   assert.equal(writes, 1)
+})
+
+test('validation responses keep their field paths and details', async () => {
+  const envelopes = [
+    { errors: [{ field: 'analysis.wait_time_ms', code: 'less_than_equal' }] },
+    { details: { field: 'port' } },
+    { field_errors: ['lines.1.wavelength_nm'], details: { validation_errors: [
+      { field: 'lines.1.wavelength_nm', code: 'line_wavelength_duplicate', message: '附近已有谱线' },
+    ] } },
+  ]
+  const { requestRaw } = transport(async () => ({
+    ok: false, status: 422, text: async () => JSON.stringify({ detail: { message: '需要修正', ...envelopes.shift() } }),
+  }), { desktop: false })
+  const check = (field, code, message) => assert.rejects(requestRaw('/form', { method: 'POST' }), error => {
+    assert.equal(error.message, '需要修正')
+    assert.equal(error.fieldIssues.length, 1)
+    assert.equal(error.fieldIssues[0].field, field)
+    assert.equal(error.fieldIssues[0].code, code)
+    assert.equal(error.fieldIssues[0].message, message)
+    return true
+  })
+  await check('analysis.wait_time_ms', 'less_than_equal')
+  await check('port')
+  await check('lines.1.wavelength_nm', 'line_wavelength_duplicate', '附近已有谱线')
+})
+
+test('backend replacement binds new requests to fresh credentials and waits for readiness before writes', async () => {
+  let current = { api_base: 'http://127.0.0.1:8010', process_key: 'old', generation: 'old', status: 'running' }
+  const sent = []
+  const { ensureBackendReady, requestRaw, retireDesktopSession } = transport(async (url, { headers }) => {
+    sent.push([url, headers['X-GeoSpectrum-Process-Key']])
+    return { ok: true }
+  }, { runtime: async () => current })
+  await ensureBackendReady()
+  current = { api_base: 'http://127.0.0.1:8011', process_key: 'new', generation: 'new', status: 'recovering' }
+  retireDesktopSession('retired-session')
+  await assert.rejects(requestRaw('/step', { method: 'POST' }), { code: 'backend_starting' })
+  current.status = 'running'
+  await ensureBackendReady()
+  await assert.rejects(requestRaw('/step', { method: 'POST', headers: { Authorization: 'Bearer retired-session' } }),
+    { code: 'backend_session_retired' })
+  await requestRaw('/read')
+  assert.deepEqual(sent, [
+    ['http://127.0.0.1:8010/health', 'old'],
+    ['http://127.0.0.1:8011/health', 'new'],
+    ['http://127.0.0.1:8011/read', 'new']
+  ])
+})
+
+test('the desktop handshake is cached until the native generation changes', async () => {
+  const source = readFileSync(new URL('../frontend/src/platform/runtime.ts', import.meta.url), 'utf8')
+  const module = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText
+  const exports = {}
+  let dispatch
+  let calls = 0
+  let current = { process_key: 'old', status: 'running' }
+  vm.runInNewContext(module, {
+    exports,
+    window: { __TAURI__: {
+      core: { invoke: async () => { calls++; return current } },
+      event: { listen: async (_event, handler) => { dispatch = handler } }
+    } }
+  })
+  assert.equal((await exports.desktopRuntime()).process_key, 'old')
+  assert.equal((await exports.desktopRuntime()).process_key, 'old')
+  assert.equal(calls, 1)
+  current = { status: 'blocked' }
+  dispatch()
+  await assert.rejects(exports.desktopRuntime(), { message: /本地服务已中断/ })
+  current = { process_key: 'new', status: 'running' }
+  dispatch()
+  assert.equal((await exports.desktopRuntime()).process_key, 'new')
+  assert.equal((await exports.desktopRuntime()).process_key, 'new')
+  assert.equal(calls, 3)
 })
 
 test('desktop startup callers share one probe and retry while sidecar starts', async () => {
@@ -113,7 +190,26 @@ test('desktop reads fail once on network loss and only explicit reconnection res
   resetBackendReady()
   await ensureBackendReady()
   assert.deepEqual(sent.slice(2), [['http://localhost/health', 'GET'], ['http://localhost/health', 'GET']])
-  assert.deepEqual(timers.slice(2), [8000, 100])
+  assert.deepEqual(timers.slice(2), [25000, 100])
+})
+
+test('initial reads retry transient failures and propagate a rejected session without retrying', async () => {
+  const { ApiError, retryInitialRead } = transport(async () => { throw new Error('unused') })
+  const signal = new AbortController().signal
+  let attempts = 0
+  const value = await retryInitialRead(async () => {
+    if (++attempts === 1) throw new ApiError('starting', 503)
+    return 'ready'
+  }, signal)
+  assert.equal(value, 'ready')
+  assert.equal(attempts, 2)
+
+  attempts = 0
+  await assert.rejects(retryInitialRead(async () => {
+    attempts++
+    throw new ApiError('session expired', 401)
+  }, signal), { status: 401 })
+  assert.equal(attempts, 1)
 })
 
 test('a desktop HTTP error establishes connectivity and browser startup does not probe', async () => {

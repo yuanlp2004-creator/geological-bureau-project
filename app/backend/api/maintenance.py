@@ -12,6 +12,7 @@ from ..auth import Session
 from ..modules.maintenance import MaintenanceError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -41,22 +42,18 @@ def create_backup(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().backup(
             payload.output_directory, payload.filename, payload.retention_days, session.user_id
         )
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/backups/retention", tags=["maintenance"])
 def run_retention(
     session: Session = Depends(require_permission("maintenance.write")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().retention(session.user_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/backups/{backup_id}/verify", tags=["maintenance"])
@@ -66,10 +63,8 @@ def verify_backup(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().verify_backup(backup_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/backups/{backup_id}/restore-rehearsal", tags=["maintenance"])
@@ -79,10 +74,8 @@ def restore_rehearsal(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().restore_rehearsal(backup_id, session.user_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/maintenance/checkpoint", tags=["maintenance"])
@@ -92,30 +85,24 @@ def checkpoint(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().checkpoint(payload.mode, session.user_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/maintenance/optimize", tags=["maintenance"])
 def optimize(
     session: Session = Depends(require_permission("maintenance.write")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().optimize(session.user_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/maintenance/reclaim", tags=["maintenance"])
 def reclaim(
     session: Session = Depends(require_permission("maintenance.write")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().reclaim(session.user_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/maintenance/logs/cleanup", tags=["maintenance"])
@@ -125,10 +112,8 @@ def cleanup_logs(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().cleanup_logs(payload.retention_days, session.user_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.post("/api/v1/maintenance/temp/cleanup", tags=["maintenance"])
@@ -138,10 +123,8 @@ def cleanup_temp(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().cleanup_temp(payload.retention_days, session.user_id)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.get("/api/v1/help/topics", response_model=list[HelpTopicResponse], tags=["help"])
@@ -158,17 +141,13 @@ def help_topics(
 def help_error_code(
     code: str, _: Session = Depends(require_permission("help.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().help_topic_for_error(code)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc
 
 
 @router.get("/api/v1/help/topics/{slug}", response_model=HelpTopicResponse, tags=["help"])
 def help_topic(
     slug: str, _: Session = Depends(require_permission("help.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(MaintenanceError, maintenance_error):
         return runtime.maintenance_service().help_topic(slug)
-    except MaintenanceError as exc:
-        raise maintenance_error(exc) from exc

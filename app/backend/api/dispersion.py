@@ -22,6 +22,7 @@ from ..modules.devices import DeviceError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
 from .deployment_access import require_activation
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -30,10 +31,8 @@ router = APIRouter()
 def create_dispersion_session(payload: PreliminaryCaptureCreate,
                               session: Session = Depends(require_permission('dispersion.write')), *,
                               runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return create_preliminary_session('dispersion', payload, runtime, session)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post('/api/v1/dispersion/tasks/{task_id}/positions/{action}', tags=['dispersion'])
@@ -41,48 +40,38 @@ def all_positions(task_id: int, action: str, session: Session = Depends(require_
     *, runtime: Runtime = Depends(get_runtime)) -> dict:
     if action not in {'save','restore'}:
         raise HTTPException(status_code=422,detail='位置操作必须为save或restore')
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().all_positions(task_id,action == 'restore',session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.get('/api/v1/dispersion/tasks/{task_id}/coordinate', tags=['dispersion'])
 def dispersion_coordinate(task_id: int, wavelength_nm: float = Query(gt=0, le=2000),
     _: Session = Depends(require_permission('dispersion.read')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().coordinate(task_id, wavelength_nm)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post('/api/v1/dispersion/tasks/{task_id}/line-points', status_code=201, tags=['dispersion'])
 def add_dispersion_point(task_id: int, payload: DispersionPointInput,
     session: Session = Depends(require_permission('dispersion.write')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().add_point(task_id, payload.ccd_index, payload.point_index, session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.patch('/api/v1/dispersion/tasks/{task_id}/lines/{line_id}/wavelength', tags=['dispersion'])
 def update_wavelength(task_id: int, line_id: int, wavelength_nm: float = Query(gt=0,le=2000),
     legacy_input: bool = False,
     session: Session = Depends(require_permission('dispersion.write')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().update_line_wavelength(task_id,line_id,wavelength_nm,session.user_id,legacy_input=legacy_input)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.patch('/api/v1/dispersion/tasks/{task_id}/gaps/{gap_index}', tags=['dispersion'])
 def update_gap(task_id: int, gap_index: int, gap_um: float = Query(ge=0,le=10000),
     legacy_limits: bool = False,
     session: Session = Depends(require_permission('dispersion.write')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().update_gap(task_id,gap_index,gap_um,session.user_id,legacy_limits=legacy_limits)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 def dispersion_error(exc: DispersionError) -> HTTPException:
@@ -125,10 +114,8 @@ def create_dispersion_task(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.messages.task(runtime.dispersion_service().create_task(payload.model_dump(mode="json"), session.user_id), source='dispersion', category='acquisition')
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.get("/api/v1/dispersion/tasks/{task_id}", tags=["dispersion"])
@@ -138,10 +125,8 @@ def get_dispersion_task(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().get_task(task_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.delete("/api/v1/dispersion/tasks/{task_id}", status_code=204, response_class=Response, tags=["dispersion"])
@@ -149,10 +134,8 @@ def delete_dispersion_task(
     task_id: int, session: Session = Depends(require_permission("dispersion.write")),
     *, runtime: Runtime = Depends(get_runtime),
 ) -> Response:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         runtime.dispersion_service().discard_task(task_id, session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
     return Response(status_code=204)
 
 
@@ -160,10 +143,8 @@ def delete_dispersion_task(
 def dispersion_observation_spectrum(task_id: int, ccd: int = Query(ge=0, le=255),
     exposure_start: int = Query(ge=1, le=255), exposure_end: int = Query(ge=1, le=255),
     _: Session = Depends(require_permission('dispersion.read')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().observation_spectrum(task_id, ccd, exposure_start, exposure_end)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post('/api/v1/dispersion/tasks/{task_id}/observation-spectrum/print-pdf', tags=['dispersion'])
@@ -175,7 +156,7 @@ def print_dispersion_observation(task_id: int, payload: DispersionSpectrumPrintR
     if payload.x_min >= payload.x_max or payload.y_min >= payload.y_max:
         raise HTTPException(status_code=422, detail='请选择有效的谱图打印范围')
     service = runtime.dispersion_service()
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         data = service.observation_spectrum(task_id, payload.ccd, payload.exposure_start, payload.exposure_end)
         record = f'dispersion:{task_id}'
         curve = {'id': record, 'label': data['label'], 'color': '#f12222', 'priority': True,
@@ -188,8 +169,6 @@ def print_dispersion_observation(task_id: int, payload: DispersionSpectrumPrintR
         return Response(content, media_type='application/pdf', headers={
             'Content-Disposition': f'attachment; filename="dispersion-{task_id}-ccd{payload.ccd + 1}.pdf"',
             'X-Visible-Point-Count': str(metadata['visible_point_count'])})
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/start", tags=["dispersion"])
@@ -199,16 +178,21 @@ def start_dispersion_task(
     *,
     runtime: Runtime = Depends(get_runtime),
     continuous: bool = False,
+    band_name: str | None = Query(default=None, max_length=100),
 ) -> dict[str, Any]:
-    try:
+    from .preliminary import capture_band_name
+
+    with translate_errors((DispersionError, DeviceError), dispersion_error):
         service = runtime.dispersion_service()
         current = service.get_task(task_id)
+        band_name = capture_band_name(band_name, 'dispersion.write', session)
+        if band_name is not None and (current['condition'].get('preheat') or current['condition'].get('source_record_id')):
+            raise DispersionError('band_name_invalid', '只可为正式色散采集填写谱带名称')
         require_activation(runtime, begins_new_work=lambda: current["status"] == "draft" or (
             continuous and any(item["status"] == "draft" for item in current.get("capture_turns", []))))
-        task = service.start_sequence(task_id, session.user_id) if continuous else service.start_task(task_id, session.user_id)
+        task = (service.start_sequence(task_id, session.user_id, band_name=band_name) if continuous
+                else service.start_task(task_id, session.user_id, band_name=band_name))
         return runtime.messages.task(task, source='dispersion', category='acquisition')
-    except (DispersionError, DeviceError) as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/preheat", tags=["dispersion"])
@@ -219,11 +203,9 @@ def preheat_dispersion_task(
     *, runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
     require_activation(runtime)
-    try:
+    with translate_errors((DispersionError, DeviceError), dispersion_error):
         service = runtime.dispersion_service()
         return runtime.messages.task(service.preheat_task(task_id, session.user_id), source='dispersion', category='acquisition')
-    except (DispersionError, DeviceError) as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/step", tags=["dispersion"])
@@ -233,10 +215,8 @@ def step_dispersion_task(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.messages.task(runtime.dispersion_service().step_task(task_id, session.user_id), source='dispersion', category='acquisition')
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/pause", tags=["dispersion"])
@@ -246,10 +226,8 @@ def pause_dispersion_task(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.messages.task(runtime.dispersion_service().pause_task(task_id, session.user_id), source='dispersion', category='acquisition')
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/resume", tags=["dispersion"])
@@ -259,10 +237,8 @@ def resume_dispersion_task(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.messages.task(runtime.dispersion_service().resume_task(task_id, session.user_id), source='dispersion', category='acquisition')
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/stop", tags=["dispersion"])
@@ -272,10 +248,8 @@ def stop_dispersion_task(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.messages.task(runtime.dispersion_service().stop_task(task_id, session.user_id), source='dispersion', category='acquisition')
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.get("/api/v1/dispersion/tasks/{task_id}/frames", tags=["dispersion"])
@@ -287,19 +261,15 @@ def dispersion_task_frames(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict[str, Any]]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().frames(task_id, phase=phase, ccd_index=ccd_index)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.get('/api/v1/dispersion/tasks/{task_id}/point-details', tags=['dispersion'])
 def dispersion_point_details(task_id: int, ccd: int = Query(ge=0), point: int = Query(ge=0), all_points: bool = False,
     _: Session = Depends(require_permission('dispersion.read')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().point_details(task_id, ccd, None if all_points else point)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post('/api/v1/dispersion/tasks/{task_id}/point-details/copy', tags=['dispersion'])
@@ -308,15 +278,13 @@ def copy_dispersion_point_details(task_id: int, ccd: int = Query(ge=0), point: i
     *, _: Session = Depends(require_permission('dispersion.read')), runtime: Runtime = Depends(get_runtime)) -> dict:
     from ..modules.spectrum_viewer import point_details_text
 
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         service = runtime.dispersion_service()
         details = service.point_details(task_id, ccd, point)
         text = point_details_text(details, orientation)
         service.record_observation_copy(task_id,
             {'ccd': ccd, 'point': point, 'orientation': orientation, 'sha256': details['sha256']}, session.user_id)
         return {'text': text, 'sha256': details['sha256']}
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post('/api/v1/dispersion/tasks/{task_id}/point-details/print', tags=['dispersion'])
@@ -325,7 +293,7 @@ def print_dispersion_point_details(task_id: int, ccd: int = Query(ge=0), point: 
     runtime: Runtime = Depends(get_runtime)) -> Response:
     from ..modules.spectrum_pdf import render_point_details_pdf
 
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         service = runtime.dispersion_service()
         details = service.point_details(task_id, ccd, point)
         content = render_point_details_pdf(details)
@@ -333,8 +301,6 @@ def print_dispersion_point_details(task_id: int, ccd: int = Query(ge=0), point: 
             {'output': 'raw-point-details', 'ccd': ccd, 'point': point, 'sha256': details['sha256']}, session.user_id)
         return Response(content, media_type='application/pdf',
             headers={'Content-Disposition': f'attachment; filename="dispersion-{task_id}-point-{point + 1}.pdf"'})
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/lines", status_code=201, tags=["dispersion"])
@@ -345,10 +311,8 @@ def add_dispersion_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().add_line(task_id, payload.model_dump(mode="json"), session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.delete("/api/v1/dispersion/tasks/{task_id}/lines/{line_id}", tags=["dispersion"])
@@ -359,10 +323,8 @@ def delete_dispersion_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().delete_line(task_id, line_id, session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/lines/locate-all", tags=["dispersion"])
@@ -385,10 +347,8 @@ def locate_dispersion_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().locate_line(task_id, line_id, session.user_id, legacy_window=legacy_window)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/lines/{line_id}/move", tags=["dispersion"])
@@ -400,12 +360,10 @@ def move_dispersion_line(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().move_line(
             task_id, line_id, payload.direction, payload.steps, session.user_id
         )
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/lines/{line_id}/position/save", tags=["dispersion"])
@@ -416,10 +374,8 @@ def save_dispersion_line_position(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().save_line_position(task_id, line_id, session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/lines/{line_id}/position/restore", tags=["dispersion"])
@@ -430,10 +386,8 @@ def restore_dispersion_line_position(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().restore_line_position(task_id, line_id, session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/calibrations/fit", status_code=201, tags=["dispersion"])
@@ -444,12 +398,10 @@ def fit_dispersion_calibration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().fit_calibration(
             task_id, payload.model_dump(exclude_none=True), session.user_id
         )
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.get("/api/v1/dispersion/calibrations/{calibration_version_id}", tags=["dispersion"])
@@ -459,10 +411,8 @@ def get_dispersion_calibration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().calibration(calibration_version_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/calibrations/{calibration_version_id}/publish", tags=["dispersion"])
@@ -474,10 +424,8 @@ def publish_dispersion_calibration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().publish_calibration(calibration_version_id, session.user_id, name=name)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/calibrations/{calibration_version_id}/bind", tags=["dispersion"])
@@ -488,12 +436,10 @@ def bind_dispersion_calibration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().bind_calibration(
             calibration_version_id, payload.model_dump(exclude_none=True), session.user_id
         )
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.get("/api/v1/dispersion/bindings", tags=["dispersion"])
@@ -515,10 +461,8 @@ def set_dispersion_position(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().set_line_position(task_id, line_id, position, session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc
 
 
 @router.post("/api/v1/dispersion/calibrations/{calibration_id}/manage", tags=["dispersion"])
@@ -530,7 +474,5 @@ def manage_dispersion_calibration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(DispersionError, dispersion_error):
         return runtime.dispersion_service().manage_calibration(calibration_id, action, name, session.user_id)
-    except DispersionError as exc:
-        raise dispersion_error(exc) from exc

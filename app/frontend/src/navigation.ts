@@ -1,28 +1,10 @@
 import type { Capability, CurrentMethodState } from './api'
+import { manifestPages } from './manifestPages.generated.ts'
 
 /** 根据后端清单推导可见导航及其运行期可用状态。 */
 
-export type Page =
-  | 'workspace'
-  | 'methods'
-  | 'migration'
-  | 'spectra'
-  | 'postprocessing'
-  | 'prepared-import'
-  | 'samples'
-  | 'acquisition'
-  | 'dispersion'
-  | 'sample-acquisition'
-  | 'evaporation-acquisition'
-  | 'evaporation-curves'
-  | 'mercury-calibration'
-  | 'analysis'
-  | 'reports'
-  | 'maintenance'
-  | 'help'
-  | 'about'
-  | 'users'
-  | 'audit'
+const compatibilityPages = ['mercury-calibration'] as const
+export type Page = (typeof manifestPages)[number] | (typeof compatibilityPages)[number]
 
 export type NavigationGroupId = 'workspace' | 'methods' | 'analysis-tests' | 'data' | 'tools' | 'system' | 'help'
 export type NavigationContext = 'none' | 'current_method' | 'current_method_exp_seg' | 'page_scoped'
@@ -65,6 +47,11 @@ export const navigationGroups: NavigationGroup[] = [
 ]
 
 const validGroups = new Set(navigationGroups.map((group) => group.id))
+const validPages: ReadonlySet<string> = new Set([...manifestPages, ...compatibilityPages])
+
+function isPage(value: string): value is Page {
+  return validPages.has(value)
+}
 
 export function navigationEntries(capabilities: Capability[], permissions: string[]): NavigationEntry[] {
   // 可见性属于授权决策：当前角色无权读取的入口直接省略。
@@ -74,10 +61,10 @@ export function navigationEntries(capabilities: Capability[], permissions: strin
   const entries: NavigationEntry[] = []
   for (const capability of capabilities) {
     for (const raw of capability.navigation_entries ?? []) {
-      if (!validGroups.has(raw.group) || keys.has(raw.key)) continue
+      if (!validGroups.has(raw.group) || keys.has(raw.key) || !isPage(raw.page)) continue
       if (!raw.required_any.some((permission) => permissions.includes(permission))) continue
       keys.add(raw.key)
-      entries.push({ ...raw, page: raw.page as Page })
+      entries.push({ ...raw, page: raw.page })
     }
   }
   return entries.sort((left, right) => left.order - right.order || left.key.localeCompare(right.key))

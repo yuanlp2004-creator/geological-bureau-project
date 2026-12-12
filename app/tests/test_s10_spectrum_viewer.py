@@ -236,24 +236,35 @@ def test_s10_api_audits_view_export_and_print_visible_range(tmp_path: Path) -> N
         )
         assert exported.status_code == 200
         assert len(exported.text.strip().splitlines()) == 4
-        printed = client.post(
-            "/api/v1/spectra/raw:1/print-pdf",
-            headers=headers,
-            json={
-                "visible_x_min": 1,
-                "visible_x_max": 2,
-                "visible_y_min": 3,
-                "visible_y_max": 4,
-                "ccd": 0,
-                "line": 0,
-                "mode": "mean",
-                "reference_shift": 0,
-                "selected_record_ids": ["raw:1"],
-            },
-        )
-        assert printed.status_code == 200
-        assert printed.headers["content-type"] == "application/pdf"
-        assert printed.content.startswith(b"%PDF-")
-        assert printed.headers["x-curve-count"] == "1"
+        for axis, limits, layers in (
+            ("native", (points[1]["wavelength_nm"], points[3]["wavelength_nm"]), None),
+            ("point_index", (1, 3), ["curve"]),
+            ("point_index", (1, 3), ["grayscale"]),
+        ):
+            printed = client.post(
+                "/api/v1/spectra/raw:1/print-pdf",
+                headers={**headers, "Origin": "http://tauri.localhost"},
+                json={
+                    "visible_x_axis": axis,
+                    "visible_x_min": limits[0],
+                    "visible_x_max": limits[1],
+                    "visible_y_min": 0,
+                    "visible_y_max": 100,
+                    "ccd": 0,
+                    "line": 0,
+                    "mode": "mean",
+                    "reference_shift": 0,
+                    "selected_record_ids": ["raw:1"],
+                    **({"print_layers": layers} if layers is not None else {}),
+                },
+            )
+            assert printed.status_code == 200, printed.text
+            assert printed.headers["content-type"] == "application/pdf"
+            assert printed.content.startswith(b"%PDF-")
+            assert printed.headers["access-control-allow-origin"] == "http://tauri.localhost"
+            exposed = {item.strip().lower() for item in printed.headers["access-control-expose-headers"].split(",")}
+            assert {"x-curve-count", "x-visible-point-count"} <= exposed
+            assert printed.headers["x-curve-count"] == ("0" if layers == ["grayscale"] else "1")
+            assert printed.headers["x-visible-point-count"] == "3"
         actions = [item["action"] for item in client.get("/api/v1/audit", headers=headers).json()]
         assert {"spectrum.view", "spectrum.export", "spectrum.print"}.issubset(actions)

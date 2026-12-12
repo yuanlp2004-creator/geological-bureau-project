@@ -1,7 +1,9 @@
+import { runPageAction } from '../../layout/runPageAction'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { SectionHeading } from '../../components/SectionHeading'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { LegacySourcePicker } from '../../components/LegacySourcePicker'
-import { confirmAction } from '../../platform/dialogs'
+import { useConfirmation } from '../../components/ActionConfirmation'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
@@ -9,13 +11,13 @@ import {
   CheckCircle2,
   ChevronRight,
   Database,
-  FolderOpen,
   Info,
   RefreshCw
 } from 'lucide-react'
 import { api, type AuthUser, type SpectrumMigrationDiagnostic, type SpectrumMigrationRun } from '../../api'
 import { CopyableCode } from '../../components/InformationDisplay'
 import { MigrationCheckList } from './MigrationCheckList'
+import { MigrationLayout } from './MigrationLayout'
 import { formatDateTime } from '../../components/dateFormat'
 
 export function SpectrumMigrationPage({
@@ -27,25 +29,25 @@ export function SpectrumMigrationPage({
   currentUser: AuthUser
   onToast: (message: string) => void
 }) {
+  const confirm = useConfirmation()
   const [diagnostic, setDiagnostic] = useState<SpectrumMigrationDiagnostic | null>(null)
   const [runs, setRuns] = useState<SpectrumMigrationRun[]>([])
   const [activeRun, setActiveRun] = useState<SpectrumMigrationRun | null>(null)
+  const [batchRunId, setBatchRunId] = useState<string>()
   const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const canWrite = currentUser.permissions.includes('spectrum-migration.write')
+  const stageFeedback = useFormFeedback()
 
-  const load = useCallback(async () => {
-    try {
-      const [nextDiagnostic, history] = await Promise.all([
-        api.spectrumMigrationDiagnostics(token),
-        api.spectrumMigrationRuns(token)
-      ])
+  const load = useCallback(() => {
+    return runPageAction(setError, '无法读取旧谱迁移状态', () => Promise.all([
+      api.spectrumMigrationDiagnostics(token),
+      api.spectrumMigrationRuns(token)
+    ]), ([nextDiagnostic, history]) => {
       setDiagnostic(nextDiagnostic)
       setRuns(history.runs)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法读取旧谱迁移状态')
-    }
+    })
   }, [token])
 
   useEffect(() => {
@@ -54,22 +56,28 @@ export function SpectrumMigrationPage({
 
   const stage = async (event: FormEvent) => {
     event.preventDefault()
+    stageFeedback.clear()
     setBusy(true)
     setError(null)
     try {
       const run = await api.stageSpectrumMigration(token, path)
+      setBatchRunId(undefined)
       setActiveRun(run)
       await load()
       onToast(run.already_committed ? '相同源文件已提交，未创建重复数据' : '旧谱文件已只读暂存并通过结构校验')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '暂存失败')
+      stageFeedback.report(cause, '谱文件暂存失败', { spectrum_source_extension_invalid: 'path' })
     } finally {
       setBusy(false)
     }
   }
 
   const commit = async () => {
-    if (!activeRun || !(await confirmAction('确认把本次谱数据暂存原子提交到 SQLite？'))) return
+    if (!activeRun || !(await confirm({
+      title: '提交旧谱迁移',
+      message: '确认把本次谱数据暂存原子提交到 SQLite？',
+      confirmLabel: '提交',
+    }))) return
     setBusy(true)
     setError(null)
     try {
@@ -84,40 +92,20 @@ export function SpectrumMigrationPage({
     }
   }
 
-  const openRun = async (run: SpectrumMigrationRun) => {
-    setBusy(true)
-    try {
-      setActiveRun(await api.spectrumMigrationRun(token, run.id))
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法读取迁移报告')
-    } finally {
-      setBusy(false)
-    }
+  const openRun = (run: SpectrumMigrationRun) => {
+    return runPageAction(setError, '无法读取迁移报告', () => api.spectrumMigrationRun(token, run.id), setActiveRun, { setBusy })
   }
 
   const report = activeRun?.report
   const layout = activeRun?.staging?.layout
   const firstRecord = activeRun?.staging?.records[0]
-  return (
-    <div
-      className="page-content migration-page spectrum-migration-page refined-page remaining-page"
-      data-testid="spectrum-migration-page"
-    >
-
-
-      
-      {error && (
-        <div className="auth-error migration-error">
-          <AlertTriangle size={15} />
-          {error}
-        </div>
-      )}
-      <div className="migration-top-grid">
-        <form className="surface migration-source-surface" onSubmit={stage}>
+  const source = (
+        <form className="surface migration-source-surface" onChangeCapture={stageFeedback.clear} onSubmit={stage}>
           <div className="surface-heading">
             <SectionHeading title={<>选择旧谱文件</>} />
             <div className="file-actions"> <div className="hero-actions file-actions">
           <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="batch-spectra" label="批量迁移谱文件" multiple disabled={busy} onOpened={async result => {
+        setBatchRunId(result.run_id)
         await load(); setActiveRun(await api.spectrumMigrationRun(token, result.run_id))
       }}/>
           <span className={`migration-reader-pill ${diagnostic?.available ? 'ready' : 'unavailable'}`} title={diagnostic?.message}>
@@ -134,16 +122,18 @@ export function SpectrumMigrationPage({
             <Info size={14} />
             服务会先复制到临时目录读取，并前后核对大小、修改时间和 SHA-256；原文件不会写入或修复。
           </p>
+          <FormFeedback feedback={stageFeedback} />
           <LegacySourcePicker
             token={token}
             kind="spectrum-migration"
             disabled={!canWrite || busy}
             selectedPath={path}
-            onSelect={(source) => setPath(source.path)}
+            onSelect={(source) => { stageFeedback.clear(); setPath(source.path) }}
           />
           <label className="field">
             <span>谱文件路径</span>
             <input
+              {...stageFeedback.field('path')}
               value={path}
               onChange={(event) => setPath(event.target.value)}
               placeholder="C:\\...\\sample.cmt"
@@ -159,8 +149,8 @@ export function SpectrumMigrationPage({
             </button>
           </div>
         </form>
-      </div>
-      {activeRun && (
+  )
+  const reportContent = activeRun && (
         <section className="surface migration-report-surface" data-testid="spectrum-migration-report">
           <div className="surface-heading">
             <div>
@@ -269,7 +259,8 @@ export function SpectrumMigrationPage({
             )}
           </div>
         </section>
-      )}
+  )
+  const history = (
       <section className="surface migration-history-surface">
         <div className="surface-heading">
           <div>
@@ -302,6 +293,22 @@ export function SpectrumMigrationPage({
           </div>
         )}
       </section>
+  )
+
+  return (
+    <div
+      className="page-content migration-page spectrum-migration-page refined-page remaining-page"
+      data-testid="spectrum-migration-page"
+    >
+      {error && (
+        <div className="auth-error migration-error">
+          <AlertTriangle size={15} />
+          {error}
+        </div>
+      )}
+      <MigrationLayout sourceTitle="选择旧谱文件" source={source} history={history} report={reportContent}
+        reportId={activeRun?.id} sourceName={activeRun?.source_file.name}
+        keepSourceOpen={Boolean(activeRun && batchRunId === activeRun.id)} />
     </div>
   )
 }

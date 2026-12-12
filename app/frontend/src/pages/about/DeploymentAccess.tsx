@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { deploymentAccess, type ActivationStatus, type SupportStatus } from '../../api/deploymentAccess'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 
 const activationLabels: Record<ActivationStatus['state'], string> = {
   unmanaged: '沿用现有授权策略',
@@ -12,25 +13,26 @@ const activationLabels: Record<ActivationStatus['state'], string> = {
 const formatTime = (iso: string) => new Date(iso).toLocaleString('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short'
 })
-const errorText = (error: unknown) => error instanceof Error ? error.message : '操作失败，请刷新重试'
-
 export function ActivationPanel({ token }: { token: string }) {
   const [status, setStatus] = useState<ActivationStatus>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const feedback = useFormFeedback()
+  const { report, clear } = feedback
   const refresh = useCallback(async () => {
     try {
       setStatus(await deploymentAccess.activation(token))
     } catch (error) {
-      setNotice(errorText(error))
+      report(error, '无法读取激活状态')
     }
-  }, [token])
+  }, [token, report])
   useEffect(() => { void refresh() }, [refresh])
 
   async function install(file: File) {
     setNotice('')
+    clear()
     if (file.size > 4096) {
-      setNotice('授权文件过大')
+      feedback.show('授权文件过大', ['activation_file'])
       return
     }
     setBusy(true)
@@ -38,7 +40,7 @@ export function ActivationPanel({ token }: { token: string }) {
       setStatus(await deploymentAccess.install(token, await file.text()))
       setNotice('已导入有效授权')
     } catch (error) {
-      setNotice(errorText(error))
+      report(error, '导入授权失败', { activation_file_rejected: 'activation_file' })
     } finally {
       setBusy(false)
     }
@@ -48,7 +50,7 @@ export function ActivationPanel({ token }: { token: string }) {
     <h2>软件激活</h2>
     <div className="deployment-actions">
       <strong>{status ? activationLabels[status.state] : '正在读取授权状态'}</strong>
-      <button type="button" className="secondary-button" disabled={busy} onClick={() => { setNotice(''); void refresh() }}>刷新激活状态</button>
+      <button type="button" className="secondary-button" disabled={busy} onClick={() => { setNotice(''); clear(); void refresh() }}>刷新激活状态</button>
     </div>
     {status?.installation_id && <label className="field">
       <span>安装标识</span><input readOnly value={status.installation_id} />
@@ -56,12 +58,13 @@ export function ActivationPanel({ token }: { token: string }) {
     {status?.expires_at && <p>到期时间 {formatTime(status.expires_at)}</p>}
     {status?.installation_id && <label className="field">
       <span>导入激活或续期文件</span>
-      <input type="file" accept=".json,application/json" disabled={busy} onChange={(event) => {
+      <input {...feedback.field('activation_file', 'content')} type="file" accept=".json,application/json" disabled={busy} onChange={(event) => {
         const file = event.currentTarget.files?.[0]
         event.currentTarget.value = ''
         if (file) void install(file)
       }} />
     </label>}
+    <FormFeedback feedback={feedback} />
     {notice && <p role="status">{notice}</p>}
   </section>
 }
@@ -73,6 +76,8 @@ export function SupportPanel({ token }: { token: string }) {
   const [minutes, setMinutes] = useState(15)
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const feedback = useFormFeedback()
+  const { report, clear } = feedback
 
   const refresh = useCallback(async () => {
     try {
@@ -83,9 +88,9 @@ export function SupportPanel({ token }: { token: string }) {
         setRevealed(false)
       }
     } catch (error) {
-      setNotice(errorText(error))
+      report(error, '无法读取诊断状态')
     }
-  }, [token])
+  }, [token, report])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => {
     if (!status?.active || !status.expires_at) return
@@ -96,6 +101,7 @@ export function SupportPanel({ token }: { token: string }) {
   async function changeSharing(open: boolean) {
     setBusy(true)
     setNotice('')
+    clear()
     try {
       if (open) {
         const next = await deploymentAccess.openSupport(token, minutes)
@@ -109,7 +115,7 @@ export function SupportPanel({ token }: { token: string }) {
       }
     } catch (error) {
       await refresh()
-      setNotice(errorText(error))
+      report(error, open ? '开启诊断失败' : '结束诊断失败')
     } finally {
       setBusy(false)
     }
@@ -118,12 +124,13 @@ export function SupportPanel({ token }: { token: string }) {
   async function refreshSnapshot() {
     setBusy(true)
     setNotice('')
+    clear()
     try {
       setStatus(await deploymentAccess.refreshSnapshot(token))
       setNotice('共享快照已更新')
     } catch (error) {
       await refresh()
-      setNotice(errorText(error))
+      report(error, '刷新诊断快照失败')
     } finally {
       setBusy(false)
     }
@@ -132,7 +139,7 @@ export function SupportPanel({ token }: { token: string }) {
   return <section className="surface about-software-card deployment-access-card" aria-label="模块远程诊断">
     <h2>模块远程诊断</h2>
     <p>开启后可通过已授权的安全隧道读取本次模块自检和脱敏日志。会话到期、退出登录或手动结束后，访问权限失效。</p>
-    {!status ? <button type="button" className="secondary-button" onClick={() => { void refresh() }}>刷新诊断状态</button>
+    {!status ? <button type="button" className="secondary-button" onClick={() => { clear(); void refresh() }}>刷新诊断状态</button>
       : <div className="deployment-actions">
         <strong>{status.active ? '诊断已开启' : '诊断已关闭'}</strong>
         {status.active
@@ -142,7 +149,7 @@ export function SupportPanel({ token }: { token: string }) {
           </>
           : <>
             <label className="field"><span>有效时长</span>
-              <select value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
+              <select {...feedback.field('minutes')} value={minutes} onChange={(event) => { clear(); setMinutes(Number(event.target.value)) }}>
                 {[5, 15, 30].map((value) => <option key={value} value={value}>{value} 分钟</option>)}
               </select>
             </label>
@@ -158,6 +165,7 @@ export function SupportPanel({ token }: { token: string }) {
       </div> : <p>访问令牌只在开启时显示。需要重新提供令牌时，请结束后重新开启。</p>}
       <p>支持人员通过隧道读取 <code>/api/v1/support/snapshot</code>，并在 Authorization 请求头传入 Bearer 令牌。</p>
     </div>}
+    <FormFeedback feedback={feedback} />
     {notice && <p role="status">{notice}</p>}
   </section>
 }

@@ -10,6 +10,7 @@ export type Props = {
 }
 
 export const runningStates = new Set(['pre_excitation', 'burn', 'dark'])
+export const minDispersionFitLines = 4
 
 export const statusLabels: Record<string, string> = {
   draft: '待开始',

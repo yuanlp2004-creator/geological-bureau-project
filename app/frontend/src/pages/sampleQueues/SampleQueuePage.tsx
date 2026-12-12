@@ -1,4 +1,5 @@
-import { confirmAction } from '../../platform/dialogs'
+import { runPageAction } from '../../layout/runPageAction'
+import { useConfirmation } from '../../components/ActionConfirmation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Download, Plus, RefreshCw, Trash2, FolderOpen } from 'lucide-react'
@@ -6,6 +7,7 @@ import { api, saveFile, type SampleQueue } from '../../api'
 import type { MethodConditions } from '../../api/methods'
 import type { SamEncoding } from '../../api/sampleQueues'
 import { NumericInput as EmptyableNumberInput, reportInvalidNumericInput } from '../../components/NumericInput'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { SampleNumberTable } from './SampleNumberTable'
 import { useSamImport } from './useSamImport'
 import { SectionHeading } from '../../components/SectionHeading'
@@ -20,7 +22,9 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
   onBusyChange?: (busy: boolean) => void
   insertion?: { queueId: number; itemId: number }
 }) {
+  const confirm = useConfirmation()
   const confirmInDialog = Boolean(confirmation)
+  const standalone = !confirmInDialog
   const [selectedItemId,setSelectedItemId]=useState<number|null>(insertion?.itemId??null)
   const [queues, setQueues] = useState<SampleQueue[]>([])
   const [selected, setSelected] = useState<SampleQueue | null>()
@@ -35,6 +39,8 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
   const fileRef = useRef<HTMLInputElement>(null)
   const entryRef = useRef<HTMLInputElement>(null)
   const [entryBusy,setEntryBusy] = useState(false)
+  const feedback = useFormFeedback()
+  const [entryIndex, setEntryIndex] = useState(0)
   const [editingItem, setEditingItem] = useState(false)
   const [loading, setLoading] = useState(true)
   const locked = entryBusy || editingItem || loading
@@ -64,20 +70,16 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
     entryRef.current?.focus()
   }, [entryRequest, loading, locked])
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [next, currentQueue] = await Promise.all([api.sampleQueues(token), api.currentSampleQueue(token)])
-      setQueues(next)
-      setSelected(current => {
-        const id = confirmInDialog && current !== undefined ? current?.id : insertion?.queueId ?? currentQueue?.id ?? current?.id
-        return next.find(item => item.id === id) ?? null
-      })
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '无法读取样品队列')
-    } finally {
-      setLoading(false)
-    }
+  const load = useCallback(() => {
+    return runPageAction(onToast, '无法读取样品队列',
+      () => Promise.all([api.sampleQueues(token), api.currentSampleQueue(token)]),
+      ([next, currentQueue]) => {
+        setQueues(next)
+        setSelected(current => {
+          const id = confirmInDialog && current !== undefined ? current?.id : insertion?.queueId ?? currentQueue?.id ?? current?.id
+          return next.find(item => item.id === id) ?? null
+        })
+      }, { setBusy: setLoading })
   }, [token, onToast, insertion?.queueId, confirmInDialog])
   useEffect(() => {
     void load()
@@ -88,67 +90,67 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
 
   const chooseQueue = async (queue: SampleQueue | null) => {
     if (locked) return
+    feedback.clear()
     if (confirmInDialog) {
       setInlineQueueId(null)
       setSelected(queue)
       return
     }
-    setEntryBusy(true)
-    try { await api.selectSampleQueue(token, queue?.id ?? null); setInlineQueueId(null); setSelected(queue) }
-    catch (error) { onToast(error instanceof Error ? error.message : '选择样号表失败') }
-    finally { setEntryBusy(false) }
+    return runPageAction(onToast, '选择样号表失败', () => api.selectSampleQueue(token, queue?.id ?? null), () => {
+      setInlineQueueId(null)
+      setSelected(queue)
+    }, { setBusy: setEntryBusy })
   }
 
   const changeNameLength = async (length: 10 | 12 | 20) => {
     if (locked) return
+    feedback.clear()
     if (!selected) return setNameLength(length)
-    setEntryBusy(true)
-    try {
-      const next = await api.updateSampleQueue(token, selected.id,
+    return runPageAction(onToast, '样号长度切换失败',
+      () => api.updateSampleQueue(token, selected.id,
         selected.items.map(item => ({ id: item.id, pre_name: item.pre_name, repeats: item.repeats })),
-        length === 10 ? undefined : length)
-      setSelected(next)
-      setNameLength(next.name_length)
-      setQueues(current => current.map(item => item.id === next.id ? next : item))
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '样号长度切换失败')
-    } finally { setEntryBusy(false) }
+        length === 10 ? undefined : length),
+      next => {
+        setSelected(next)
+        setNameLength(next.name_length)
+        setQueues(current => current.map(item => item.id === next.id ? next : item))
+      }, { setBusy: setEntryBusy, reportError: (error, fallback) => feedback.report(error, fallback, { sample_name_too_long: 'name_length' }) })
   }
 
   const create = async () => {
     if (entryBusy) return
-    if (!reportInvalidNumericInput(document.querySelector('.sample-entry-form'))) return onToast('请先修正重复次数')
-    setEntryBusy(true)
-    try {
+    if (!reportInvalidNumericInput(entryRef.current?.closest('.sample-entry-form'))) return
+    setEntryIndex(0)
+    feedback.clear()
+    return runPageAction(onToast, '创建队列失败', async () => {
       const next = await api.createSampleQueue(token, { name, name_length: nameLength === 10 ? undefined : nameLength, items: [{ pre_name: entryName.trim().startsWith(',')?'':entryName, repeats:entryName.trim().startsWith(',')?0:repeats }] })
       if (!confirmInDialog) await api.selectSampleQueue(token, next.id)
       setQueues((current) => [next, ...current])
       setSelected(next)
       advanceName()
       onToast('样品队列已创建')
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '创建失败')
-    } finally { setEntryBusy(false) }
+    }, undefined, { setBusy: setEntryBusy, reportError: (error, fallback) => feedback.report(error, fallback, {
+      sample_name_too_long: 'items.0.pre_name', repeat_invalid: 'items.0.repeats',
+    }) })
   }
 
-  const importFile = async (file: File) => {
-    if (locked) return
-    setEntryBusy(true)
-    try {
+  const importFile = (file: File) => {
+    if (locked) return Promise.resolve()
+    return runPageAction(onToast, '样号文件导入失败', () => {
       const workbook = /\.xlsx$/i.test(file.name)
       if (workbook && file.size > 5_000_000) throw new Error('Excel 文件超过 5 MB。')
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      const read = (encoding?: SamEncoding) =>
-        api.importSampleQueue(token, file.name, bytes, undefined, file.lastModified, encoding)
-      const next = workbook ? await read() : await importSam(file.name, read)
-      if (!next) return
-      if (!confirmInDialog) await api.selectSampleQueue(token, next.id)
-      setQueues((current) => [next, ...current.filter((item) => item.id !== next.id)])
-      setSelected(next)
-      onToast(`已导入 ${next.record_count} 条样品记录`)
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '样号文件导入失败')
-    } finally { setEntryBusy(false) }
+      return file.arrayBuffer().then(async buffer => {
+        const bytes = new Uint8Array(buffer)
+        const read = (encoding?: SamEncoding) =>
+          api.importSampleQueue(token, file.name, bytes, undefined, file.lastModified, encoding)
+        const next = workbook ? await read() : await importSam(file.name, read)
+        if (!next) return
+        if (!confirmInDialog) await api.selectSampleQueue(token, next.id)
+        setQueues((current) => [next, ...current.filter((item) => item.id !== next.id)])
+        setSelected(next)
+        onToast(`已导入 ${next.record_count} 条样品记录`)
+      })
+    }, undefined, { setBusy: setEntryBusy })
   }
 
   const chooseFile = async () => {
@@ -165,31 +167,32 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
 
   const exportQueue = async (format: 'xlsx' | 'sam') => {
     if (!selected || locked) return
-    setEntryBusy(true)
-    try {
+    return runPageAction(onToast, '样号文件导出失败', async () => {
       const result = await api.exportSampleQueue(token, selected.id, format)
       const filename = format === 'xlsx' ? `样号表-${selected.id}.xlsx` : `queue-${selected.id}.sam`
       const path = await saveFile(result.blob, filename)
       onToast(path ? `样号文件已保存：${path}` : '已取消保存')
-    } catch(error){onToast(error instanceof Error?error.message:'样号文件导出失败')}
-    finally{setEntryBusy(false)}
+    }, undefined, { setBusy: setEntryBusy })
   }
 
   const addItem = async (insert = false) => {
     if (!selected || entryBusy) return
-    if (!reportInvalidNumericInput(document.querySelector('.sample-entry-form'))) return onToast('请先修正重复次数')
-    setEntryBusy(true)
-    try {
+    if (!reportInvalidNumericInput(entryRef.current?.closest('.sample-entry-form'))) return
+    feedback.clear()
+    const anchor = insert ? selected.items.findIndex(item => item.id === selectedItemId) : -1
+    const index = anchor < 0 ? selected.items.length : anchor
+    setEntryIndex(index)
+    return runPageAction(onToast, '添加样品失败', () => {
       const items: Array<{id?:number;pre_name:string;repeats:number}>=selected.items.map(item=>({id:item.id,pre_name:item.pre_name,repeats:item.repeats}))
-      const anchor=insert?items.findIndex(item=>item.id===selectedItemId):-1
-      items.splice(anchor<0?items.length:anchor,0,{pre_name:entryName.trim().startsWith(',')?'':entryName,repeats:entryName.trim().startsWith(',')?0:repeats})
-      const next = await api.updateSampleQueue(token, selected.id, items)
+      items.splice(index,0,{pre_name:entryName.trim().startsWith(',')?'':entryName,repeats:entryName.trim().startsWith(',')?0:repeats})
+      return api.updateSampleQueue(token, selected.id, items)
+    }, next => {
       setSelected(next)
       setQueues((current) => current.map((item) => (item.id === next.id ? next : item)))
       advanceName()
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '添加失败')
-    } finally { setEntryBusy(false) }
+    }, { setBusy: setEntryBusy, reportError: (error, fallback) => feedback.report(error, fallback, {
+      sample_name_too_long: `items.${index}.pre_name`, repeat_invalid: `items.${index}.repeats`,
+    }) })
   }
 
   const advanceName = () => {
@@ -212,28 +215,25 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
 
   const clearQueue = async () => {
     if (!selected || locked) return
-    setEntryBusy(true)
-    try {
-      if (!(await confirmAction('清空当前队列？'))) return
+    return runPageAction(onToast, '清空失败', async () => {
+      if (!(await confirm({
+        title: '清空样号队列',
+        message: '清空当前队列？',
+        confirmLabel: '清空',
+      }))) return
       const next = await api.clearSampleQueue(token, selected.id)
       setSelected(next)
       setQueues((current) => current.map((item) => (item.id === next.id ? next : item)))
       onToast('队列已清空')
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '清空失败')
-    } finally { setEntryBusy(false) }
+    }, undefined, { setBusy: setEntryBusy })
   }
 
-  const deleteItem = async (itemId: number) => {
-    if (!selected || editingItem) return
-    setEntryBusy(true)
-    try {
-      const next = await api.deleteSampleItem(token, selected.id, itemId)
+  const deleteItem = (itemId: number) => {
+    if (!selected || editingItem) return Promise.resolve()
+    return runPageAction(onToast, '删除失败', () => api.deleteSampleItem(token, selected.id, itemId), next => {
       setSelected(next)
       setQueues((current) => current.map((item) => (item.id === next.id ? next : item)))
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '删除失败')
-    } finally { setEntryBusy(false) }
+    }, { setBusy: setEntryBusy })
   }
 
   const writeGridCells = async (changes: SampleGridChange[], action: 'paste' | 'fill' | 'edit') => {
@@ -279,17 +279,13 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
 
   const confirmQueue = async () => {
     if (!confirmation || !selected?.items.length || locked) return
-    setEntryBusy(true)
-    try {
-      const queue = await api.selectSampleQueue(token, selected.id)
+    return runPageAction(onToast, '选择样号表失败', () => api.selectSampleQueue(token, selected.id), queue => {
       if (queue) confirmation.onConfirm(queue)
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '选择样号表失败')
-    } finally { setEntryBusy(false) }
+    }, { setBusy: setEntryBusy })
   }
 
   return (
-    <div className="page-content sample-queue-page refined-page remaining-page">
+    <div className={`page-content sample-queue-page refined-page remaining-page${standalone ? ' sample-queue-workspace' : ''}`}>
       {confirmation?.target && createPortal(
         <button type="button" className="primary-button" disabled={!selected?.items.length || locked}
           onClick={() => void confirmQueue()}>确认</button>, confirmation.target
@@ -359,11 +355,12 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
               </div>
             )}
           </div>
-          <div className={selected ? 'sample-entry-form sample-entry-existing' : 'sample-entry-form'}>
+          <FormFeedback feedback={feedback} className={standalone ? 'sample-entry-feedback' : undefined} />
+          <div className={selected ? 'sample-entry-form sample-entry-existing' : 'sample-entry-form'} onChangeCapture={feedback.clear}>
             <div className="sample-entry-fields">
               <label className="field small-field">
                 <span>样号长度</span>
-                <select value={nameLength} disabled={locked} onChange={event => void changeNameLength(Number(event.target.value) as 10 | 12 | 20)}>
+                <select {...feedback.field('name_length')} value={nameLength} disabled={locked} onChange={event => void changeNameLength(Number(event.target.value) as 10 | 12 | 20)}>
                   <option value={10} disabled={selected?.name_length !== 10}>旧版 10 字节</option>
                   <option value={12}>12 位</option>
                   <option value={20}>20 位</option>
@@ -372,12 +369,13 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
               {!selected && (
                 <label className="field">
                   <span>队列名称</span>
-                  <input value={name} onChange={(event) => setName(event.target.value)} />
+                  <input {...feedback.field('name')} value={name} onChange={(event) => setName(event.target.value)} />
                 </label>
               )}
               <label className="field">
                 <span>样品名</span>
                 <input
+                  {...feedback.field(`items.${entryIndex}.pre_name`)}
                   ref={entryRef}
                   value={entryName}
                   onChange={(event) => setEntryName(event.target.value)}
@@ -388,7 +386,7 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
               </label>
               <label className="field small-field">
                 <span>重复次数</span>
-                <EmptyableNumberInput min={0} max={10} value={repeats} disabled={locked}
+                <EmptyableNumberInput {...feedback.field(`items.${entryIndex}.repeats`)} min={0} max={10} value={repeats} disabled={locked}
                   onValueChange={value => { if (value !== repeats) setManualRepeats(value) }} />
               </label>
             </div>
@@ -400,7 +398,7 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
               {selected && <button className="secondary-button" disabled={locked} onClick={() => void entryCommand(true)}>插入样品</button>}
             </div>}
           </div>
-          <SampleNumberTable initialSelectedId={selected?.id === insertion?.queueId ? insertion?.itemId : undefined}
+          <SampleNumberTable standalone={standalone} initialSelectedId={selected?.id === insertion?.queueId ? insertion?.itemId : undefined}
             onSelectionChange={setSelectedItemId} key={selected?.id === inlineQueueId ? 'new' : selected?.id ?? 'new'}
             items={selected?.items ?? []} methodStandardNames={methodStandardNames}
             nameLength={selected?.name_length ?? nameLength} onDelete={deleteItem}

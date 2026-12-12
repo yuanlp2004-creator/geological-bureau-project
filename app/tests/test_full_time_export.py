@@ -11,8 +11,26 @@ from backend.config import AppConfig
 from backend.db import utc_now
 from backend.main import create_app
 from backend.modules.acquisition_import import AcquisitionRecordImporter, ImportedAcquisition, ImportedBand
+from backend.modules.spectrum_calibration import correct_workbench_positions
 from tests.test_s10_spectrum_viewer import seed_database
 from tests.test_s16_analysis import _seed
+
+
+def test_reference_moves_other_ccds_without_leaving_their_bounds():
+    lines = [
+        {'id': 'reference', 'reference_baseline': True, 'scan_width_points': 3},
+        {'id': 'movable'},
+        {'id': 'edge'},
+    ]
+    points = {'reference': (0, 2), 'movable': (1, 1), 'edge': (1, 3)}
+    values = ([0, 0, 0, 10], [0, 0, 0, 0])
+    locate = lambda line: points[line['id']]
+    load = lambda slot, interval: values[slot]
+    reference = correct_workbench_positions(lines, locate, load, reference_only=True)
+    assert [(point, found) for _, _, point, found in reference] == [(3, True), (2, None), (3, None)]
+    prior = {line['id']: point for line, _, point, _ in reference}
+    corrected = correct_workbench_positions(lines, locate, load, prior_positions=prior)
+    assert [(point, found) for _, _, point, found in corrected] == [(3, True), (2, False), (3, False)]
 
 
 def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(tmp_path):
@@ -25,6 +43,7 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
     # The frame-2 maximum is at an adjacent point. The full interval selects the same point in both frames.
     for point in (502, 602, 702, 902, 1102):
         first[point], second[point], second[point + 1] = 1200, 440, 880
+    first[912] = second[912] = 500
     # Ni remains flat, so it must retain its configured viewer position and export blank intensity cells.
     pack = lambda frame: struct.pack(f'<{count}H', *frame)
     burn, dark = pack(first) + pack(second), pack(darks)
@@ -86,6 +105,24 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
             positions = {item['element']: item['point'] for item in response.json()['positions']}
             assert positions['Cu'] == 902
             assert positions['Ni'] is None
+            endpoint = f'/api/v1/spectra/{identifier}/calibration'
+            window = {'exposure_start': 1, 'exposure_end': 2}
+            reference = client.post(endpoint, json=window | {'scope': 'reference'})
+            assert reference.is_success, reference.text
+            positions = reference.json()['positions']
+            ref = next(item for item in positions if item['reference'])
+            cu = next(item for item in positions if item['element'] == 'Cu')
+            assert (ref['expected_point'], ref['point'], ref['found']) == (500, 502, True)
+            assert (cu['expected_point'], cu['point'], cu['found']) == (900, 902, None)
+            prior = {item['id']: item['point'] for item in positions if item['point'] is not None}
+            corrected = client.post(endpoint, json=window | {'scope': 'all', 'prior_positions': prior})
+            assert corrected.is_success, corrected.text
+            assert next(item for item in corrected.json()['positions'] if item['element'] == 'Cu')['point'] == 902
+            # A center outside the original scan window must remain a useful search anchor.
+            moved = client.post(endpoint, json=window | {'scope': 'all', 'prior_positions': prior | {cu['id']: 909}})
+            assert moved.is_success, moved.text
+            assert next(item for item in moved.json()['positions'] if item['element'] == 'Cu')['point'] == 912
+            assert client.post(endpoint, json={'scope': 'all', 'exposure_start': 2, 'exposure_end': 1}).status_code == 422
 
         for identifier, expected_count in ((f'raw:{source}', 2), (f'task:{task_id}', 1)):
             payload = {'source_id': identifier, 'method_version_id': version_id, 'start_frame': 1, 'end_frame': 2}
@@ -112,7 +149,38 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
         evidence = audited.json()
         digest = evidence.pop('sha256')
         assert digest == sha(json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode('utf-8'))
+        numbering = '/api/v1/spectra/sample-numbers'
+        task_group = {'group': f'task:{task_id}'}
+        initial_numbers = client.get(numbering, params=task_group).json()
+        saved = client.put(numbering, params=task_group, json={
+            'revision': initial_numbers['revision'], 'entries': [{'name': '采集样号', 'repeats': 1}],
+        })
+        assert saved.is_success, saved.text
+        assert client.get(numbering, params={'group': 'prepared:batch'}).json() == saved.json()
+        assert client.get(f'/api/v1/spectra/sample:{sample_id}').json()['sample_name'] == '采集样号'
         with database.write() as db:
+            repeat = dict(db.execute('SELECT * FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone())
+            repeat.pop('id')
+            repeat['repeat_index'] += 1
+            db.execute(f"INSERT INTO acquisition_samples({','.join(repeat)}) VALUES ({','.join('?' for _ in repeat)})",
+                       tuple(repeat.values()))
+        assert client.put(numbering, params=task_group, json={'revision': saved.json()['revision'], 'entries': []}).status_code == 409
+        assert [item['sample_name'] for item in client.get(numbering, params=task_group).json()['records']] == ['采集样号', '新版样品']
+        raw_group = {'group': f'raw:{source}'}
+        original = client.get(numbering, params=raw_group).json()
+        payload = {'revision': original['revision'], 'entries': [{'name': '查看样号', 'repeats': 2}]}
+        saved = client.put(numbering, params=raw_group, json=payload)
+        assert saved.is_success, saved.text
+        assert [(record['sample_name'], record['sample_no']) for record in saved.json()['records']] == [('查看样号', 1)] * 2
+        assert client.get('/api/v1/spectra/records', params=raw_group | {'query': '查看样号', 'limit': 1, 'offset': 1}).json()[0]['sample_name'] == '查看样号'
+        assert client.put(numbering, params=raw_group, json=payload).status_code == 409
+        cleared = client.put(numbering, params=raw_group, json={'revision': saved.json()['revision'], 'entries': []})
+        assert [(record['sample_name'], record['sample_no']) for record in cleared.json()['records']] == [(None, 0)] * 2
+        assert client.get('/api/v1/spectra/raw:1').json()['sample_name'] is None
+        with database.write() as db:
+            assert db.execute('SELECT sample_name FROM spectrum_bands WHERE id=1').fetchone()[0] == '=sample'
+            assert db.execute('SELECT sample_name FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone()[0] == '新版样品'
+            assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='spectrum.sample_numbers.save'").fetchone()[0] == 3
             db.execute('DROP TRIGGER acquisition_frames_raw_immutable_update')
             db.execute("UPDATE acquisition_frames SET points_blob=zeroblob(length(points_blob)) "
                        "WHERE task_id=? AND phase='burn' AND frame_index=0", (task_id,))

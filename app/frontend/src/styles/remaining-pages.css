@@ -86,12 +86,6 @@
 :root .app-shell .auth-page .role-create-form > .field:first-child {
   max-width: 360px;
 }
-:root .app-shell .methods-page .print-setting-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-:root .app-shell .methods-page .print-setting-grid .print-paper-field {
-  grid-column: span 2;
-}
 :root .app-shell .reports-page .report-source-fields {
   display: grid;
   grid-template-columns: minmax(200px, 320px) minmax(160px, 240px);
@@ -100,8 +94,7 @@
   margin-bottom: 16px;
 }
 @media (max-width: 900px) {
-  :root .app-shell .auth-page .inline-form:not(.role-create-form),
-  :root .app-shell .methods-page .print-setting-grid {
+  :root .app-shell .auth-page .inline-form:not(.role-create-form) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -160,10 +153,6 @@
 }
 :root .app-shell .remaining-page .acquisition-form > .field > .checkbox-row {
   min-height: var(--ui-control);
-}
-:root .app-shell .remaining-page .acquisition-management-note {
-  grid-column: 1 / -1;
-  margin: 0;
 }
 :root .app-shell .remaining-page .dispersion-setup > .full-button {
   margin-block-start: 12px;
@@ -590,9 +579,6 @@
 :root .app-shell .remaining-page .role-row code {
   white-space: normal;
 }
-:root .app-shell .remaining-page .audit-table td:last-child {
-  min-width: 240px;
-}
 :root .app-shell .remaining-page .help-article {
   min-height: 360px;
 }
@@ -643,7 +629,7 @@
   background: #47282d;
   color: #ffb4b0;
 }
-:root[data-theme='dark'] .auth-entry :is(input, button):focus-visible { outline-color: #9ac2ff; }
+:root[data-theme='dark'] .auth-entry input:focus { border-color: #9ac2ff; }
 .auth-panel :is(p, .field > span, input, button),
 .error-panel p,
 .toast {
@@ -656,12 +642,6 @@
 .auth-panel .auth-error,
 .toast span {
   overflow-wrap: anywhere;
-}
-.auth-panel :is(input, button):focus-visible,
-.error-panel button:focus-visible,
-.toast button:focus-visible {
-  outline: 2px solid #205fc8;
-  outline-offset: 3px;
 }
 .toast {
   max-width: min(680px, calc(100vw - 48px));

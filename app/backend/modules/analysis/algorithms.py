@@ -251,7 +251,7 @@ def legacy_gaussian(values: list[float]) -> dict[str, float | int | bool | None]
     }
 
 
-def _bounded_range(center: int, width: int, point_count: int) -> tuple[int, int, bool]:
+def detector_window(center: int, width: int, point_count: int) -> tuple[int, int, bool]:
     if width <= 0 or width > point_count:
         raise AnalysisError(
             "analysis_window_invalid",
@@ -271,7 +271,7 @@ def _bounded_range(center: int, width: int, point_count: int) -> tuple[int, int,
     return left, right, adjusted
 
 
-def _search_peak(
+def find_detector_peak(
     values: list[float],
     center: int,
     width: int,
@@ -281,7 +281,7 @@ def _search_peak(
     minimum_ratio: float,
     maximum: bool = False,
 ) -> dict[str, Any]:
-    left, right, adjusted = _bounded_range(center, width, len(values))
+    left, right, adjusted = detector_window(center, width, len(values))
     window = values[left : right + 1]
     minimum = min(window)
     if maximum:
@@ -312,3 +312,7 @@ def _search_peak(
         "window_end": right,
         "boundary_adjusted": adjusted,
     }
+
+
+_bounded_range = detector_window
+_search_peak = find_detector_peak

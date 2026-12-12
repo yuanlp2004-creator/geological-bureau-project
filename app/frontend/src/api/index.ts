@@ -43,7 +43,7 @@ export type {
   MethodOptions
 } from './methods'
 export type { BackupRecord, MaintenanceStatus, HelpTopic } from './maintenance'
-export type { DeviceProfile, DeviceCcd, DeviceEvent, DeviceDiagnostics, DeviceDebugResult, DevicePort, BluetoothDevice } from './devices'
+export type { DeviceProfile, DeviceCcd, DeviceEvent, DeviceDiagnostics, DeviceDebugResult, DevicePort } from './devices'
 export type {
   DispersionState,
   DispersionLine,

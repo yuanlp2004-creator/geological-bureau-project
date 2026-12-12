@@ -1,15 +1,40 @@
-const analysis_spectrum = new URL('../../assets/help/analysis-spectrum.png', import.meta.url).href
-const dispersion_points = new URL('../../assets/help/dispersion-points.png', import.meta.url).href
-const method_parameters = new URL('../../assets/help/method-parameters.png', import.meta.url).href
-const sample_numbers = new URL('../../assets/help/sample-numbers.png', import.meta.url).href
-const spectral_lines = new URL('../../assets/help/spectral-lines.png', import.meta.url).href
-const standard_curve = new URL('../../assets/help/standard-curve.png', import.meta.url).href
+function picture(key: string, width: number, height: number) {
+  return { src: new URL(`../../assets/help/${key}.png`, import.meta.url).href, width, height }
+}
 
-export const helpIllustrations: Record<string, { src: string; width: number; height: number }> = {
-  'analysis-spectrum': { src: analysis_spectrum, width: 922, height: 371 },
-  'dispersion-points': { src: dispersion_points, width: 840, height: 450 },
-  'method-parameters': { src: method_parameters, width: 561, height: 370 },
-  'sample-numbers': { src: sample_numbers, width: 1120, height: 456 },
-  'spectral-lines': { src: spectral_lines, width: 816, height: 154 },
-  'standard-curve': { src: standard_curve, width: 642, height: 463 },
+export const helpIllustrations: Record<string, ReturnType<typeof picture>> = {
+  'analysis-desk': picture('analysis-desk', 1224, 836),
+  'analysis-measure': picture('analysis-measure', 1224, 836),
+  'analysis-spectrum': picture('analysis-spectrum', 820, 376),
+  'analysis-tools': picture('analysis-tools', 900, 29),
+  'curve-preview': picture('curve-preview', 489, 40),
+  'dispersion-capture': picture('dispersion-capture', 1160, 710),
+  'dispersion-fit': picture('dispersion-fit', 1800, 980),
+  'dispersion-points': picture('dispersion-points', 1153, 743),
+  'dispersion-setup': picture('dispersion-setup', 680, 530),
+  'dispersion-view': picture('dispersion-view', 1153, 743),
+  'evaporation-capture': picture('evaporation-capture', 1250, 842),
+  'evaporation-frames': picture('evaporation-frames', 180, 497),
+  'evaporation-setup': picture('evaporation-setup', 680, 530),
+  'evaporation-view': picture('evaporation-view', 1209, 780),
+  'home': picture('home', 1440, 940),
+  'maintenance': picture('maintenance', 1168, 415),
+  'method-geometry': picture('method-geometry', 576, 366),
+  'method-parameters': picture('method-parameters', 576, 366),
+  'method-quality': picture('method-quality', 1168, 175),
+  'new-method': picture('new-method', 1168, 97),
+  'open-method': picture('open-method', 560, 316),
+  'print-preview': picture('print-preview', 1168, 720),
+  'print-settings': picture('print-settings', 1168, 453),
+  'sample-capture': picture('sample-capture', 1160, 710),
+  'sample-input': picture('sample-input', 1160, 762),
+  'sample-numbers': picture('sample-numbers', 1138, 400),
+  'sample-setup': picture('sample-setup', 440, 406),
+  'save-as': picture('save-as', 1168, 97),
+  'settings': picture('settings', 1168, 276),
+  'spectral-lines': picture('spectral-lines', 830, 285),
+  'spectrum-multi': picture('spectrum-multi', 1209, 780),
+  'spectrum-single': picture('spectrum-single', 1209, 780),
+  'standard-curve': picture('standard-curve', 1168, 718),
+  'toolbar': picture('toolbar', 332, 32),
 }

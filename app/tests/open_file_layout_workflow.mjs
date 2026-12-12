@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { setWorkspaceTheme } from './contract_browser_support.mjs'
+import { expandMigrationSource, setWorkspaceTheme } from './contract_browser_support.mjs'
 
 async function navigate(page, group, label, selector) {
   await page.locator(`[data-navigation-group="${group}"]`).focus()
@@ -35,7 +35,11 @@ export async function checkOpenFileLayout(page, fixture, result, output) {
         await navigate(page,group,label,selector)
         await page.waitForLoadState('networkidle')
         if (purpose === 'reports') await page.getByRole('tab',{name:'分析报告',exact:true}).click()
-        if (tab) await page.getByRole('tab',{name:tab,exact:true}).click()
+        if (tab) {
+          await page.getByRole('tab',{name:tab,exact:true}).click()
+          await page.waitForLoadState('networkidle')
+          await expandMigrationSource(page.getByRole('tabpanel',{name:tab,exact:true}))
+        }
         const button=purpose==='samples' ? page.getByRole('button',{name:'打开样品号',exact:true})
           : page.locator(`.open-legacy-file[data-purpose="${purpose}"] > button`).filter({visible:true})
         await button.waitFor()
@@ -43,7 +47,7 @@ export async function checkOpenFileLayout(page, fixture, result, output) {
         const geometry=await button.evaluate((el, purpose)=>{
           const b=el.getBoundingClientRect(),actions=el.closest('.file-actions'),a=actions?.getBoundingClientRect()
           const header=el.closest(purpose.startsWith('batch-') ? '.migration-source-surface > .surface-heading'
-            : purpose === 'reports' ? '.output-workspace-toolbar'
+            : purpose === 'reports' ? '.app-page-heading-inner'
             : '.page-intro,.hero-row,.analysis-hero,.spectroscopy-header,.method-context-bar')
           const h=header?.getBoundingClientRect()
           return {w:innerWidth,doc:document.documentElement.scrollWidth,left:b.left,right:b.right,top:b.top,bottom:b.bottom,actions:!!actions,header:!!header,headerTop:h?.top,headerBottom:h?.bottom,headerRight:h?.right,actionsRight:a?.right,text:el.textContent}

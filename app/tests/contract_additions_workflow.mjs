@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, startOperatorMeasurement } from './contract_browser_support.mjs'
 import { readSampleCells } from './sample_column_table_workflow.mjs'
 
 // 在真实 Web 或桌面页面中验证即时结果、20 位先列后行、后命名与在途删除。
@@ -141,7 +141,7 @@ async function checkContractClosure(page, output) {
   }
   checks.push('方法逐转角区间实际进入样品谱带，平均与全区间混合保存')
   let run = await call(page, '/api/v1/analyses/runs', { acquisition_sample_ids: ids, slow_mode: false })
-  run = await call(page, `/api/v1/analyses/runs/${run.id}/start`, {})
+  run = await startOperatorMeasurement(page, run.id)
   for (let step = 0; step < 100 && run.status === 'running'; step++)
     run = await call(page, `/api/v1/analyses/runs/${run.id}/step`, {})
   assert.equal(run.status, 'completed')

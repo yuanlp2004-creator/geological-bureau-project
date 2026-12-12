@@ -63,7 +63,7 @@ export function SpectrumPointPanel({ dock, target, follow, onClose }: {
     onPointerEnter={() => follow.panelPresence(true)} onPointerLeave={() => follow.panelPresence(false)}
     onKeyDown={event => { if (event.key === 'Escape') onClose() }}>
     <header><strong>分时数据</strong><button type="button" aria-label="关闭分时数据" onClick={onClose}>×</button></header>
-    <SpectrumPointDetails key={JSON.stringify([target.token, target.recordId, target.ccd, target.analysis])}
+    <SpectrumPointDetails key={JSON.stringify([target.token, target.recordId, target.ccd, target.analysis, target.referenceOffsetPoints])}
       {...target} point={follow.point} compact onMenuPresence={follow.menuPresence} />
   </aside>
   return dock ? createPortal(panel, dock) : <div className="spectrum-point-dock">{panel}</div>

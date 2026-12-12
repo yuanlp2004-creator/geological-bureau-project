@@ -117,7 +117,7 @@
   background: var(--surface); color: var(--ink);
   text-align: right; font: inherit; font-variant-numeric: tabular-nums;
 }
-:root .app-shell .dispersion-legacy-table td input:focus { outline: 1px solid var(--blue); border-color: var(--blue); }
+:root .app-shell .dispersion-legacy-table td input:focus { border-color: var(--blue); }
 :root .app-shell .dispersion-legacy-results dl {
   display: grid;
   align-content: start;

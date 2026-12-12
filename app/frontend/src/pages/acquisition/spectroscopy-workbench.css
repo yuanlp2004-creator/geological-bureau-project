@@ -4,10 +4,6 @@
 .spectroscopy-heading h1 { margin: 0; font-size: 21px; }
 .spectroscopy-heading p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
 .spectroscopy-icon { display: grid; place-items: center; width: 42px; height: 42px; flex: 0 0 auto; border: 1px solid var(--line); border-radius: 8px; color: var(--blue); background: var(--surface); }
-.spectroscopy-modes { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.spectroscopy-modes button { padding: 8px 14px; border: 1px solid transparent; border-radius: 6px; color: var(--muted); background: transparent; font-size: 12px; }
-.spectroscopy-modes button[aria-current="page"] { border-color: var(--line); background: var(--ui-soft, var(--surface)); color: var(--ink); font-weight: 600; }
-.spectroscopy-lock { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--muted); font-size: 12px; }
 .spectroscopy-mode-panel[hidden] { display: none !important; }
 .spectroscopy-mode-content { display: grid; gap: 14px; min-width: 0; max-width: none; }
 .spectroscopy-mode-content > .hero-row { margin: 0; padding: 0; min-height: 32px; }
@@ -31,11 +27,8 @@
 .spectroscopy-console .spectroscopy-curve-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 0; margin: 12px 0; }
 .spectroscopy-curve-toolbar .compact-field { width: 130px; margin: 0; }
 .spectroscopy-curve-toolbar .curve-hash { margin-left: auto; max-width: 220px; }
-.spectroscopy-calibration-versions { padding: 18px; }
-.spectroscopy-calibration-versions h2 { margin-top: 0; }
 @media (max-width: 1200px) {
   .spectroscopy-workbench .task-columns { grid-template-columns: minmax(180px, 210px) minmax(0, 1fr); gap: 12px; }
-  .spectroscopy-modes button { padding: 7px 10px; }
 }
 
 /* The task rail, spectrum and operator panel keep separate scrolling areas. */
@@ -96,11 +89,10 @@
 :root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .advanced-field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 :root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .acquisition-form > .secondary-button { grid-column: 1 / -1; justify-self: start; }
 :root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) :is(.field, .field input, .field select) { min-width: 0; max-width: 100%; }
-:root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .acquisition-form > :is(.advanced-settings, .acquisition-create-button, .acquisition-management-note) { grid-column: 1 / -1; }
+:root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .acquisition-form > :is(.advanced-settings, .acquisition-create-button) { grid-column: 1 / -1; }
 :root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .acquisition-form > .field:has(select[required]) { grid-column: 1 / -1; }
 :root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .field :is(input:not([type="checkbox"]), select) { min-height: 30px; padding: 4px 7px; font-size: 12px; }
 :root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .field > span { font-size: 12px; }
-:root .app-shell :is(.spectroscopy-setup, .spectroscopy-task-fields) .acquisition-management-note { margin: 0; }
 :root .app-shell .spectroscopy-command-area { flex: 0 0 auto; padding: 8px 12px 10px; border-top: 1px solid var(--line); background: var(--surface); }
 :root .app-shell .spectroscopy-console .spectroscopy-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0 0 8px; }
 :root .app-shell .spectroscopy-controls button { min-width: 0; padding-inline: 6px; justify-content: center; }
@@ -177,12 +169,12 @@
 :root .app-shell .spectroscopy-workbench .spectroscopy-mode-content:is(.sample-acquisition-page, .dispersion-page[data-view='capture']) { padding-inline: 0; padding-bottom: 0; }
 :root .app-shell .spectroscopy-task-list { padding: 18px; }
 :root .app-shell .spectroscopy-task-table-wrap { overflow: auto; scrollbar-gutter: stable; max-height: 540px; margin-top: 17px; }
-:root .app-shell .spectroscopy-task-table { table-layout: fixed; min-width: 640px; }
-:root .app-shell .spectroscopy-task-table .task-name-column { width: 34%; }
-:root .app-shell .spectroscopy-task-table .task-status-column { width: 100px; }
-:root .app-shell .spectroscopy-task-table .task-action-column { width: 112px; }
-:root .app-shell .spectroscopy-task-table.has-delete .task-action-column { width: 160px; }
-:root .app-shell .spectroscopy-task-actions { display: flex; align-items: center; justify-content: center; }
+:root .app-shell .spectroscopy-task-table { --task-action-inset: 24px; table-layout: auto; min-width: 640px; }
+:root .app-shell .spectroscopy-task-table .task-name-column { width: 224px; }
+:root .app-shell .spectroscopy-task-table .task-status-column { width: 1%; }
+:root .app-shell .spectroscopy-task-table .task-action-column { width: calc(112px + var(--task-action-inset)); }
+:root .app-shell .spectroscopy-task-table.has-delete .task-action-column { width: calc(160px + var(--task-action-inset)); }
+:root .app-shell .spectroscopy-task-actions { display: flex; align-items: center; justify-content: center; margin-inline-end: var(--task-action-inset); }
 :root .app-shell .spectroscopy-task-table.has-delete .spectroscopy-task-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--ui-control);
@@ -191,7 +183,8 @@
 }
 :root .app-shell .spectroscopy-task-table :is(th, td) { text-align: left; vertical-align: middle; }
 :root .app-shell .spectroscopy-task-table td { overflow-wrap: anywhere; }
-:root .app-shell .spectroscopy-task-table :is(th, td):is(:nth-child(2), :last-child) { text-align: center; white-space: nowrap; }
+:root .app-shell .spectroscopy-task-table :is(th, td):nth-child(2) { white-space: nowrap; }
+:root .app-shell .spectroscopy-task-table :is(th, td):last-child { text-align: center; white-space: nowrap; }
 :root .app-shell .spectroscopy-task-list .task-status-badge {
   display: inline-flex;
   align-items: center;
@@ -232,10 +225,6 @@
   color: var(--ui-danger);
   background: var(--ui-danger-bg);
 }
-:root .app-shell .spectroscopy-task-list .spectroscopy-task-actions > .task-delete:focus-visible {
-  outline: 2px solid var(--ui-danger);
-  outline-offset: 2px;
-}
 :root .app-shell .spectroscopy-task-summary { display: grid; gap: 12px; margin: 0 0 16px; }
 :root .app-shell .spectroscopy-task-summary > div { display: grid; gap: 4px; }
 :root .app-shell .spectroscopy-task-summary dt { color: var(--muted); font-size: 12px; }
@@ -272,7 +261,7 @@
 :root .app-shell .spectroscopy-task-dialog > footer {
   display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); flex: 0 0 auto;
 }
-:root .app-shell .spectroscopy-task-fields .acquisition-form > :is(.acquisition-management-note, .acquisition-create-button) { margin: 0; }
+:root .app-shell .spectroscopy-task-fields .acquisition-form > .acquisition-create-button { margin: 0; }
 :root .app-shell .spectroscopy-task-fields .auth-error { margin: 0 0 12px; }
 :root .app-shell .spectroscopy-task-fields .dispersion-setup > .full-button { width: auto; justify-self: start; }
 @media (max-width: 700px) {
@@ -371,9 +360,9 @@
 :root .app-shell .spectroscopy-statusbar progress { width: 50px; height: 5px; }
 :root .app-shell .spectroscopy-console .spectroscopy-line-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 1px 5px; min-width: 0; overflow-x: auto; overflow-y: hidden; background: var(--ui-soft); font-size: 12px; }
 :root .app-shell .spectroscopy-line-bar > label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
-:root .app-shell .spectroscopy-workbench .spectroscopy-line-bar :is(input, select) { min-height: 24px; height: 24px; padding: 1px 3px; font-size: 12px; border: 1px solid var(--ui-control-border); border-radius: 0; }
-:root .app-shell .spectroscopy-workbench .spectroscopy-line-bar select { width: clamp(120px, 20vw, 260px); }
-:root .app-shell .spectroscopy-workbench .spectroscopy-line-bar input { width: 72px; }
+:root .app-shell :is(.spectroscopy-workbench, .legacy-view-top) .spectroscopy-line-bar :is(input, select) { min-height: 24px; height: 24px; padding: 1px 3px; font-size: 12px; border: 1px solid var(--ui-control-border); border-radius: 0; }
+:root .app-shell :is(.spectroscopy-workbench, .legacy-view-top) .spectroscopy-line-bar select { width: clamp(120px, 20vw, 260px); }
+:root .app-shell :is(.spectroscopy-workbench, .legacy-view-top) .spectroscopy-line-bar input { width: 72px; }
 :root .app-shell .spectroscopy-console .spectroscopy-view-heading .state-chip { min-height: 0; padding: 0; border: 0; background: transparent; }
 :root[data-theme='dark'] .app-shell .spectroscopy-console .inspector-empty { background: #203d5a; color: #d1e1ee; }
 @media (max-width: 1200px) {

@@ -213,11 +213,15 @@ export const dispersionApi = {
     }),
   dispersionTask: (token: string, taskId: number) =>
     request<DispersionTask>(`/api/v1/dispersion/tasks/${taskId}`, { headers: { Authorization: `Bearer ${token}` } }),
-  startDispersionTask: (token: string, taskId: number, continuous = false) =>
-    request<DispersionTask>(`/api/v1/dispersion/tasks/${taskId}/start${continuous ? '?continuous=true' : ''}`, {
+  startDispersionTask: (token: string, taskId: number, continuous = false, bandName?: string) => {
+    const query = new URLSearchParams()
+    if (continuous) query.set('continuous', 'true')
+    if (bandName !== undefined) query.set('band_name', bandName)
+    return request<DispersionTask>(`/api/v1/dispersion/tasks/${taskId}/start${query.size ? `?${query}` : ''}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` }
-    }),
+    })
+  },
   stepDispersionTask: (token: string, taskId: number) =>
     request<DispersionTask>(`/api/v1/dispersion/tasks/${taskId}/step`, {
       method: 'POST',

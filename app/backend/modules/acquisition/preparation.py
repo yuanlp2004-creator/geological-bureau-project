@@ -44,7 +44,8 @@ def evaporation_records(db, task_id, methods):
         return []
     layout = methods.layout_geometry(db, rows[0]['ccd_layout_id'])
     indices = json.loads(rows[0]['ccd_indices_json'])
-    turn = json.loads(rows[0]['excitation_condition_json'] or '{}').get('capture_turn') or {}
+    conditions = json.loads(rows[0]['excitation_condition_json'] or '{}')
+    turn = conditions.get('capture_turn') or {}
     group = turn.get('group') if turn.get('multiple') else None
     viewer_group = f'evaporation:{group}' if group else f'task:{task_id}'
     return [{
@@ -52,7 +53,7 @@ def evaporation_records(db, task_id, methods):
         'viewer_group': viewer_group,
         'kind': 'sample', 'format': 'acquisition', 'source_sha256': row['result_sha256'],
         'record_index': row['repeat_index'], 'measure_time': row['completed_at'],
-        'sample_name': row['sample_name'], 'band_name': row['sample_name'] or row['task_name'], 'long_name': None,
+        'sample_name': row['sample_name'], 'band_name': conditions.get('band_name', row['sample_name'] or row['task_name']), 'long_name': None,
         'frame_count': row['burn_frame_count'], 'points_per_ccd': layout['points_per_ccd'],
         'ccd_count': len(indices), 'ccd_indices': indices,
         'layout': layout, 'ignition': {

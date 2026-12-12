@@ -46,6 +46,7 @@ type Props = {
   onPointerPresence?: (inside: boolean, ctrlKey: boolean) => void
   onToggleLock: (cursor?: SpectrumPlotCursor) => void
   onPan: (xDelta: number, yDelta: number) => void
+  panEnabled?: boolean
   onBoxSelect: (range: SpectrumViewRange) => void
   onZoomY: (factor: number) => void
   xAxisLabel?: string
@@ -112,6 +113,7 @@ export function SpectrumPlot({
   onPointerPresence,
   onToggleLock,
   onPan,
+  panEnabled = true,
   onBoxSelect,
   onZoomY,
   xAxisLabel = '波长 / 点位',
@@ -303,7 +305,7 @@ export function SpectrumPlot({
     if (position.x < LEFT || position.x > LEFT + WIDTH || position.y < TOP || position.y > TOP + HEIGHT) return
     event.currentTarget.setPointerCapture(event.pointerId)
     if (tool === 'box') setDrag({ startX: position.x, startY: position.y, x: position.x, y: position.y })
-    if (tool === 'pan') setPanAnchor(position)
+    if (panEnabled && tool === 'pan') setPanAnchor(position)
   }
 
   const pointerUp = (event: PointerEvent<SVGSVGElement>) => {
@@ -321,7 +323,7 @@ export function SpectrumPlot({
   }
 
   const wheel = (event: WheelEvent<SVGSVGElement>) => {
-    if (tool !== 'pan') return
+    if (!panEnabled || tool !== 'pan') return
     event.preventDefault()
     onPan(event.deltaX / 1200, event.deltaY / 1200)
   }

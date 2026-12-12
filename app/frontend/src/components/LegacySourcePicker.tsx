@@ -1,3 +1,4 @@
+import { runPageAction } from '../layout/runPageAction'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderOpen, RefreshCw } from 'lucide-react'
 import { api, selectLegacyDirectory, type LegacySource, type LegacySourceKind, type LegacySourceScan } from '../api'
@@ -45,15 +46,12 @@ export function LegacySourcePicker({
   }, [detect])
   const choose = async () => {
     setError('')
-    try {
-      const directory = await selectLegacyDirectory()
+    return runPageAction(setError, '无法选择目录', selectLegacyDirectory, directory => {
       if (directory) {
         sessionStorage.setItem('geospectrum.legacy-directory', directory)
         void detect(directory)
       }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法选择目录')
-    }
+    })
   }
   const candidates =
     scan?.candidates.filter((item) => item.path.toLocaleLowerCase().includes(filter.toLocaleLowerCase())) ?? []
@@ -124,12 +122,6 @@ export function LegacySourcePicker({
               </button>
             ))}
           </div>
-          <details className="legacy-source-custom">
-            <summary>已检测目录（{scan.roots.length}）</summary>
-            {scan.roots.map((path) => (
-              <p key={path}>{path}</p>
-            ))}
-          </details>
           {scan.warnings.map((warning, index) => (
             <p className="migration-note" key={index}>
               {warning}

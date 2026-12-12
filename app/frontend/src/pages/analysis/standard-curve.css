@@ -3,14 +3,6 @@
 :root .app-shell .analysis-workbench.remaining-page .standard-curve-manager :is(.analysis-sidebar, .analysis-status-row, .analysis-review-qc) { display: none; }
 :root .app-shell .analysis-workbench.remaining-page .standard-curve-manager .analysis-detail { border: 0; border-radius: 0; }
 :root .app-shell .analysis-workbench.remaining-page .standard-curve-manager .analysis-review-content { padding: 0; overflow: hidden; }
-:root .app-shell .analysis-workbench.remaining-page .standard-curve-manager .analysis-view-tabs {
-  order: 1;
-  border-top: 1px solid var(--analysis-rule);
-  border-bottom: 0;
-  gap: 16px;
-  padding: 0 10px;
-}
-:root .app-shell .analysis-workbench.remaining-page .standard-curve-manager .analysis-view-tabs button { min-height: 28px; padding: 3px 0; }
 
 .standard-curve-window {
   --curve-plot: var(--spec-plot, #fff);
@@ -30,17 +22,14 @@
   --curve-axis: #75889c;
   --curve-row-hover: #e9f2fc;
   --curve-kpi-bg: #f2f6fb;
-  --curve-kpi-border: #d5e1ed;
   --curve-error-ok: #206342;
   --curve-error-warn: #825000;
   --curve-error-high: #a32535;
-  --curve-pending-bg: #fbf3e5;
-  --curve-pending-border: #eadac0;
   --curve-checkbox: #1365b4;
   height: 100%;
   min-width: 0;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   font-size: 12px;
   line-height: 1.35;
   color: var(--ink);
@@ -63,29 +52,25 @@
   --curve-axis: #8096af;
   --curve-row-hover: #243c55;
   --curve-kpi-bg: #1d3046;
-  --curve-kpi-border: #38506a;
   --curve-error-ok: #92cfac;
   --curve-error-warn: #e3bc80;
   --curve-error-high: #f0a0a7;
-  --curve-pending-bg: #352f29;
-  --curve-pending-border: #5b4a37;
   --curve-checkbox: #81aff4;
 }
-.standard-curve-toolbar, .standard-curve-footer {
+.standard-curve-toolbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  overflow-x: auto;
   gap: 4px 8px;
   padding: 5px 8px;
   background: var(--ui-soft);
 }
 .standard-curve-toolbar { border-bottom: 1px solid var(--analysis-rule); }
-.standard-curve-footer { border-top: 1px solid var(--analysis-rule); }
-.standard-curve-toolbar label, .standard-curve-footer label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.standard-curve-toolbar label, .standard-curve-toolbar .curve-output-button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .standard-curve-toolbar :is(label, select) { min-width: 0; max-width: 100%; }
 .standard-curve-window input[type="checkbox"] { margin: 0; accent-color: var(--curve-checkbox); }
 .standard-curve-window :is(button, select) { font: inherit; }
-:root .app-shell .standard-curve-window :is(.standard-curve-toolbar, .standard-curve-footer) :is(button, select) {
+:root .app-shell .standard-curve-window .standard-curve-toolbar :is(button, select) {
   min-height: 27px;
   padding: 2px 6px;
   border-radius: 2px;
@@ -96,48 +81,28 @@
 }
 :root .app-shell .standard-curve-window .standard-curve-toolbar select { height: 27px; }
 .standard-curve-window button:not(:disabled) { cursor: pointer; }
-.standard-curve-window .standard-curve-footer button.primary-button:not(:disabled) {
+.standard-curve-window .standard-curve-toolbar button.primary-button:not(:disabled) {
   border-color: var(--ui-accent);
   background: var(--ui-accent);
   color: white;
 }
 .standard-curve-window button:disabled { opacity: .55; cursor: default; }
 .standard-curve-window:focus { outline: none; }
-.standard-curve-status { margin-right: auto; color: var(--ui-muted); }
-.standard-curve-kpis {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px 6px;
-  padding: 2px 8px;
-  border-bottom: 1px solid var(--analysis-rule);
-  font-size: 11px;
+.standard-curve-summary {
+  display: grid;
+  gap: 3px;
+  margin-block: 12px;
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
-.curve-kpi {
-  display: inline-flex;
+.standard-curve-summary > div {
+  display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 6px;
-  padding: 1px 8px;
-  line-height: 16px;
-  border: 1px solid var(--curve-kpi-border);
-  border-radius: 10px;
-  background: var(--curve-kpi-bg);
-  color: var(--curve-label);
+  gap: 2px 16px;
 }
-:root .app-shell .standard-curve-window .standard-curve-kpis .curve-kpi,
-:root .app-shell .standard-curve-window .curve-kpi :is(strong, .curve-kpi-delta) { font-size: inherit; }
-:root .app-shell .standard-curve-window .standard-curve-kpis .curve-kpi strong {
-  color: var(--curve-error-color, var(--ink));
-  font-weight: 600;
-}
-.curve-kpi-delta { padding-inline-start: 6px; border-inline-start: 1px solid var(--curve-kpi-border); }
-.curve-kpi-pending {
-  border-color: var(--curve-pending-border);
-  background: var(--curve-pending-bg);
-  color: var(--curve-error-warn);
-}
+.standard-curve-summary > div > span { white-space: nowrap; }
+.standard-curve-summary [class^="tier-"] { color: var(--curve-error-color); }
+.curve-summary-pending { color: var(--curve-error-warn); }
 .standard-curve-window .tier-ok { --curve-error-color: var(--curve-error-ok); }
 .standard-curve-window .tier-warn { --curve-error-color: var(--curve-error-warn); }
 .standard-curve-window .tier-high { --curve-error-color: var(--curve-error-high); }
@@ -194,17 +159,30 @@
   color: var(--curve-reading-ink);
   font-variant-numeric: tabular-nums;
 }
-.standard-curve-chart { flex: 1; min-height: 0; display: flex; padding: 10px; }
+.standard-curve-chart { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 8px; }
 .standard-curve-chart, .standard-curve-residuals {
   border: 1px solid var(--curve-border);
   background: var(--curve-plot);
   color: var(--curve-label);
 }
-.standard-curve-grid { position: relative; flex: 1; min-width: 0; }
+.standard-curve-axis-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.standard-curve-axis-foot { margin-top: 21px; text-align: center; }
+.standard-curve-grid {
+  position: relative; flex: 1; min-width: 0;
+  box-shadow: -1px 1px 0 var(--curve-axis);
+  font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.standard-curve-grid > span { position: absolute; pointer-events: none; white-space: nowrap; }
+.standard-curve-x-tick { top: calc(100% + 5px); transform: translateX(-50%); }
+.standard-curve-y-tick { right: calc(100% + 7px); transform: translateY(-50%); }
+.standard-curve-x-tick::before, .standard-curve-y-tick::before { content: ''; position: absolute; background: var(--curve-axis); }
+.standard-curve-x-tick::before { left: 50%; bottom: 100%; width: 1px; height: 4px; }
+.standard-curve-y-tick::before { left: calc(100% + 2px); top: 50%; width: 4px; height: 1px; }
 .standard-curve-grid svg { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
 .standard-curve-grid path { stroke: var(--curve-grid); stroke-width: 1; stroke-dasharray: 3 3; fill: none; }
 .standard-curve-grid polyline { stroke: var(--curve-fit); stroke-width: 1.4; fill: none; }
-.standard-curve-grid .standard-curve-dot {
+.standard-curve-grid button.standard-curve-dot {
+  cursor: default;
   position: absolute;
   z-index: 1;
   width: 10px;
@@ -216,27 +194,20 @@
   background: var(--curve-dot);
 }
 .standard-curve-grid .standard-curve-dot[data-active="false"] { background: var(--curve-dot-inactive); }
-.standard-curve-grid .standard-curve-dot[data-draggable="true"] { cursor: ns-resize; touch-action: none; }
+.standard-curve-grid .standard-curve-dot[data-draggable="true"] { touch-action: none; }
 .standard-curve-drag-value { inset: 8px 8px auto auto; }
 .standard-curve-grid .standard-curve-dot[aria-pressed="true"] { background: var(--curve-dot-selected); z-index: 2; }
-.standard-curve-grid .standard-curve-dot[data-active="false"][aria-pressed="true"] {
-  border-color: var(--curve-dot-selected);
-  background: var(--curve-dot-inactive);
-}
-.standard-curve-grid .standard-curve-dot:is([data-hovered="true"], :focus-visible) {
+.standard-curve-grid .standard-curve-dot:focus-visible {
   outline: 2px solid var(--curve-dot-hover);
   outline-offset: 1px;
   z-index: 3;
 }
-.standard-curve-grid > :is(span, output) {
+.standard-curve-grid > output {
   position: absolute;
   pointer-events: none;
   padding-inline: 3px;
   background: var(--curve-label-bg);
 }
-.standard-curve-y { top: 3px; left: 3px; }
-.standard-curve-line { top: 3px; left: 50%; transform: translateX(-50%); }
-.standard-curve-x { right: 3px; bottom: 3px; }
 .standard-curve-preview { display: block; border: 0; width: 100%; height: min(68dvh, 720px); background: white; }
 
 .standard-curve-residuals {
@@ -287,13 +258,13 @@
 
 @media (min-width: 1250px) {
   .standard-curve-window { font-size: 14px; }
-  .standard-curve-toolbar, .standard-curve-footer { gap: 5px 10px; }
+  .standard-curve-toolbar { gap: 5px 10px; }
 }
 @media (max-width: 1249px) {
-  .standard-curve-toolbar, .standard-curve-footer { gap: 3px 5px; padding-block: 4px; font-size: 11px; }
+  .standard-curve-toolbar { gap: 3px 5px; padding-block: 4px; font-size: 11px; }
   .standard-curve-manager .standard-curve-toolbar { column-gap: 3px; }
   .standard-curve-panes { grid-template-columns: minmax(0, 46fr) minmax(0, 54fr); }
-  :root .app-shell .standard-curve-window :is(.standard-curve-toolbar, .standard-curve-footer) :is(button, select) { padding-inline: 4px; }
+  :root .app-shell .standard-curve-window .standard-curve-toolbar :is(button, select) { padding-inline: 4px; }
   :root .app-shell .standard-curve-window .standard-curve-table :is(th, td) { padding-inline: 2px; font-size: 11px; }
 }
 

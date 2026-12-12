@@ -28,7 +28,7 @@ export async function checkUsersRoles(page, fixture, result, output) {
       await page.waitForFunction(width => Math.abs(innerWidth - width) < 2, width)
     } else await page.setViewportSize({ width, height: 1000 })
     await call(page, '/api/v1/settings', { display: { theme, density } }, 'PATCH')
-    await page.getByRole('button', { name: '刷新服务状态', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await page.waitForFunction(({ theme, density }) => document.documentElement.dataset.theme === theme
       && document.querySelector('.app-shell')?.dataset.theme === theme
       && document.querySelector('.app-shell')?.dataset.density === density, { theme, density })

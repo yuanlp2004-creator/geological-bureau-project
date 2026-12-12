@@ -12,6 +12,7 @@ from .db import Database
 from .printing import SystemPrinters
 from .services import AppService
 from .runtime_messages import RuntimeMessages
+from .sidecar_recovery import SidecarRecovery
 from .auth import AuthService
 from .modules.activation import ActivationService
 from .modules.support_diagnostics import SupportDiagnostics
@@ -37,7 +38,8 @@ _READ_OWNERSHIP = object()
 
 
 class Runtime:
-    def __init__(self, config: AppConfig, *, database: Database | None = None, process_key: str = ""):
+    def __init__(self, config: AppConfig, *, database: Database | None = None, process_key: str = "",
+                 sidecar_recovery: SidecarRecovery | None = None):
         self.config = config
         self.database = database if database is not None else Database(config.database_path)
         self.service = AppService(self.database, config.runtime_log_path)
@@ -46,6 +48,7 @@ class Runtime:
         self.activation = ActivationService(config.data_dir, config.activation_public_key)
         self.support_diagnostics = SupportDiagnostics()
         self.process_key = process_key
+        self.sidecar_recovery = sidecar_recovery
         self.device_exit_gate = threading.Event()
         self.device_ownership = DeviceOwnership(self.device_exit_gate)
         self._service_lock = threading.Lock()
@@ -131,6 +134,20 @@ class Runtime:
             on_serial_notice=partial(self.messages.serial_notice, source='acquisition'),
         )
 
+    def start_sidecar_recovery(self) -> None:
+        recovery = self.sidecar_recovery
+        if recovery is None:
+            return
+        captures = (self.acquisition_service(), self.dispersion_service())
+        if recovery.reconcile:
+            for service in captures:
+                service.fail_interrupted_captures()
+        elif any(service.capture_is_active() for service in captures):
+            raise RuntimeError("未确认上次中断的摄谱已停止")
+        recovery.ready(lambda: self.device_ownership.snapshot() is None and not any(
+            service.capture_is_active() for service in captures
+        ))
+
     def _stop_captures(self):
         errors = []
         for service in (self._acquisition_service_instance, self._dispersion_service_instance):
@@ -158,7 +175,7 @@ class Runtime:
             finally:
                 self.device_exit_gate.clear()
 
-    def shutdown(self, *, resume_on_failure=False) -> list[dict]:
+    def shutdown(self) -> list[dict]:
         with self._shutdown_lock:
             self.support_diagnostics.close()
             self.device_exit_gate.set()
@@ -174,8 +191,6 @@ class Runtime:
                 errors.append({"code": "capture_stop_unconfirmed", "message": "设备操作尚未完成收尾"})
             if not errors:
                 self.messages.close()
-            elif resume_on_failure:
-                self.device_exit_gate.clear()
             return errors
 
     def analysis_service(self) -> AnalysisService:

@@ -10,65 +10,25 @@ use std::sync::Mutex;
 use std::io::{Read, Write};
 use std::time::Duration;
 use tauri::{Manager, RunEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
-use tauri_plugin_shell::{process::CommandChild, ShellExt};
-use uuid::Uuid;
+use tauri_plugin_dialog::DialogExt;
 mod open_location;
+mod sidecar;
 use open_location::OpenLocation;
+use sidecar::{retry_backend_start, runtime_config, Sidecar, SidecarState};
 
-struct SidecarState(Mutex<Option<CommandChild>>);
 struct OpenLocationState(Mutex<OpenLocation>);
 #[derive(Default)]
 enum ExitState {
     #[default]
     Idle,
     Checking,
-    Authorized(ExitAuthorization),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ExitAuthorization {
-    NoOwnedSidecar,
-    DeviceStopConfirmed,
-    ForcedByOperator,
-}
-
-enum ExitDecision {
-    Exit(ExitAuthorization),
-    CheckInstrument(String),
+    Authorized,
 }
 
 #[derive(Clone, serde::Serialize)]
 struct RuntimeConfig {
     api_base: String,
     process_key: String,
-}
-
-#[tauri::command]
-fn runtime_config(config: tauri::State<'_, RuntimeConfig>) -> RuntimeConfig {
-    config.inner().clone()
-}
-
-// Only this fixed Settings page can be launched; the WebView supplies no URI,
-// executable or command-line arguments.
-#[tauri::command]
-fn open_bluetooth_settings() -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        #[link(name = "shell32")]
-        extern "system" {
-            fn ShellExecuteW(window: *mut std::ffi::c_void, operation: *const u16,
-                file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
-        }
-        let operation: Vec<u16> = "open\0".encode_utf16().collect();
-        let uri: Vec<u16> = "ms-settings:bluetooth\0".encode_utf16().collect();
-        let result = unsafe { ShellExecuteW(std::ptr::null_mut(), operation.as_ptr(), uri.as_ptr(),
-                                           std::ptr::null(), std::ptr::null(), 1) };
-        if result <= 32 { return Err("无法打开 Windows 蓝牙设置，请从开始菜单打开设置 → 蓝牙和设备".into()); }
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    { Err("此功能需要 Windows 蓝牙设置".into()) }
 }
 
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
@@ -212,7 +172,7 @@ fn reserve_loopback_port() -> Result<u16, std::io::Error> {
     Ok(port)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 fn parse_development_api_base(value: &str) -> Result<String, String> {
     let normalized = value.trim().trim_end_matches('/');
     let port = normalized
@@ -263,30 +223,10 @@ fn stop_response(response: &str) -> Result<(), String> {
     if result.safe_to_exit && result.errors.is_empty() {
         Ok(())
     } else {
-        Err(format!("设备停止未确认：{}", serde_json::Value::Array(result.errors)))
-    }
-}
-
-fn decide_exit(config: &RuntimeConfig, has_child: bool, prepare: impl FnOnce() -> Result<(), String>) -> ExitDecision {
-    if config.process_key.is_empty() {
-        return if has_child {
-            ExitDecision::CheckInstrument("无法验证配对后端的停机回执".into())
-        } else {
-            ExitDecision::Exit(ExitAuthorization::NoOwnedSidecar)
-        };
-    }
-    match prepare() {
-        Ok(()) => ExitDecision::Exit(ExitAuthorization::DeviceStopConfirmed),
-        Err(error) => ExitDecision::CheckInstrument(error),
-    }
-}
-
-const FORCE_EXIT_BUTTON: &str = "仍要强制退出";
-
-fn operator_exit(result: MessageDialogResult) -> Option<ExitAuthorization> {
-    match result {
-        MessageDialogResult::Custom(label) if label == FORCE_EXIT_BUTTON => Some(ExitAuthorization::ForcedByOperator),
-        _ => None,
+        let messages: Vec<_> = result.errors.iter()
+            .filter_map(|error| error.get("message")?.as_str())
+            .collect();
+        Err(if messages.is_empty() { "未收到设备停止回执".into() } else { messages.join("\n") })
     }
 }
 
@@ -295,7 +235,7 @@ fn prepare_device_exit(config: &RuntimeConfig) -> Result<(), String> {
         .parse::<std::net::SocketAddr>().map_err(|_| "本地服务地址无效")?;
     if !address.ip().is_loopback() { return Err("本地服务地址必须为回环地址".into()); }
     let mut stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2))
-        .map_err(|_| "本地服务不可用，请检查仪器是否已经停止")?;
+        .map_err(|_| "无法连接本地服务")?;
     stream.set_read_timeout(Some(Duration::from_secs(180))).map_err(|error| error.to_string())?;
     stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|error| error.to_string())?;
     write!(stream, "POST /api/v1/devices/prepare-exit HTTP/1.1\r\nHost: {}\r\nX-GeoSpectrum-Process-Key: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", address, config.process_key)
@@ -320,88 +260,32 @@ fn request_safe_exit(app: &tauri::AppHandle) {
         *state = ExitState::Checking;
     }
     let handle = app.clone();
-    let config = app.state::<RuntimeConfig>().inner().clone();
-    let has_child = app.state::<SidecarState>().0.lock().unwrap().is_some();
+    let config = app.state::<SidecarState>().0.lock().unwrap().exit_config();
     std::thread::spawn(move || {
-        let authorization = match decide_exit(&config, has_child, || prepare_device_exit(&config)) {
-            ExitDecision::Exit(authorization) => Some(authorization),
-            ExitDecision::CheckInstrument(error) => {
-                let mut dialog = handle.dialog()
-                    .message(format!("{error}\n请先在现场独立确认仪器已停机，再选择是否强制退出。"))
-                    .title("无法确认设备已停止")
-                    .kind(MessageDialogKind::Warning)
-                    .buttons(MessageDialogButtons::YesNoCancelCustom(
-                        "返回检查（默认）".into(), FORCE_EXIT_BUTTON.into(), "取消关闭".into(),
-                    ));
-                if let Some(window) = handle.get_webview_window("main") {
-                    dialog = dialog.parent(&window);
-                }
-                operator_exit(dialog.blocking_show_with_result())
+        if let Some(config) = config {
+            if let Err(error) = prepare_device_exit(&config) {
+                eprintln!("GeoSpectrum device cleanup: {error}");
             }
-        };
-        let state = handle.state::<Mutex<ExitState>>();
-        if let Some(authorization) = authorization {
-            *state.lock().unwrap() = ExitState::Authorized(authorization);
-            handle.exit(0);
-        } else {
-            *state.lock().unwrap() = ExitState::Idle;
         }
+        let state = handle.state::<Mutex<ExitState>>();
+        *state.lock().unwrap() = ExitState::Authorized;
+        handle.exit(0);
     });
 }
 
 fn stop_sidecar(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<SidecarState>() {
-        if let Some(child) = state.0.lock().unwrap().take() {
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                let pid = child.pid().to_string();
-                let tree_stopped = std::process::Command::new("taskkill")
-                    .args(["/PID", pid.as_str(), "/T", "/F"])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status()
-                    .map(|status| status.success())
-                    .unwrap_or(false);
-                if !tree_stopped {
-                    let _ = child.kill();
-                }
-            }
-
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = child.kill();
-            }
-        }
+        state.0.lock().unwrap().stop();
     }
 }
 
 fn main() {
     let development_api_base =
         development_api_base().expect("invalid GeoSpectrum development API base");
-    let (port, process_key, api_base) = match development_api_base {
-        Some(api_base) => (None, String::new(), api_base),
-        None => {
-            // 绑定端口 0 让 Windows 分配空闲回环端口。监听器会在启动 sidecar 前释放，
-            // 因此即使其他进程在短暂竞态中先占用端口，进程密钥仍是授权边界。
-            let port = reserve_loopback_port().expect("unable to reserve a loopback port");
-            (
-                Some(port),
-                Uuid::new_v4().as_simple().to_string(),
-                format!("http://127.0.0.1:{port}"),
-            )
-        }
-    };
-    let runtime = RuntimeConfig {
-        api_base,
-        process_key: process_key.clone(),
-    };
     tauri::Builder::default()
-        .manage(SidecarState(Mutex::new(None)))
+        .manage(SidecarState(Mutex::new(Sidecar::new(development_api_base))))
         .manage(Mutex::new(ExitState::default()))
-        .manage(runtime)
-        .invoke_handler(tauri::generate_handler![runtime_config, save_export_file, select_backup_directory, select_legacy_directory, select_legacy_files, select_sample_file, open_bluetooth_settings])
+        .invoke_handler(tauri::generate_handler![runtime_config, retry_backend_start, save_export_file, select_backup_directory, select_legacy_directory, select_legacy_files, select_sample_file])
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -410,42 +294,19 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
-        .setup(move |app| {
-            let preferences_dir = std::env::var_os("SPECTRUM_DATA_DIR").map(std::path::PathBuf::from)
-                .unwrap_or(app.path().app_local_data_dir()?);
-            app.manage(OpenLocationState(Mutex::new(OpenLocation::load(&preferences_dir))));
-            let Some(port) = port else {
-                return Ok(());
-            };
-            let port_argument = port.to_string();
+        .setup(|app| {
             let explicit_data_dir = std::env::var_os("SPECTRUM_DATA_DIR");
             let data_dir = match explicit_data_dir.as_ref() {
                 Some(path) => std::path::PathBuf::from(path),
                 None => app.path().app_local_data_dir()?,
             };
-            let mut sidecar_command = app
-                .shell()
-                .sidecar("geospectrum-backend")?
-                .args(["--host", "127.0.0.1", "--port", port_argument.as_str()])
-                .env("SPECTRUM_DATA_DIR", data_dir);
-            if explicit_data_dir.is_none() {
-                let legacy_data_dir = app.path().local_data_dir()?.join("GeoSpectrum");
-                sidecar_command =
-                    sidecar_command.env("GEOSPECTRUM_LEGACY_DATA_DIR", legacy_data_dir);
-            }
-            match sidecar_command.spawn() {
-                Ok((_receiver, mut child)) => {
-                    // 通过标准输入传递本次启动的密钥，避免它出现在进程命令行或持久化配置中。
-                    if let Err(error) = child.write(format!("{process_key}\n").as_bytes()) {
-                        let _ = child.kill();
-                        return Err(error.into());
-                    }
-                    *app.state::<SidecarState>().0.lock().unwrap() = Some(child);
-                }
-                Err(error) => {
-                    return Err(error.into());
-                }
-            }
+            let legacy = if explicit_data_dir.is_none() {
+                Some(app.path().local_data_dir()?.join("GeoSpectrum"))
+            } else {
+                None
+            };
+            app.manage(OpenLocationState(Mutex::new(OpenLocation::load(&data_dir))));
+            app.state::<SidecarState>().0.lock().unwrap().initialize(app.handle(), data_dir, legacy)?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -462,17 +323,10 @@ fn main() {
             }
             RunEvent::ExitRequested { api, .. } => {
                 let state = app.state::<Mutex<ExitState>>();
-                let authorization = match *state.lock().unwrap() {
-                    ExitState::Authorized(authorization) => Some(authorization),
-                    _ => None,
-                };
-                match authorization {
-                    Some(ExitAuthorization::DeviceStopConfirmed | ExitAuthorization::ForcedByOperator) => stop_sidecar(app),
-                    Some(ExitAuthorization::NoOwnedSidecar) => {}
-                    None => {
-                        api.prevent_exit();
-                        request_safe_exit(app);
-                    }
+                let authorized = matches!(*state.lock().unwrap(), ExitState::Authorized);
+                if !authorized {
+                    api.prevent_exit();
+                    request_safe_exit(app);
                 }
             }
             RunEvent::Exit => stop_sidecar(app),
@@ -482,10 +336,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{decide_exit, operator_exit, parse_development_api_base, read_sample_file, stop_response,
-                validate_export, write_export_file, ExitAuthorization, ExitDecision, RuntimeConfig,
-                FORCE_EXIT_BUTTON, MAX_EXPORT_BYTES};
-    use tauri_plugin_dialog::MessageDialogResult;
+    use super::{parse_development_api_base, read_sample_file, stop_response, validate_export,
+                write_export_file, MAX_EXPORT_BYTES};
     use uuid::Uuid;
 
     #[test]
@@ -504,6 +356,8 @@ mod tests {
     fn native_exit_requires_an_explicit_successful_device_stop_response() {
         assert!(stop_response("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"safe_to_exit\":true,\"errors\":[]}").is_ok());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":false,\"errors\":[\"stop_unconfirmed\"]}").is_err());
+        assert_eq!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":false,\"errors\":[{\"code\":\"serial_stop_unconfirmed\",\"message\":\"未收到完整回传\"}]}"),
+                   Err("未收到完整回传".into()));
         assert!(stop_response("HTTP/1.1 403 Forbidden\r\n\r\n{\"safe_to_exit\":true}").is_err());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{}").is_err());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\npartial").is_err());
@@ -512,26 +366,6 @@ mod tests {
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":\"true\"}").is_err());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":true,\"errors\":[{}]}").is_err());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":false,\"safe_to_exit\":true}").is_err());
-    }
-
-    #[test]
-    fn native_exit_distinguishes_external_safe_and_operator_forced_exit() {
-        let mut config = RuntimeConfig { api_base: String::new(), process_key: String::new() };
-        assert!(matches!(decide_exit(&config, false, || panic!("external backend called")),
-                         ExitDecision::Exit(ExitAuthorization::NoOwnedSidecar)));
-        assert!(matches!(decide_exit(&config, true, || panic!("missing process key")),
-                         ExitDecision::CheckInstrument(_)));
-        config.process_key = "owned".into();
-        assert!(matches!(decide_exit(&config, true, || Ok(())),
-                         ExitDecision::Exit(ExitAuthorization::DeviceStopConfirmed)));
-        assert!(matches!(decide_exit(&config, true, || Err("timeout".into())),
-                         ExitDecision::CheckInstrument(error) if error == "timeout"));
-        for response in [MessageDialogResult::Cancel, MessageDialogResult::No,
-                         MessageDialogResult::Custom("返回检查（默认）".into())] {
-            assert_eq!(operator_exit(response), None);
-        }
-        assert_eq!(operator_exit(MessageDialogResult::Custom(FORCE_EXIT_BUTTON.into())),
-                   Some(ExitAuthorization::ForcedByOperator));
     }
 
     #[test]

@@ -1,35 +1,64 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AppIcon } from './components/AppIcon'
-import { api, ApiError, type AuthUser } from './api'
-import { ensureBackendReady, resetBackendReady } from './api/client'
+import { api, ApiError, type AuthUser, type CurrentMethodState } from './api'
+import { ensureBackendReady, resetBackendReady, retireDesktopSession, retryInitialRead } from './api/client'
 import { AuthForm } from './pages/auth/AuthForm'
+import { ErrorPage, StartupScreen } from './layout/StatusPages'
 import { WorkspaceApp } from './layout/WorkspaceApp'
+import { retryBackendStart, desktopRuntimeStatus, subscribeDesktopRuntime, type DesktopBackendStatus } from './platform/runtime'
 import { themeStore } from './stores/themeStore'
 import { workbenchStore } from './stores/workbenchStore'
 
+const methodIdentity = (method: CurrentMethodState) => JSON.stringify([
+  method.method_id, method.version, method.action_state, method.referenced_version?.content_sha256,
+])
+
+function sameRecoveryAccount(before: AuthUser, after: AuthUser) {
+  return before.id === after.id && before.username === after.username
+    && JSON.stringify([...before.roles].sort()) === JSON.stringify([...after.roles].sort())
+    && JSON.stringify([...before.permissions].sort()) === JSON.stringify([...after.permissions].sort())
+}
+
 function App() {
-  const [mode, setMode] = useState<'loading' | 'bootstrap' | 'login' | 'authenticated'>('loading')
+  const [mode, setMode] = useState<'loading' | 'startup-error' | 'bootstrap' | 'login' | 'authenticated'>('loading')
   const [token, setToken] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
-  const [authError, setAuthError] = useState<string | null>(null)
+  const [authError, setAuthError] = useState<Error | string | null>(null)
+  const [backendStatus, setBackendStatus] = useState<DesktopBackendStatus | undefined>()
+  const [recoveryError, setRecoveryError] = useState<string | null>(null)
+  const [requestingRecovery, setRequestingRecovery] = useState(false)
+  const [recoveryNotice, setRecoveryNotice] = useState(false)
+  const [checkingRecovery, setCheckingRecovery] = useState(false)
+  const [retainWorkspace, setRetainWorkspace] = useState(false)
+  const [workspaceRevision, setWorkspaceRevision] = useState(0)
+  const connectedGeneration = useRef<string | null>(null)
   const authAttempt = useRef<AbortController | null>(null)
+  const currentAccount = useRef<AuthUser | null>(null)
+  const currentMethod = useRef<string | null>(null)
+  const retainedWorkspace = useRef<{ user: AuthUser; method: string | null } | null>(null)
+  const blockedWorkspace = useRef(false)
+  currentAccount.current = mode === 'authenticated' ? user : null
+  const rememberMethod = useCallback((method: CurrentMethodState | null) => {
+    currentMethod.current = method ? methodIdentity(method) : null
+  }, [])
 
   const showAuthScreen = useCallback((nextMode: 'loading' | 'bootstrap' | 'login') => {
     themeStore.deactivate()
     setMode(nextMode)
   }, [])
 
-  const startAuth = useCallback(async () => {
+  const startAuth = useCallback(async (recovering = false) => {
+    if (recovering) window.sessionStorage.removeItem('geospectrum.token')
     authAttempt.current?.abort()
     const controller = new AbortController()
     authAttempt.current = controller
     const { signal } = controller
     showAuthScreen('loading')
+    setCheckingRecovery(recovering)
     setAuthError(null)
     try {
       await ensureBackendReady(signal)
       if (signal.aborted) return
-      const status = await api.authStatus()
+      const status = await retryInitialRead(() => api.authStatus(signal), signal)
       if (signal.aborted) return
       if (!status.bootstrapped) {
         showAuthScreen('bootstrap')
@@ -38,25 +67,28 @@ function App() {
       const savedToken = window.sessionStorage.getItem('geospectrum.token')
       if (savedToken) {
         try {
-          const savedUser = await api.me(savedToken)
+          const savedUser = await retryInitialRead(() => api.me(savedToken, signal), signal)
           if (signal.aborted) return
           themeStore.activateUser(savedUser.id)
           setToken(savedToken)
           setUser(savedUser)
           setMode('authenticated')
           return
-        } catch {
+        } catch (error) {
           if (signal.aborted) return
+          if (!(error instanceof ApiError) || error.status !== 401) throw error
           window.sessionStorage.removeItem('geospectrum.token')
         }
       }
       showAuthScreen('login')
-    } catch (error) {
+    } catch {
       if (signal.aborted) return
-      setAuthError(error instanceof Error ? error.message : '无法读取本地账户状态')
-      showAuthScreen('login')
+      setMode('startup-error')
     } finally {
-      if (authAttempt.current === controller) authAttempt.current = null
+      if (authAttempt.current === controller) {
+        authAttempt.current = null
+        setCheckingRecovery(false)
+      }
     }
   }, [showAuthScreen])
 
@@ -64,6 +96,68 @@ function App() {
     void startAuth()
     return () => authAttempt.current?.abort()
   }, [startAuth])
+
+  useEffect(() => {
+    if (!window.__TAURI__?.core?.invoke) return
+    let disposed = false
+    let revision = 0
+    let interrupted = false
+    const observe = async () => {
+      const current = ++revision
+      try {
+        const runtime = await desktopRuntimeStatus()
+        if (disposed || current !== revision || !runtime) return
+        setBackendStatus(runtime.status)
+        const replaced = runtime.status === 'running' && runtime.recovered
+          && (connectedGeneration.current !== null || interrupted)
+          && runtime.generation !== connectedGeneration.current
+        interrupted = runtime.status === 'blocked' || runtime.status === 'recovering'
+        if ((runtime.status === 'recovering' || replaced) && currentAccount.current
+          && !blockedWorkspace.current && !retainedWorkspace.current) {
+          retainedWorkspace.current = { user: currentAccount.current, method: currentMethod.current }
+          setRetainWorkspace(true)
+        }
+        if (runtime.status === 'blocked' || runtime.status === 'recovering' || replaced) {
+          const oldToken = window.sessionStorage.getItem('geospectrum.token')
+          retireDesktopSession(oldToken)
+          window.sessionStorage.removeItem('geospectrum.token')
+        }
+        if (runtime.status === 'blocked' || runtime.status === 'recovering') {
+          if (runtime.status === 'blocked') {
+            blockedWorkspace.current = true
+            retainedWorkspace.current = null
+            setRetainWorkspace(false)
+          }
+          authAttempt.current?.abort()
+        } else if (runtime.status === 'running' && runtime.generation) {
+          if (replaced) {
+            resetBackendReady()
+            if (connectedGeneration.current !== null) setRecoveryNotice(true)
+            void startAuth(true)
+            blockedWorkspace.current = false
+          }
+          connectedGeneration.current = runtime.generation
+        }
+      } catch {
+        if (!disposed && current === revision) setBackendStatus('blocked')
+      }
+    }
+    const unsubscribe = subscribeDesktopRuntime(() => { void observe() })
+    void observe()
+    return () => { disposed = true; unsubscribe() }
+  }, [startAuth])
+
+  const recover = async () => {
+    setRecoveryError(null)
+    setRequestingRecovery(true)
+    try {
+      await retryBackendStart()
+    } catch (error) {
+      setRecoveryError(String(error))
+    } finally {
+      setRequestingRecovery(false)
+    }
+  }
 
   const retryConnection = () => {
     resetBackendReady()
@@ -74,6 +168,20 @@ function App() {
     setAuthError(null)
     try {
       const result = await api.login(username, password)
+      const previous = retainedWorkspace.current
+      if (previous) {
+        let restore = sameRecoveryAccount(previous.user, result.user)
+        if (restore && result.user.permissions.includes('methods.read')) {
+          restore = previous.method !== null && await api.currentMethod(result.access_token)
+            .then(method => methodIdentity(method) === previous.method, () => false)
+        }
+        if (!restore) {
+          workbenchStore.clearAll()
+          setWorkspaceRevision(value => value + 1)
+        }
+        retainedWorkspace.current = null
+        setRetainWorkspace(false)
+      }
       window.sessionStorage.setItem('geospectrum.token', result.access_token)
       themeStore.activateUser(result.user.id)
       setToken(result.access_token)
@@ -83,7 +191,7 @@ function App() {
       setAuthError(
         error instanceof ApiError && error.code === 'auth_invalid_credentials'
           ? '用户名或密码错误'
-          : '登录失败，请稍后重试'
+          : error instanceof Error ? error : '登录失败，请稍后重试'
       )
     }
   }
@@ -94,7 +202,7 @@ function App() {
       await api.bootstrap(username, password)
       showAuthScreen('login')
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : '初始化失败')
+      setAuthError(error instanceof Error ? error : '初始化失败')
     }
   }
 
@@ -107,19 +215,27 @@ function App() {
     if (token) await api.logout(token).catch(() => undefined)
   }
 
-  if (mode === 'loading')
-    return (
-      <div className="auth-shell">
-        <div className="auth-panel">
-          <AppIcon size={48} />
-          <strong>GeoSpectrum</strong>
-          <span>正在连接本地账户服务…</span>
-        </div>
-      </div>
-    )
-  if (mode === 'bootstrap') return <AuthForm mode="bootstrap" error={authError} onSubmit={handleBootstrap} />
-  if (mode === 'login') return <AuthForm mode="login" error={authError} onSubmit={handleLogin} onRetry={retryConnection} />
-  return token && user ? <WorkspaceApp key={user.id} token={token} user={user} onLogout={handleLogout} /> : null
+  if (backendStatus === 'blocked')
+    return <ErrorPage title={connectedGeneration.current ? '本机服务已中断' : '本机服务启动失败'}
+      detail={recoveryError} busy={requestingRecovery} onRetry={() => void recover()} />
+  const recovering = backendStatus === 'recovering' || checkingRecovery
+  const showWorkspace = mode === 'authenticated' && !recovering
+  return <>
+    {token && user && (mode === 'authenticated' || retainWorkspace) &&
+      <div key="workspace" hidden={!showWorkspace} inert={!showWorkspace}>
+        <WorkspaceApp key={`${user.id}:${workspaceRevision}`} token={token} user={user}
+          onCurrentMethodObserved={rememberMethod} onLogout={handleLogout} />
+      </div>}
+    {(mode === 'loading' || recovering) && <StartupScreen recovering={recovering && connectedGeneration.current !== null} />}
+    {!recovering && mode === 'startup-error' && <ErrorPage title="本机服务启动失败" onRetry={retryConnection} />}
+    {!recovering && mode === 'bootstrap' && <AuthForm mode="bootstrap" error={authError} onSubmit={handleBootstrap} />}
+    {!recovering && mode === 'login' && <AuthForm mode="login" error={authError} onSubmit={handleLogin}
+      notice={recoveryNotice ? '本地服务已恢复，请重新登录。' : undefined} />}
+    {recoveryNotice && showWorkspace && <div className="backend-recovery-notice" role="status">
+      <span>本地服务已恢复</span>
+      <button className="secondary-button" type="button" onClick={() => setRecoveryNotice(false)}>关闭</button>
+    </div>}
+  </>
 }
 
 export default App

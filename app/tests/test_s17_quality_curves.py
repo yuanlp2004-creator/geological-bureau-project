@@ -20,6 +20,16 @@ from backend.modules.analysis import AnalysisError, AnalysisService, evaluate_cu
 from backend.modules.methods import MethodService
 
 
+def review_pending(analysis, run):
+    for group in run['quality']['latest_snapshot']['groups']:
+        if group['warnings'] and not group['warning_accepted']:
+            run = analysis.decide_quality(run['id'], {
+                'acquisition_task_id': group['acquisition_task_id'], 'line_id': group['line_id'],
+                'sample_group_position': group.get('sample_group_position'), 'action': 'accept', 'reason': '复核测试样品',
+            })
+    return run
+
+
 def test_s17_seeded_acquisition_produces_distinct_standard_and_repeat_intensities(tmp_path: Path) -> None:
     database = Database(tmp_path / "s17-seeded-acquisition.sqlite3")
     database.initialize()
@@ -136,6 +146,7 @@ def test_s17_seeded_acquisition_produces_distinct_standard_and_repeat_intensitie
 
     viewer = SpectrumViewerService(database)
     assert len(viewer.get(f"sample:{sample_ids[-1]}")["ccd"]["points"]) == 2048
+    review_pending(analysis, quality)
     fitted = analysis.fit_standard_curve(run["id"], "seeded-L1", {})
     snapshot = fitted["curves"]["lines"][0]["snapshots"][-1]
     analysis.publish_standard_curve(run["id"], "seeded-L1", snapshot["id"], "integrated verification")
@@ -337,8 +348,11 @@ def test_numbering_keeps_groups_from_the_same_task_distinct_in_results_and_repor
     normal = [group for group in run["quality"]["latest_snapshot"]["groups"] if group["sample_name"] == "N1"]
     assert [group["sample_group_position"] for group in normal] == [4, 5]
     assert normal[0]["acquisition_task_id"] == normal[1]["acquisition_task_id"]
-    service.decide_quality(run_id, {"acquisition_task_id": normal[0]["acquisition_task_id"],
+    run = service.decide_quality(run_id, {"acquisition_task_id": normal[0]["acquisition_task_id"],
         "sample_group_position": 4, "line_id": "L1", "action": "accept", "reason": "接受该组"})
+    assert [group['warning_accepted'] for group in run['quality']['latest_snapshot']['groups']
+            if group['sample_name'] == 'N1'] == [True, False]
+    review_pending(service, run)
     run = service.fit_standard_curve(run_id, "L1", {"reason": "拟合编号批次"})
     curve_id = run["curves"]["lines"][0]["snapshots"][-1]["id"]
     service.publish_standard_curve(run_id, "L1", curve_id, "发布编号批次")
@@ -461,9 +475,16 @@ def test_s17_quality_adjust_fit_publish_merge_and_print_replay(tmp_path: Path) -
     run_id, _ = _seed_completed_run(database)
     service = Runtime(AppConfig(data_dir=database.path.parent), database=database).analysis_service()
     run = service.build_quality(run_id)
-    assert run["quality"]["latest_snapshot"]["publishable"] is True
+    assert run["quality"]["latest_snapshot"]["publishable"] is False
     s1 = next(item for item in run["quality"]["latest_snapshot"]["groups"] if item["sample_name"] == "S1")
     assert s1["statistics"]["effective_count"] == 3 and s1["warnings"]
+    reviewed_snapshot_id = run['quality']['latest_snapshot']['id']
+    run = service.fit_standard_curve(run_id, 'L1', {})
+    fit = run['curves']['lines'][0]['snapshots'][-1]
+    assert not fit['publishable']
+    with pytest.raises(AnalysisError) as unresolved:
+        service.publish_standard_curve(run_id, 'L1', fit['id'], '尝试发布未确认的曲线')
+    assert unresolved.value.code == 'analysis_curve_qc_unresolved'
     run = service.decide_quality(
         run_id,
         {
@@ -508,6 +529,14 @@ def test_s17_quality_adjust_fit_publish_merge_and_print_replay(tmp_path: Path) -
                 "reason": "恢复原始重复",
             },
         )
+    restored = next(item for item in run['quality']['latest_snapshot']['groups'] if item['sample_name'] == 'S1')
+    assert restored['warnings'] and not restored['warning_accepted']
+    assert run["quality"]["latest_snapshot"]["publishable"] is False
+    with pytest.raises(AnalysisError) as changed:
+        service.decide_quality(run_id, {'acquisition_task_id': s1['acquisition_task_id'], 'line_id': 'L1',
+                                       'qc_snapshot_id': reviewed_snapshot_id, 'action': 'accept', 'reason': '旧组快照'})
+    assert changed.value.code == 'analysis_qc_review_changed'
+    run = review_pending(service, run)
     assert run["quality"]["latest_snapshot"]["publishable"] is True
     points = run["curves"]["lines"][0]["workspace"]["points"]
     assert [(point["name"], point["original_intensity"]) for point in points] == [
@@ -547,6 +576,13 @@ def test_s17_quality_adjust_fit_publish_merge_and_print_replay(tmp_path: Path) -
     merge = run["curves"]["merges"][-1]
     assert merge["curve_snapshot_ids"] == [first_snapshot["id"]]
     assert merge["results"][0]["values"][0]["curve_snapshot_id"] == first_snapshot["id"]
+    with database.read() as db:
+        decisions = {item['id'] for item in run['quality']['decisions']}
+        audited = {json.loads(row['details_json'])['decision_id'] for row in db.execute(
+            "SELECT details_json FROM audit_events WHERE target_type='analysis' AND target_id=? "
+            "AND action IN ('analysis.qc.accept', 'analysis.qc.exclude', 'analysis.qc.restore')", (run_id,)
+        )}
+        assert audited == decisions
 
     html = service.curve_preview(run_id, first_snapshot["id"], "text")
     assert f"曲线快照 #{first_snapshot['id']}" in html and first_snapshot["result_sha256"] in html

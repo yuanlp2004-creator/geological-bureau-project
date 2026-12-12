@@ -1,10 +1,9 @@
-import { AdvancedSettings } from '../../components/AdvancedSettings'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Cable, PlayCircle, RefreshCw, Square, XCircle } from 'lucide-react'
 import { api, type DeviceDiagnostics, type DeviceEvent } from '../../api'
 import type { DeviceDebugTurn } from '../../api/devices'
-import { NumericInput, reportInvalidNumericInput } from '../../components/NumericInput'
 import { PageFileActions } from '../../components/PageFileActions'
+import { useConfirmation } from '../../components/ActionConfirmation'
 import { acquireHardwareOperation, hardwareLockStore, useHardwareLock, useHardwareOwner } from '../../stores/hardwareLockStore'
 import type { OperationToken } from '../../stores/hardwareLockStoreCore'
 import { AlignmentMonitor } from './AlignmentMonitor'
@@ -15,12 +14,12 @@ type AcquisitionPageProps = {
   revision?: number; actionsTarget?: HTMLElement | null; active?: boolean
   preferredProfileId?: number
 }
-const SAMPLE_OPTIONS = ['280-288.acq', '291-299.acq', '303-310.acq']
 const owner = 'alignment'
 
 export function AcquisitionPage({ token, canExecute, onToast, revision = 0, actionsTarget, active = true,
   preferredProfileId }: AcquisitionPageProps) {
   useHardwareOwner(token, owner, active)
+  const confirm = useConfirmation()
   const hardware = useHardwareLock()
   const stopUnconfirmed = hardware.status === 'stop_unconfirmed' && hardwareLockStore.canRetryStop(owner)
   const [diagnostics, setDiagnostics] = useState<DeviceDiagnostics | null>(null)
@@ -29,8 +28,6 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
   const [observed, setObserved] = useState<{ profileId: number; frame: DeviceEvent } | null>(null)
   const lastFrame = observed && observed.profileId === selectedProfile ? observed.frame : null
   const lastCcds = lastFrame?.ccds ?? []
-  const [sample, setSample] = useState(SAMPLE_OPTIONS[0])
-  const [seed, setSeed] = useState(11)
   const [running, setRunning] = useState(false)
   const [loading, setLoading] = useState(false)
   const [controlling, setControlling] = useState(false)
@@ -49,7 +46,6 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
   const turnRead = useRef(0)
   const frameRevision = useRef(0)
   const diagnosticRead = useRef(0)
-  const debugParameters = useRef<HTMLDivElement>(null)
   const clearStepTimer = () => {
     if (stepTimer.current !== null) window.clearInterval(stepTimer.current)
     stepTimer.current = null
@@ -230,22 +226,22 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
       onToast(profile.transport === 'serial' ? '串口已打开，开始调试后确认仪器响应' : '模拟设备已连接')
     } catch (error) {
       hardwareLockStore.failOperation(operation, error)
+      void confirm({ title: '设备连接失败', message: error instanceof Error ? error.message : '未能连接设备',
+        confirmLabel: '确定', cancelLabel: null })
       await load()
-      onToast(error instanceof Error ? error.message : '设备连接失败')
     } finally {
       commandInFlight.current = false; setControlling(false)
     }
   }
   const start = async () => {
     if (!canExecute) return onToast('当前账户没有设备执行权限')
-    if (!reportInvalidNumericInput(debugParameters.current)) return onToast('请先修正调试参数')
     if (commandInFlight.current) return
     const operation = acquireHardwareOperation({ owner, kind: 'debug_start', profileId: profileRef.current }, onToast)
     if (!operation) return
     commandInFlight.current = true; setControlling(true)
     diagnosticRead.current++
     try {
-      const result = await api.startDeviceDebug(token, { sample, seed })
+      const result = await api.startDeviceDebug(token, { sample: '280-288.acq', seed: 11 })
       setObserved(null)
       if (!applyReceipt(operation, result, result.diagnostics.profile_id ?? (result.diagnostics.adapter === 'acq-simulator' ? profileRef.current : null))) return
       sessionRef.current = result.session_id
@@ -322,18 +318,7 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
         <button className="secondary-button" onClick={() => void start()} disabled={!canExecute || controlling || turning || running || !diagnostics?.adapter.connected || diagnostics.adapter.state !== 'connected'}><PlayCircle size={15}/>开始</button>
         <button className="secondary-button" onClick={() => void shutdown('debug_stop')} disabled={!canExecute || controlling || !(running || turning || stopUnconfirmed)}><Square size={15}/>停止</button>
         <button className="secondary-button" onClick={() => void shutdown('disconnect')} disabled={!canExecute || controlling || !(diagnostics?.adapter.connected || stopUnconfirmed)}><XCircle size={15}/>断开</button>
-        <details className="alignment-settings"><summary>调试设置</summary><div ref={debugParameters} className="alignment-settings-content">
-          <p>{profile?.transport === 'simulator' ? '模拟设备 · 仅用于软件验证' : '真实串口设备'}</p>
-          {profile?.transport === 'simulator' && <AdvancedSettings title="模拟调试"><div className="device-debug-fields">
-            <label className="field"><span>模拟样本</span><select value={sample} onChange={e => setSample(e.target.value)} disabled={running || controlling}>
-              {SAMPLE_OPTIONS.map(item => <option key={item}>{item}</option>)}
-            </select></label>
-            <label className="field"><span>随机种子</span><NumericInput min={0} max={2_147_483_647} value={seed} onValueChange={setSeed} disabled={running || controlling}/></label>
-          </div></AdvancedSettings>}
-          {profile && <dl><div><dt>串口 / 波特率</dt><dd>COM {profile.port} / {profile.baud_rate.toLocaleString()}</dd></div>
-            <div><dt>CCD 布局</dt><dd>{profile.frame_count} 组 × {profile.ccds_per_frame} / {profile.points_per_ccd} 点</dd></div>
-            <div><dt>屏幕换算</dt><dd>{profile.screen_conversion.pixels_per_mm.toFixed(2)} px/mm</dd></div></dl>}
-        </div></details>
+        {profile?.transport === 'simulator' && <span className="alignment-device-mode">模拟设备</span>}
       </>}
       footer={<>
         <span>状态：{diagnostics?.adapter.state ?? event?.state ?? '未连接'}</span>

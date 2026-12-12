@@ -65,11 +65,14 @@ export async function checkPageLayout(page, result, output) {
         const decorative=['dispersion','sample-acquisition','evaporation-acquisition','analysis'].includes(entry.page)
         if(!decorative) assert.equal(await page.locator('.main-area .page-content h1:visible').count(),0,entry.label)
         if(!decorative) {
-          await checkPageHeading(page,entry.label)
+          const title = entry.page === 'methods' ? '光谱方法' : entry.page === 'acquisition' ? '设备调试' : entry.label
+          await checkPageHeading(page,title)
         }
         if(['sample-acquisition','evaporation-acquisition'].includes(entry.page)) await page.getByRole('heading',{name:'摄谱工作台',exact:true}).waitFor()
         const designedPages=['settings','users','audit','migration','maintenance','help','evaporation-curves','samples','spectra','reports','postprocessing','acquisition']
-        if(designedPages.includes(entry.page)) {
+        if(entry.key==='tools.alignment') {
+          await page.getByRole('region',{name:'调试对中工作台'}).waitFor()
+        } else if(designedPages.includes(entry.page)) {
           await page.locator('.section-heading:visible').first().waitFor()
           const invalid=await page.locator('.section-heading:visible').evaluateAll(headings=>headings.filter(node=>!node.closest('.surface')||node.querySelector('svg,img')||!node.querySelector('h2')).length)
           assert.equal(invalid,0,`${entry.label}: card subtitles must stay plain and compact`)
@@ -84,7 +87,7 @@ export async function checkPageLayout(page, result, output) {
           assert.equal(await page.locator('.main-area .page-content').first().locator(':scope > .page-action-toolbar:visible').count(),0,`${entry.label}: detached action row`)
           const misplaced=await page.locator('.main-area .page-content button:visible').evaluateAll(buttons=>buttons
             .filter(button=>/^(刷新|刷新数据|刷新中…|重新检测|重新诊断)$/.test(button.textContent.trim()))
-            .filter(button=>!button.closest('.surface-heading,.task-context,.spectrum-query-panel,.queue-context,.output-workspace-toolbar,.product-header'))
+            .filter(button=>!button.closest('.surface-heading,.task-context,.spectrum-query-panel,.queue-context,.product-header'))
             .map(button=>button.textContent.trim()))
           assert.deepEqual(misplaced,[],`${entry.label}: refresh outside its content context`)
           if(entry.page==='migration') {
@@ -101,6 +104,7 @@ export async function checkPageLayout(page, result, output) {
     await setWorkspaceTheme(page,originalTheme)
   }
   assert.ok(result.pageLayouts.some(item=>item.key==='tools.devices'))
+  assert.ok(result.pageLayouts.some(item=>item.key==='tools.alignment'))
   assert.ok(result.pageLayouts.some(item=>item.key==='analysis-tests.spectra'))
   result.checks.push('Reachable navigation pages fit both themes/window sizes; decorative main titles sit above the page at its left edge and cards keep plain subtitles')
 }

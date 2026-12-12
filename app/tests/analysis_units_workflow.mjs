@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
+import { waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 export async function checkAnalysisUnits(page, checks, output) {
   let method = await call(page, '/api/v1/methods', { name: '三种分析单位验证' })
@@ -9,12 +10,13 @@ export async function checkAnalysisUnits(page, checks, output) {
   input.wavelength_nm = Number(input.wavelength_nm.toFixed(4))
   input.actual_wavelength_nm = Number(input.actual_wavelength_nm.toFixed(4))
   input.standard_points.forEach((point) => { point.value *= 1000 })
+  input.priority = 37
   input.valid_range_min = 1
   input.valid_range_max = 5000
   method = await call(page, `/api/v1/methods/${method.id}/lines`, input)
   const lineId = method.changed_line_id
   method = await call(page, `/api/v1/methods/${method.id}/publish`, {})
-  const originalHash = method.published_version.content_sha256
+  const original = method.published_version
   const go = async (label) => {
     await navigate(page, 'methods', label, '.methods-page')
     const picker = page.getByLabel('选择编辑方法')
@@ -23,12 +25,13 @@ export async function checkAnalysisUnits(page, checks, output) {
     return page.getByTestId('methods-page')
   }
   const saveMethod = async () => {
-    const pending = page.waitForResponse((response) => response.url().endsWith(`/api/v1/methods/${method.id}`) && response.request().method() === 'PATCH')
-    await page.getByRole('button', { name: '保存方法草稿', exact: true }).click()
+    const pending = page.waitForResponse((response) => response.url().endsWith(`/api/v1/methods/${method.id}/save`) && response.request().method() === 'POST')
+    const button = page.locator('.method-actions').getByRole('button', { name: '保存', exact: true })
+    await button.click()
     const response = await pending
-    assert.equal(response.status(), 200)
+    assert.equal(response.status(), 200, await response.text())
     method = await response.json()
-    await page.locator('.method-save-footer button.primary-button:enabled').waitFor()
+    await button.and(page.locator(':enabled')).waitFor()
   }
   let host = await go('方法管理与参数')
   const units = host.getByRole('combobox', { name: '分析单位', exact: true })
@@ -40,7 +43,8 @@ export async function checkAnalysisUnits(page, checks, output) {
   assert.equal(line.standard_points[0].value, 1)
   assert.equal(line.valid_range_min, 0.001)
   assert.equal(line.decimal_places, 5)
-  assert.equal(method.published_version.content_sha256, originalHash)
+  const versions = await call(page, `/api/v1/methods/${method.id}/versions`)
+  assert.equal(versions.find((version) => version.id === original.id).content_sha256, original.content_sha256)
   checks.push('方法单位可明确选择三种；保存 mg/g 同步标准值、有效范围、小数位数，原发布哈希保持')
 
   host = await go('分析谱线')
@@ -48,9 +52,11 @@ export async function checkAnalysisUnits(page, checks, output) {
   const editor = host.locator('.spectral-editor-surface')
   const decimals = editor.locator('label.field').filter({ has: page.getByText('小数位数', { exact: true }) }).locator('input')
   await editor.getByRole('combobox', { name: '单位', exact: true }).selectOption('%')
-  assert.equal(await editor.getByLabel('有效下限', { exact: true }).inputValue(), '0.0001')
+  for (const label of ['高级谱线参数', '优先级', '有效下限', '有效上限']) {
+    assert.equal(await editor.getByText(label, { exact: true }).count(), 0)
+  }
   assert.equal(await editor.getByLabel('小数位数', { exact: true }).inputValue(), '6')
-  assert.equal(await editor.locator('.standard-points-table tbody tr').first().locator('td').nth(2).locator('input').inputValue(), '0.1')
+  assert.equal(await editor.getByLabel('S1 含量 / 浓度', { exact: true }).inputValue(), '0.1')
   let writes = 0
   const listener = (request) => { if (request.url().endsWith(`/lines/${lineId}`) && request.method() === 'PATCH') writes++ }
   page.on('request', listener)
@@ -68,16 +74,17 @@ export async function checkAnalysisUnits(page, checks, output) {
   line = saved.lines.find((line) => line.id === lineId)
   assert.equal(line.unit, '%')
   assert.equal(line.standard_points[0].value, 0.1)
-  checks.push('逐线切换 % 立即换算；0.0001 有效范围可保存，小数位数 11 零提交')
+  assert.equal(line.priority, 37)
+  assert.equal(line.valid_range_min, 0.0001)
+  assert.equal(line.valid_range_max, 0.5)
+  checks.push('高级谱线参数已移除；切换 % 保存换算后的有效范围，优先级保留，小数位数 11 零提交')
   await host.locator('.spectral-list-surface').getByRole('button', { name: '添加谱线', exact: true }).click()
   assert.equal(await editor.getByRole('combobox', { name: '单位', exact: true }).inputValue(), 'mg/g')
   checks.push('新谱线继承方法 mg/g，默认标准值与小数位数同步缩放')
 
   for (const [theme, width] of [['light', 1440], ['dark', 1060]]) {
-    await call(page, '/api/v1/settings', { display: { theme } }, 'PATCH')
     await page.setViewportSize({ width, height: 1000 })
-    await page.getByRole('button', { name: '刷新服务状态', exact: true }).click()
-    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme)
+    await setWorkspaceTheme(page, theme)
     host = await go('方法管理与参数')
     await host.getByRole('combobox', { name: '分析单位', exact: true }).scrollIntoViewIfNeeded()
     if (output) await page.screenshot({ path: path.join(output, `analysis-unit-${theme}.png`) })
@@ -88,14 +95,22 @@ export async function checkAnalysisUnits(page, checks, output) {
   await page.reload()
   await page.getByTestId('workspace').waitFor()
   await navigate(page, 'analysis-tests', '样品分析', '.analysis-page')
-  await page.locator('.analysis-run-list button').filter({ hasText: 'S17 完成批次' }).click()
-  await page.getByRole('button', { name: '曲线图', exact: true }).click()
-  await page.getByText('分析值 (%)', { exact: true }).waitFor()
-  const ticks = await page.locator('.simple-axis-y-scale .simple-axis-tick').allTextContents()
+  const batch = page.getByLabel('选择分析批次')
+  const savedRun = batch.locator('option').filter({ hasText: 'S17 完成批次' })
+  await savedRun.waitFor({ state: 'attached' })
+  await batch.selectOption(await savedRun.getAttribute('value'))
+  const plot = page.locator('.analysis-desk-spectrum')
+  await waitForSpectrumInk(plot)
+  await plot.locator('svg.spectrum-plot > .plot-background').click({ button: 'right', position: { x: 10, y: 35 } })
+  await page.getByRole('menuitem', { name: '分析操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '曲线与分析结果', exact: true }).click()
+  await page.getByText('含量（%）', { exact: true }).waitFor()
+  const ticks = await page.locator('.standard-curve-x-tick').allTextContents()
   assert.ok(ticks.length >= 2 && ticks.some((tick) => Number(tick.trim()) > 0 && Number(tick.trim()) < 1), JSON.stringify(ticks))
   if (output) await page.screenshot({ path: path.join(output, 'percentage-curve.png') })
-  await page.getByRole('button', { name: '样品结果', exact: true }).click()
-  await page.getByText('0.000950 %', { exact: true }).waitFor()
+  await page.getByRole('tab', { name: '数据预览', exact: true }).click()
+  await page.getByRole('columnheader', { name: '分析值 (%)', exact: true }).waitFor()
+  await page.getByRole('cell', { name: '0.000950', exact: true }).first().waitFor()
   if (output) await page.screenshot({ path: path.join(output, 'percentage-result.png') })
   checks.push('固定强度黄金批次的百分曲线有小数刻度，样品结果显示 0.000950 %')
 }

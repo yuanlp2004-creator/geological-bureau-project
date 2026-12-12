@@ -109,8 +109,8 @@ export async function checkCurrentReport(page,result,output){
   assert.equal(await host.getByLabel('报告编号（可选）',{exact:true}).inputValue(),'取消或失败仍保留的编号')
   result.checks.push('打开另一文件替换当前来源并清空旧详情；取消和失败保留来源与草稿')
 
-  await page.getByTestId('data-processing-page').getByRole('tab',{name:'强度数据',exact:true}).click()
-  await page.getByTestId('data-processing-page').getByRole('tab',{name:'分析报告',exact:true}).click()
+  await page.getByTestId('page-heading').getByRole('tab',{name:'强度数据',exact:true}).click()
+  await page.getByTestId('page-heading').getByRole('tab',{name:'分析报告',exact:true}).click()
   assert.ok((await source.innerText()).includes(path.basename(paths[1])))
   await navigate(page,'analysis-tests','样品分析','.analysis-page')
   await page.locator('.analysis-run-list button').filter({hasText:'旧数据测试｜03'}).click()

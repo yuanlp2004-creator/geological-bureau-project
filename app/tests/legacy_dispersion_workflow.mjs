@@ -15,6 +15,7 @@ export async function checkLegacyDispersion(page,fixture,result,output) {
   await go('curve')
   const coordinate=host.getByLabel('定位谱线',{exact:true})
   for(const [ccd,point] of [[1,101],[1,601],[2,153],[2,353]]) {
+    assert.ok(await button('拟合曲线').isDisabled())
     await coordinate.fill(`${ccd},${point}`);await coordinate.press('Enter')
     await page.waitForFunction(()=>!document.querySelector('button[aria-label="增加谱线"]').disabled)
     const response=page.waitForResponse(r=>r.url().endsWith('/line-points')&&r.request().method()==='POST')
@@ -112,20 +113,17 @@ export async function checkLegacyDispersion(page,fixture,result,output) {
   assert.equal(savedMethod.version.conditions.ccd_layout_id,version.ccd_layout_id)
   assert.deepEqual(await call(page,`/api/v1/methods/${fixture.method_id}`),originalMethod)
   check('保存后的曲线可在真实方法参数中选用并保存确切布局与系数，原方法保持')
-  const captureTask = await call(page, '/api/v1/dispersion/tasks', { name: '色散摄谱拟合窗口验收', ccd_indices: [0],
+  const captureTask = await call(page, '/api/v1/dispersion/tasks', { name: '色散摄谱工具门禁验收', ccd_indices: [0],
     lines: [100, 200, 300, 400].map((point, index) => ({ element: 'Fe', wavelength_nm: 250 + index * 2, ccd_index: 0, actual_position: point })) })
   await go('capture')
   const taskButton=host.locator(`[data-task-id="${captureTask.id}"]`).getByRole('button', { name: '进入摄谱', exact: true })
   if(await host.getAttribute('data-stage')==='tasks') {await taskButton.waitFor();await taskButton.click()}
-  dialog=await open()
-  assert.equal(await host.locator('.capture-processing').count(),0)
-  assert.equal(await dialog.locator('thead th').count(),6)
-  assert.equal(await dialog.locator('.dispersion-legacy-results dd').first().innerText(),'—','重新打开需要明确拟合')
-  await dialog.getByRole('button',{name:'拟合曲线',exact:true}).click()
-  await page.waitForFunction(()=>document.querySelector('.dispersion-legacy-results dd')?.textContent?.trim()!=='—')
+  for (const name of ['增加谱线', '删除谱线', '校正谱线', '拟合曲线']) assert.ok(await button(name).isDisabled())
+  assert.ok(await host.getByLabel('曝光区间', { exact: true }).isDisabled())
+  assert.equal(await button('校正谱线').getAttribute('aria-keyshortcuts'), 'F6')
   if(process.env.QA_CDP)await page.evaluate(value=>window.__TAURI__.core.invoke('plugin:window|set_size',{value:{Logical:value}}),{width:1440,height:1000})
   else await page.setViewportSize({width:1440,height:1000})
-  await page.screenshot({path:path.join(output,'review-legacy-fit.png')})
-  check('色散摄谱与色散曲线共用同一旧式独立窗口；重新打开不展示陈旧拟合结果')
+  await page.screenshot({path:path.join(output,'review-capture-tools.png')})
+  check('色散摄谱保留灰显的增删、校线和拟合，未完成的谱带禁用区间输入')
   result.reviewTaskId=task.id;result.savedCalibrationId=version.id
 }

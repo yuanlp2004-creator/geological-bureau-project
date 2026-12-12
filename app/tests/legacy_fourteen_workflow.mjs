@@ -132,7 +132,7 @@ export async function checkLegacyOperators(page,fixture,result,output) {
   check('F08b','Migrated PDT uses unified result export with no separate old-format card')
 
   host=await go('methods')
-  await host.getByRole('button',{name:'预览与打印',exact:true}).click()
+  await page.getByRole('navigation',{name:'方法视图'}).getByRole('button',{name:'预览与打印',exact:true}).click()
   const beforeMethodFile=await page.evaluate(()=>window.__fourteenFiles.length)
   response=pending('/text');await host.getByRole('button',{name:'导出 TXT',exact:true}).click();assert.ok((await response).ok())
   await page.waitForFunction(count=>window.__fourteenFiles.length>count,beforeMethodFile)

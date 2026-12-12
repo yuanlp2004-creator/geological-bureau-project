@@ -178,12 +178,13 @@ def render_spectrum_pdf(curves, record_id, mode, ccd, line, reference_shift, vis
             legend_x, legend_y = left, legend_y - 11
     pdf.setFillColor(colors.HexColor("#8494a3"))
     pdf.setFont(font, 7)
-    pdf.drawRightString(right, 10 * mm, f"峰形 {len(curves) if 'curve' in layers else 0} · 灰度 {1 if 'grayscale' in layers else 0} · 可见点 {visible_points}")
+    curve_count = len(curves) if 'curve' in layers else 0
+    pdf.drawRightString(right, 10 * mm, f"峰形 {curve_count} · 灰度 {1 if 'grayscale' in layers else 0} · 可见点 {visible_points}")
     pdf.showPage()
     pdf.save()
     content = output.getvalue()
     return content, {
-        "curve_count": len(curves),
+        "curve_count": curve_count,
         "visible_point_count": visible_points,
         "grayscale_max": grayscale_max,
         "sha256": hashlib.sha256(content).hexdigest(),

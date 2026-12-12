@@ -161,11 +161,10 @@ test('recalculation restores only live sources and compatible curves, with a val
 })
 
 test('dirty detection reflects local form edits, untouched drafts and submitted recalculations', () => {
-  const saved = { state: 'draft', name: '方法', description: '说明', work_type: 'routine', conditions: { frame_count: 20 } }
+  const saved = { frame_count: 20 }
   assert.equal(methodFormIsDirty(structuredClone(saved), saved, null, ''), false)
-  for (const patch of [{ name: '新名称' }, { description: '' }, { work_type: 'other' }, { conditions: { frame_count: 21 } }]) {
-    assert.equal(methodFormIsDirty({ ...saved, ...patch }, saved, null, ''), true)
-  }
+  assert.equal(methodFormIsDirty({ frame_count: 21 }, saved, null, ''), true)
+  assert.equal(methodFormIsDirty(null, saved, null, ''), false)
   assert.equal(methodFormIsDirty(null, null, 'create', '   '), false)
   assert.equal(methodFormIsDirty(null, null, 'copy', '新副本'), true)
 

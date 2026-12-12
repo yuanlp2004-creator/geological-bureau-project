@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Download, Printer } from 'lucide-react'
 import type { PrinterOption } from '../api'
 import { saveFile } from '../platform/files'
+import { FormFeedback, useFormFeedback } from './FormFeedback'
 
 export type OutputFormat = 'excel' | 'pdf' | 'print'
 type Output = { files?: Array<{ filename: string; content_base64: string; media_type: string }>; print_job?: { status: string } }
@@ -17,6 +18,7 @@ export function PrintExportPanel({ printers, disabled, canPrint, execute, onBusy
   const [printer, setPrinter] = useState('')
   const [format, setFormat] = useState<'excel' | 'pdf'>('pdf')
   const [busy, setBusy] = useState(false)
+  const feedback = useFormFeedback()
   const lock = useRef(false)
   useEffect(() => { setPrinter(current => printers.some(item => item.name === current) ? current : (printers.find(item => item.default) ?? printers[0])?.name ?? '') }, [printers])
   useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
@@ -28,6 +30,7 @@ export function PrintExportPanel({ printers, disabled, canPrint, execute, onBusy
   }
   const performOutput = async (format: OutputFormat) => {
     lock.current = true
+    feedback.clear()
     setBusy(true)
     try {
       const result = await execute(format, printer)
@@ -46,18 +49,23 @@ export function PrintExportPanel({ printers, disabled, canPrint, execute, onBusy
         }
         if (isCurrent()) onToast(saved ? `${format === 'excel' ? 'Excel' : 'PDF'} 文件已保存` : '已取消保存')
       }
-    } catch (error) { if (isCurrent()) onToast(error instanceof Error ? error.message : '输出失败') }
+    } catch (error) {
+      if (isCurrent()) feedback.report(error, format === 'print' ? '打印失败' : '导出失败', {
+        printer_not_found: 'printer_name', report_format_invalid: 'format',
+      })
+    }
     finally { lock.current = false; setBusy(false) }
   }
-  return <section className={inPreview ? 'report-export report-preview-tools' : 'surface report-export'} aria-busy={busy}>
+  return <section className={inPreview ? 'report-export report-preview-tools' : 'surface report-export'} aria-busy={busy} onChangeCapture={feedback.clear}>
     {!inPreview && <div className="surface-heading"><h2>打印与导出</h2><Download size={18}/></div>}
+    <FormFeedback feedback={feedback} />
     <div className="report-export-form">
       {inPreview && <label className="field"><span>导出格式</span>
-        <select disabled={busy || disabled} value={format} onChange={event => setFormat(event.target.value as typeof format)}>
+        <select {...feedback.field('format')} disabled={busy || disabled} value={format} onChange={event => setFormat(event.target.value as typeof format)}>
           <option value="pdf">PDF</option><option value="excel">Excel</option>
         </select>
       </label>}
-      <label className="field"><span>Windows 打印机</span><select aria-label="Windows 打印机" disabled={busy || !canPrint || (inPreview && disabled)} value={printer} onChange={event => setPrinter(event.target.value)}>
+      <label className="field"><span>Windows 打印机</span><select {...feedback.field('printer_name')} aria-label="Windows 打印机" disabled={busy || !canPrint || (inPreview && disabled)} value={printer} onChange={event => setPrinter(event.target.value)}>
         {!printers.length && <option value="">未检测到系统打印机</option>}
         {printers.map(item => <option key={item.name} value={item.name}>{item.display_name}</option>)}
       </select></label>

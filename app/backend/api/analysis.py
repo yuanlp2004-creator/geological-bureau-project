@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 from ..schemas.analysis import (
     AnalysisRunCreate,
+    AnalysisStartRequest,
     AnalysisSampleNumbersFile,
     AnalysisSampleNumbersExport,
     AnalysisIntervention,
@@ -24,15 +25,18 @@ from ..schemas.analysis import (
     AnalysisIntensityOutputRequest,
     AnalysisSpectrumPrintRequest,
 )
+from ..schemas.analysis_responses import AnalysisLegacyImportResponse, AnalysisOptionsResponse, AnalysisRunResponse
 from ..auth import Session
 from ..db import utc_now
 from ..schemas.system import SettingsIntensityOutput,SettingsPatch
 from ..modules.analysis import AnalysisError
+from ..modules.methods import MethodDomainError
 from ..modules.sample_queues import SampleQueueError, read_sample_numbers, write_sample_numbers
 from ..modules.sample_workbook import MIME_TYPE as WORKBOOK_MIME_TYPE, read_sample_workbook, write_sample_workbook
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
 from .deployment_access import require_activation
+from .errors import translate_errors
 
 router = APIRouter()
 RunStatus = Literal["draft", "running", "paused", "completed", "cancelled", "failed"]
@@ -96,6 +100,7 @@ def output_intensity(run_id: int,payload: AnalysisIntensityOutputRequest,
         raise HTTPException(403,detail={'code':'permission_denied','message':'保存校正波长需要方法编辑权限'})
     try:return runtime.analysis_service().intensity_output(run_id,payload.model_dump(),session.user_id)
     except AnalysisError as exc:raise analysis_error(exc) from exc
+    except MethodDomainError as exc:raise HTTPException(exc.status_code, detail=exc.detail()) from exc
     except ValueError as exc:raise HTTPException(422,detail={'code':'analysis_intensity_output_failed','message':str(exc)}) from exc
 
 
@@ -116,11 +121,10 @@ def analysis_error(exc: AnalysisError) -> HTTPException:
 
 @router.get('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration', tags=['analysis'])
 def preview_daily_calibration(run_id: int, sample_position: int,
-    _: Session = Depends(require_permission('analysis.read')), runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
-        return runtime.analysis_service().calibration_preview(run_id, sample_position)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
+    _: Session = Depends(require_permission('analysis.read')), runtime: Runtime = Depends(get_runtime),
+    scope: Literal['reference', 'all'] = 'all', measurement_passes: int | None = Query(default=None, ge=1, le=64)) -> dict:
+    with translate_errors(AnalysisError, analysis_error):
+        return runtime.analysis_service().calibration_preview(run_id, sample_position, scope=scope, measurement_passes=measurement_passes)
 
 
 @router.post('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration', tags=['analysis'])
@@ -137,14 +141,13 @@ def save_daily_calibration(run_id: int, sample_position: int, payload: AnalysisC
 @router.post('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/time-series', tags=['analysis'])
 def export_line_time_series(run_id: int, sample_position: int, payload: AnalysisTimeSeriesRequest,
     session: Session = Depends(require_permission('analysis.read')), runtime: Runtime = Depends(get_runtime)) -> Response:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         content, digest = runtime.analysis_service().export_time_series(run_id, sample_position, runtime.acquisition_service(), payload.include_mean, session.user_id)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
     return Response(content, media_type='text/csv', headers={'Content-Disposition': f'attachment; filename="analysis-{run_id}-time-series.csv"', 'X-Content-SHA256': digest})
 
 
-@router.get("/api/v1/analyses/options", tags=["analysis"])
+@router.get("/api/v1/analyses/options", tags=["analysis"],
+             response_model=AnalysisOptionsResponse, response_model_exclude_unset=True)
 def analysis_options(
     _: Session = Depends(require_permission("analysis.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
@@ -154,7 +157,8 @@ def analysis_options(
 
 
 
-@router.get("/api/v1/analyses/runs", tags=["analysis"])
+@router.get("/api/v1/analyses/runs", tags=["analysis"],
+             response_model=list[AnalysisRunResponse], response_model_exclude_unset=True)
 def list_analysis_runs(
     limit: int = Query(default=50, ge=1, le=200),
     _: Session = Depends(require_permission("analysis.read")),
@@ -164,57 +168,59 @@ def list_analysis_runs(
     return runtime.analysis_service().list_runs(limit)
 
 
-@router.post("/api/v1/analyses/runs", status_code=201, tags=["analysis"])
+@router.post("/api/v1/analyses/runs", status_code=201, tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def create_analysis_run(
     payload: AnalysisRunCreate,
     session: Session = Depends(require_permission("analysis.execute")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.messages.task(runtime.analysis_service().create_run(payload.model_dump(mode="json"), session.user_id), source='analysis', category='analysis')
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.get("/api/v1/analyses/runs/{run_id}", tags=["analysis"])
+@router.get("/api/v1/analyses/runs/{run_id}", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def get_analysis_run(
     run_id: int, _: Session = Depends(require_permission("analysis.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().run(run_id)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/start", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/start", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def start_analysis_run(
     run_id: int,
+    payload: AnalysisStartRequest | None = None,
     session: Session = Depends(require_permission("analysis.execute")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
     require_activation(runtime)
-    try:
-        return runtime.messages.task(runtime.analysis_service().start(run_id, session.user_id), source='analysis', category='analysis')
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
+    with translate_errors(AnalysisError, analysis_error):
+        calibration = payload.calibration.model_dump(exclude_none=True) if payload and payload.calibration else None
+        return runtime.messages.task(runtime.analysis_service().start(
+            run_id, session.user_id, calibration=calibration, require_calibration=True,
+            log_measurement=runtime.service.get_settings()['analysis']['log_analysis']), source='analysis', category='analysis')
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/step", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/step", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def step_analysis_run(
     run_id: int,
     session: Session = Depends(require_permission("analysis.execute")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
-        return runtime.messages.task(runtime.analysis_service().step(run_id, session.user_id), source='analysis', category='analysis')
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
+    with translate_errors(AnalysisError, analysis_error):
+        return runtime.messages.task(runtime.analysis_service().step(run_id, session.user_id,
+            log_measurement=runtime.service.get_settings()['analysis']['log_analysis']), source='analysis', category='analysis')
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/intervene", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/intervene", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def intervene_analysis_run(
     run_id: int,
     payload: AnalysisIntervention,
@@ -222,41 +228,38 @@ def intervene_analysis_run(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
-        return runtime.analysis_service().intervene(
-            run_id, payload.action, payload.adjusted_position, payload.reason, session.user_id
-        )
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
+    with translate_errors(AnalysisError, analysis_error):
+        return runtime.messages.task(runtime.analysis_service().intervene(
+            run_id, payload.action, payload.adjusted_position, payload.reason, session.user_id,
+            log_measurement=runtime.service.get_settings()['analysis']['log_analysis']), source='analysis', category='analysis')
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/cancel", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/cancel", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def cancel_analysis_run(
     run_id: int,
     session: Session = Depends(require_permission("analysis.execute")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.messages.task(runtime.analysis_service().cancel(run_id, session.user_id), source='analysis', category='analysis')
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/quality/recalculate", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/quality/recalculate", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def recalculate_analysis_quality(
     run_id: int,
     session: Session = Depends(require_permission("analysis.quality")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().build_quality(run_id, session.user_id)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/quality/decisions", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/quality/decisions", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def decide_analysis_quality(
     run_id: int,
     payload: AnalysisQcDecision,
@@ -264,13 +267,12 @@ def decide_analysis_quality(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().decide_quality(run_id, payload.model_dump(mode="json"), session.user_id)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/curves/{line_id}/actions", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/curves/{line_id}/actions", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def apply_analysis_curve_action(
     run_id: int,
     line_id: str,
@@ -279,15 +281,14 @@ def apply_analysis_curve_action(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().curve_action(
             run_id, line_id, payload.model_dump(mode="json"), session.user_id
         )
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/curves/{line_id}/fit", status_code=201, tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/curves/{line_id}/fit", status_code=201, tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def fit_analysis_curve(
     run_id: int,
     line_id: str,
@@ -296,15 +297,14 @@ def fit_analysis_curve(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().fit_standard_curve(
             run_id, line_id, payload.model_dump(mode="json"), session.user_id
         )
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/curves/{line_id}/publish", tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/curves/{line_id}/publish", tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def publish_analysis_curve(
     run_id: int,
     line_id: str,
@@ -313,15 +313,14 @@ def publish_analysis_curve(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().publish_standard_curve(
             run_id, line_id, payload.curve_snapshot_id, payload.reason, session.user_id
         )
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/runs/{run_id}/results/merge", status_code=201, tags=["analysis"])
+@router.post("/api/v1/analyses/runs/{run_id}/results/merge", status_code=201, tags=["analysis"],
+             response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def merge_analysis_results(
     run_id: int,
     payload: AnalysisMergeRequest,
@@ -329,10 +328,8 @@ def merge_analysis_results(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().merge_results(run_id, payload.reason, session.user_id)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
 @router.get(
@@ -346,13 +343,11 @@ def preview_analysis_curve(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> HTMLResponse:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return HTMLResponse(
             runtime.analysis_service().curve_preview(run_id, curve_snapshot_id, mode, session.user_id),
             headers={"Cache-Control": "no-store", "X-Curve-Snapshot-Id": str(curve_snapshot_id)},
         )
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
 @router.post("/api/v1/analyses/runs/{run_id}/curves/{curve_snapshot_id}/print", tags=["analysis"])
@@ -364,7 +359,7 @@ def print_analysis_curve(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Response:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         content, metadata = runtime.analysis_service().print_curve(run_id, curve_snapshot_id, mode, session.user_id)
         filename = quote(f"analysis-{run_id}-curve-{curve_snapshot_id}-{mode}.pdf")
         return Response(
@@ -376,11 +371,10 @@ def print_analysis_curve(
                 "X-Content-SHA256": metadata["sha256"],
             },
         )
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
-@router.post("/api/v1/analyses/legacy-sources", tags=["analysis"])
+@router.post("/api/v1/analyses/legacy-sources", tags=["analysis"],
+             response_model=AnalysisLegacyImportResponse, response_model_exclude_unset=True)
 def import_legacy_analysis_sources(
     record_ids: list[int],
     method_version_id: int = Query(gt=0),
@@ -388,10 +382,8 @@ def import_legacy_analysis_sources(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().import_legacy_sources(record_ids, method_version_id, session.user_id)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
 def observation_exposure(start: int | None, end: int | None) -> tuple[int, int] | None:
@@ -411,11 +403,9 @@ def analysis_spectrum(
     exposure_end: int | None = Query(default=None, ge=1),
     _: Session = Depends(require_permission('analysis.read')), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         return runtime.analysis_service().spectrum(run_id, sample_position, runtime.acquisition_service(), line_id,
             band_position=band_position, observation_interval=observation_exposure(exposure_start, exposure_end))
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
 @router.post('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/print', tags=['analysis'])
@@ -424,7 +414,7 @@ def print_analysis_spectrum(run_id: int, sample_position: int, payload: Analysis
     from ..modules.spectrum_pdf import render_spectrum_pdf
     if payload.x_min >= payload.x_max or payload.y_min >= payload.y_max:
         raise HTTPException(status_code=422, detail='请选择有效的谱图打印范围')
-    try:
+    with translate_errors(AnalysisError, analysis_error):
         service = runtime.analysis_service()
         interval = observation_exposure(payload.exposure_start, payload.exposure_end)
         spectrum = service.spectrum(run_id, sample_position, runtime.acquisition_service(), payload.line_id,
@@ -449,21 +439,22 @@ def print_analysis_spectrum(run_id: int, sample_position: int, payload: Analysis
             'exposure_interval': spectrum['exposure_interval'], 'mean_sha256': band['mean_sha256'], **metadata}, session.user_id)
         return Response(content, media_type='application/pdf', headers={
             'Content-Disposition': f'attachment; filename="analysis-{run_id}-sample-{sample_position + 1}.pdf"'})
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
 def _analysis_point_details(runtime: Runtime, run_id: int, sample_position: int, ccd: int, point: int | None,
-                            band_position: int | None = None) -> dict:
+                            band_position: int | None = None, reference_offset_points: int | None = None) -> dict:
     from ..modules.spectrum_viewer import SpectrumViewerError
     try:
-        spectrum = runtime.analysis_service().spectrum(run_id, sample_position, runtime.acquisition_service())
+        spectrum = runtime.analysis_service().spectrum(run_id, sample_position, runtime.acquisition_service(),
+                                                       reference_offset_points=reference_offset_points)
         bands = spectrum['bands']
         if band_position is None:
             band_position = next((index for index, band in enumerate(bands) if band['ccd_index'] == ccd), -1)
         if not 0 <= band_position < len(bands) or bands[band_position]['ccd_index'] != ccd:
             raise AnalysisError('analysis_ccd_invalid', '所选 CCD 不在当前分析样品中')
-        return runtime.spectrum_viewer_service().point_details(f"sample:{spectrum['acquisition_sample_id']}", ccd=band_position, point=point)
+        projection = {'wavelengths_nm': bands[band_position]['wavelengths_nm']} if spectrum.get('legacy_reference') else {}
+        return runtime.spectrum_viewer_service().point_details(f"sample:{spectrum['acquisition_sample_id']}",
+                                                              ccd=band_position, point=point, **projection)
     except SpectrumViewerError as exc:
         raise AnalysisError(exc.code, exc.message, status_code=exc.status_code) from exc
 
@@ -471,40 +462,38 @@ def _analysis_point_details(runtime: Runtime, run_id: int, sample_position: int,
 @router.get('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/point-details', tags=['analysis'])
 def analysis_point_details(run_id: int, sample_position: int, ccd: int = Query(ge=0), point: int = Query(ge=0), all_points: bool = False,
     band_position: int | None = Query(default=None, ge=0),
+    reference_offset_points: int | None = Query(default=None, ge=-4096, le=4096),
     _: Session = Depends(require_permission('analysis.read')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
-        return _analysis_point_details(runtime, run_id, sample_position, ccd, None if all_points else point, band_position)
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
+    with translate_errors(AnalysisError, analysis_error):
+        return _analysis_point_details(runtime, run_id, sample_position, ccd, None if all_points else point, band_position,
+                                       reference_offset_points)
 
 
 @router.post('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/point-details/copy', tags=['analysis'])
 def copy_analysis_point_details(run_id: int, sample_position: int, ccd: int = Query(ge=0), point: int = Query(ge=0),
     band_position: int | None = Query(default=None, ge=0),
+    reference_offset_points: int | None = Query(default=None, ge=-4096, le=4096),
     orientation: str = Query(pattern='^(vertical|horizontal)$'), session: Session = Depends(require_permission('analysis.print')),
     *, runtime: Runtime = Depends(get_runtime)) -> dict:
     from ..modules.spectrum_viewer import point_details_text
-    try:
-        details = _analysis_point_details(runtime, run_id, sample_position, ccd, point, band_position)
+    with translate_errors(AnalysisError, analysis_error):
+        details = _analysis_point_details(runtime, run_id, sample_position, ccd, point, band_position, reference_offset_points)
         text = point_details_text(details, orientation)
         runtime.analysis_service().record_observation_export(run_id,
             {'sample_position': sample_position, 'ccd': ccd, 'point': point,
              'orientation': orientation, 'sha256': details['sha256'], 'output': 'clipboard'}, session.user_id)
         return {'text': text, 'sha256': details['sha256']}
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc
 
 
 @router.post('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/point-details/print', tags=['analysis'])
 def print_analysis_point_details(run_id: int, sample_position: int, ccd: int = Query(ge=0), point: int = Query(ge=0),
     band_position: int | None = Query(default=None, ge=0),
+    reference_offset_points: int | None = Query(default=None, ge=-4096, le=4096),
     session: Session = Depends(require_permission('analysis.print')), *, runtime: Runtime = Depends(get_runtime)) -> Response:
     from ..modules.spectrum_pdf import render_point_details_pdf
-    try:
-        details = _analysis_point_details(runtime, run_id, sample_position, ccd, point, band_position)
+    with translate_errors(AnalysisError, analysis_error):
+        details = _analysis_point_details(runtime, run_id, sample_position, ccd, point, band_position, reference_offset_points)
         content = render_point_details_pdf(details)
         runtime.analysis_service().record_observation_print(run_id,
             {'output': 'raw-point-details', 'sample_position': sample_position, 'ccd': ccd, 'point': point, 'sha256': details['sha256']}, session.user_id)
         return Response(content, media_type='application/pdf', headers={'Content-Disposition': f'attachment; filename="analysis-{run_id}-point-{point + 1}.pdf"'})
-    except AnalysisError as exc:
-        raise analysis_error(exc) from exc

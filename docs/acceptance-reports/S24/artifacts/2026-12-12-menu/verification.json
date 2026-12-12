@@ -1,0 +1,173 @@
+{
+  "desktop": [
+    1240,
+    720,
+    2
+  ],
+  "device": "simulator",
+  "menus": {
+    "alignment": {
+      "bounds": [
+        215,
+        191.265625,
+        340,
+        279.46875
+      ],
+      "onscreen": true,
+      "rows": [
+        {
+          "name": "设备连接",
+          "desc": "选择通讯口，测试连接并设置参数",
+          "active": false,
+          "icon": "devices",
+          "enabled": true,
+          "full": true
+        },
+        {
+          "name": "调试对中",
+          "desc": "切换转角，观察 CCD 实时谱图",
+          "active": true,
+          "icon": "mercury",
+          "enabled": true,
+          "full": true
+        }
+      ]
+    },
+    "capture": {
+      "bounds": [
+        215,
+        46.80078125,
+        340,
+        392.3984375
+      ],
+      "onscreen": true,
+      "rows": [
+        {
+          "name": "色散摄谱",
+          "desc": "采集谱图，用于色散校准",
+          "active": false,
+          "icon": "dispersion-acquisition",
+          "enabled": true,
+          "full": true
+        },
+        {
+          "name": "蒸发摄谱",
+          "desc": "逐帧采集谱图，记录蒸发过程",
+          "active": false,
+          "icon": "evaporation-acquisition",
+          "enabled": true,
+          "full": true
+        },
+        {
+          "name": "样品摄谱",
+          "desc": "按样号和重复次数采集样品谱图",
+          "active": false,
+          "icon": "acquisition",
+          "enabled": true,
+          "full": true
+        }
+      ]
+    },
+    "capture-dark": {
+      "bounds": [
+        215,
+        46.80078125,
+        340,
+        392.3984375
+      ],
+      "onscreen": true,
+      "rows": [
+        {
+          "name": "色散摄谱",
+          "desc": "采集谱图，用于色散校准",
+          "active": false,
+          "icon": "dispersion-acquisition",
+          "enabled": true,
+          "full": true
+        },
+        {
+          "name": "蒸发摄谱",
+          "desc": "逐帧采集谱图，记录蒸发过程",
+          "active": false,
+          "icon": "evaporation-acquisition",
+          "enabled": true,
+          "full": true
+        },
+        {
+          "name": "样品摄谱",
+          "desc": "按样号和重复次数采集样品谱图",
+          "active": true,
+          "icon": "acquisition",
+          "enabled": true,
+          "full": true
+        }
+      ]
+    },
+    "devices": {
+      "bounds": [
+        215,
+        191.265625,
+        340,
+        279.46875
+      ],
+      "onscreen": true,
+      "rows": [
+        {
+          "name": "设备连接",
+          "desc": "选择通讯口，测试连接并设置参数",
+          "active": true,
+          "icon": "devices",
+          "enabled": true,
+          "full": true
+        },
+        {
+          "name": "调试对中",
+          "desc": "切换转角，观察 CCD 实时谱图",
+          "active": false,
+          "icon": "mercury",
+          "enabled": true,
+          "full": true
+        }
+      ]
+    }
+  },
+  "routes": [
+    "调试对中",
+    "色散摄谱",
+    "蒸发摄谱",
+    "样品摄谱",
+    "设备连接"
+  ],
+  "noMethod": true,
+  "refresh": true,
+  "desktop_shell": "Isolated Tauri review identifier, title and window size",
+  "matching_frontend_files": 103,
+  "matching_backend": true,
+  "browser_checks": {
+    "device-debug + serial-device": 25,
+    "workbench-toolbars": 12
+  },
+  "device_layouts": 16,
+  "nsis_pair_matches_root": true,
+  "artifacts": [
+    {
+      "path": "GeoSpectrum.exe",
+      "bytes": 16241152,
+      "sha256": "08058E591EC23FB6457D2E99E4C52D03D0F0FF4FB09B70D3E41115E2AE632A84"
+    },
+    {
+      "path": "geospectrum-backend.exe",
+      "bytes": 60319999,
+      "sha256": "401FDAC3F281A056C95C1396BD0C115839F191B019A5D54F5FA07C069E277556"
+    },
+    {
+      "path": "app/.local/releases/2026-12-12-menu/GeoSpectrum_0.1.0_x64-setup.exe",
+      "bytes": 365913931,
+      "sha256": "9AA40A11A8274FB0D21997E203345A7DB2028BA6F7BF1875B554491CC4DD8864",
+      "authenticode": {
+        "status": "NotSigned",
+        "subject": ""
+      }
+    }
+  ]
+}

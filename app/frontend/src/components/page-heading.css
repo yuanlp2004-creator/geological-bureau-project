@@ -85,8 +85,52 @@
 :root .app-shell .page-scroll-region :is(.app-page-heading,.spectroscopy-header,.analysis-hero) :is(.primary-button,.secondary-button) {
   height: 32px; min-height: 32px; padding-block: 5px; font-size: 12px;
 }
-:root .app-shell .page-scroll-region .spectroscopy-modes { height: 36px; padding: 3px; }
-:root .app-shell .page-scroll-region .spectroscopy-modes button { height: 28px; min-height: 28px; padding: 3px 8px; }
+:is(.app-page-heading, .spectroscopy-workbench) { container: page-heading / inline-size; }
+:root .app-shell .page-heading-row:has(> .page-heading-switcher) {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+  gap: 6px 14px;
+}
+:root .app-shell .page-heading-row > :is(.app-page-heading-actions, .spectroscopy-page-actions) { justify-self: end; }
+.page-heading-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-self: start;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.page-heading-switcher button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.page-heading-switcher button:is([aria-current="page"], [aria-selected="true"]) {
+  border-color: var(--page-title-icon-border);
+  background: var(--page-title-icon-bg);
+  color: var(--page-title-icon-fg);
+  font-weight: 600;
+}
+@container page-heading (max-width: 680px) {
+  :root .app-shell .page-heading-row:has(> .page-heading-switcher) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .page-heading-row > .page-heading-switcher {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
 @media(max-width:1350px) { :root .app-shell { --page-heading-inline:20px; } }
 @media(max-width:1280px) { :root .app-shell { --page-heading-inline:16px; } }
 @media(max-width:1150px) {

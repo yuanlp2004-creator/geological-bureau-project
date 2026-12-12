@@ -52,9 +52,10 @@ class MethodService:
                 raise MethodDomainError('method_version_not_found', '校正来源方法不存在')
             editor = self.bind_line_editor(db)
             draft = editor.load(source.method.id)
-            if draft.payload.get('daily_calibration', {}).get('source_key') == preview['source_key']:
-                return self.repository._method_dict(db, db.execute('SELECT * FROM methods WHERE id=?', (source.method.id,)).fetchone())
             previous = draft.payload.get('daily_calibration', {})
+            if (draft.state == 'draft' and previous.get('source_key') == preview['source_key']
+                    and previous.get('saved_version') == draft.version):
+                return self.repository._method_dict(db, db.execute('SELECT * FROM methods WHERE id=?', (source.method.id,)).fetchone())
             if draft.version != source.version and not (draft.state == 'draft' and previous.get('source_version_id') == source.version_id and previous.get('saved_version') == draft.version):
                 raise MethodDomainError('method_calibration_version_changed', '方法已有更新，请使用最新发布版本重新校正；现有草稿已保留', status_code=409)
             positions = {row['line_id']: row for row in preview['positions']}
@@ -104,6 +105,25 @@ class MethodService:
                 raise MethodDomainError('legacy_method_upgrade_invalid', '补全后的方法未通过校验，原版本已保留', details={'validation_errors': errors})
             draft.payload = canonical
             return editor.save(draft, actor, 'method.legacy_semantics.upgrade', None, {'source_sha256': source_hash})
+
+    def prepare_legacy_exposure_repair(self, method_id: int, source_hash: str, actor: int) -> str | None:
+        from .legacy_values import restore_imported_exposure
+
+        with self.database.write() as db:
+            db.execute('BEGIN IMMEDIATE')
+            method = db.execute("SELECT name FROM methods WHERE id=? AND status<>'deleted'", (method_id,)).fetchone()
+            if method is None:
+                return None
+            editor = self.bind_line_editor(db)
+            draft = editor.load(method_id)
+            if draft.payload.get('legacy_migration', {}).get('source_sha256') != source_hash or not restore_imported_exposure(draft.payload):
+                return None
+            payload, errors = self._validate_payload(draft.payload, db)
+            if errors:
+                return None
+            draft.payload = payload
+            editor.save(draft, actor, 'method.legacy_semantics.upgrade', None, {'source_sha256': source_hash, 'repair': 'exposure_mode'})
+            return method['name']
 
     def sample_plan(self, connection: sqlite3.Connection, version_id: int) -> dict[str, Any]:
         from .sample_plan import sample_plan

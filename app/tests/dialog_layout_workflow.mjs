@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { call, navigate } from './contract_browser_support.mjs'
-import { openViewerFiles, openViewerPlotAction } from './legacy_desk_test_support.mjs'
+import { openViewerFiles, openViewerPlotAction, selectViewerFile, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 // Exercises the actual buttons and populated windows in a synthetic database.
 export async function checkDialogLayouts(page, fixture, result, output) {
@@ -88,6 +88,10 @@ export async function checkDialogLayouts(page, fixture, result, output) {
   await button(host, '谱图读数').click()
   dialog = page.getByRole('dialog', { name: '谱图点位与视野' })
   await audit(dialog, 'dispersion-readout'); await dismiss(dialog)
+  assert.ok(await button(host, '校正谱线').isDisabled())
+  assert.ok(await button(host, '拟合曲线').isDisabled())
+  await go('dispersion', 'curve', '[data-testid="dispersion-page"]')
+  host = page.locator('[data-testid="dispersion-page"][data-view="curve"]')
   const before = (await call(page, `/api/v1/dispersion/tasks/${task.id}`)).lines
   for (let n = 0; n < 3; n++) {
     const response = page.waitForResponse(r => r.url().includes('/lines/locate-all'))
@@ -99,10 +103,6 @@ export async function checkDialogLayouts(page, fixture, result, output) {
   }
   result.checks.push('三次批量定位平坦扣暗谱：四条均失败、位置和保存值保持、界面明确报告失败')
   await button(host, '拟合曲线').click()
-  dialog = page.getByRole('dialog', { name: '色散曲线', exact: true })
-  await audit(dialog, 'capture-curve-fit'); await dismiss(dialog)
-  await go('dispersion', 'curve', '[data-testid="dispersion-page"]')
-  await button(page, '拟合曲线').click()
   dialog = page.getByRole('dialog', { name: '色散曲线' })
   await audit(dialog, 'dispersion-fit'); await dismiss(dialog)
 
@@ -134,19 +134,17 @@ export async function checkDialogLayouts(page, fixture, result, output) {
   host = await go('spectra', null, '[data-testid="spectrum-viewer-page"]')
   dialog = await openViewerFiles(host)
   await audit(dialog, 'viewer-files'); await dismiss(dialog)
-  for (const [name, title] of [['参考校正设置', '参考校正'], ['打印谱图', '显示与打印']]) {
-    await button(host, name).click()
-    dialog = page.getByRole('dialog', { name: title, exact: true })
-    await audit(dialog, `viewer-${title}`); await dismiss(dialog)
-  }
-
-  host = await go('evaporation-curves', null, '[data-testid="evaporation-spectrum-page"]')
+  assert.equal(await button(host, '参考校正设置').count(), 0)
+  await selectViewerFile(host, `task:${fixture.source_task_id}`)
+  await waitForSpectrumInk(host)
   await openViewerPlotAction(host, '查看原始帧')
   dialog = page.getByRole('dialog', { name: '原始帧', exact: true })
   await audit(dialog, 'viewer-原始帧'); await dismiss(dialog)
-  await openViewerPlotAction(host, '蒸发帧统计')
-  dialog = page.getByRole('dialog', { name: '蒸发帧统计', exact: true })
-  await audit(dialog, 'evaporation-statistics'); await dismiss(dialog)
+
+  host = await go('evaporation-curves', null, '[data-testid="evaporation-spectrum-page"]')
+  await button(host, '打印谱图').click()
+  dialog = page.getByRole('dialog', { name: '显示与打印', exact: true })
+  await audit(dialog, 'viewer-显示与打印'); await dismiss(dialog)
 
   host = await go('analysis', null, '.analysis-page')
   const run = await call(page, `/api/v1/analyses/runs/${fixture.run_id}`)

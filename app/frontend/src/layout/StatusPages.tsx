@@ -1,4 +1,5 @@
-import { AlertTriangle, LayoutDashboard, RefreshCw } from 'lucide-react'
+import { LayoutDashboard, RefreshCw } from 'lucide-react'
+import { AppIcon } from '../components/AppIcon'
 
 function DisabledPage({ item }: { item: { label: string; icon: typeof LayoutDashboard; hint: string } }) {
   const Icon = item.icon
@@ -20,24 +21,34 @@ function DisabledPage({ item }: { item: { label: string; icon: typeof LayoutDash
   )
 }
 
-export function ErrorPage({ onRetry }: { onRetry: () => void }) {
+export function StartupScreen({ recovering = false }: { recovering?: boolean }) {
   return (
-    <main className="error-page">
-      <div className="error-panel">
-        <div className="error-icon">
-          <AlertTriangle size={25} />
-        </div>
-        <span className="section-kicker">LOCAL SERVICE UNAVAILABLE</span>
-        <h1>无法连接本地服务</h1>
-        <p>GeoSpectrum 工作台需要本机 FastAPI 服务完成健康握手。请检查服务进程后重试。</p>
-        <button className="primary-button" onClick={onRetry}>
-          <RefreshCw size={16} />
-          重新连接
+    <main className="auth-shell">
+      <div className="auth-panel">
+        <AppIcon size={48} />
+        <strong>GeoSpectrum</strong>
+        <span role="status">{recovering ? '正在恢复软件…' : '正在启动软件…'}</span>
+      </div>
+    </main>
+  )
+}
+
+export function ErrorPage({ title, detail, busy = false, onRetry }: {
+  title: string
+  detail?: string | null
+  busy?: boolean
+  onRetry: () => void
+}) {
+  return (
+    <main className="auth-shell">
+      <div className="auth-panel">
+        <AppIcon size={48} />
+        <strong role="alert">{title}</strong>
+        {detail && <p className="auth-error" role="alert">{detail}</p>}
+        <button className="primary-button" type="button" disabled={busy} onClick={onRetry}>
+          <RefreshCw size={16} aria-hidden="true" />
+          {busy ? '正在重试…' : '重试'}
         </button>
-        <div className="error-code">
-          <span>诊断端点</span>
-          <code>http://127.0.0.1:&lt;random&gt;/health</code>
-        </div>
       </div>
     </main>
   )

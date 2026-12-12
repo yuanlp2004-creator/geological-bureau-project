@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..methods import MethodService
+from .repository import AnalysisRepository
 
 
 @dataclass(frozen=True)
@@ -45,11 +46,8 @@ class AnalysisReportReader:
 
     def latest_results(self, run_id: int) -> ReportResultSnapshot:
         db = self._connection
-        qc = db.execute(
-            "SELECT id, publishable FROM analysis_qc_snapshots WHERE run_id=? ORDER BY sequence DESC LIMIT 1",
-            (run_id,),
-        ).fetchone()
-        quality = dict(qc) if qc is not None else None
+        qc = AnalysisRepository._latest_qc(db, run_id, required=False)
+        quality = {key: qc[key] for key in ('id', 'publishable')} if qc is not None else None
         merge = db.execute(
             "SELECT * FROM analysis_result_merges WHERE run_id=? ORDER BY sequence DESC LIMIT 1", (run_id,)
         ).fetchone()
@@ -62,9 +60,13 @@ class AnalysisReportReader:
         curves = []
         for identifier in curve_ids:
             row = db.execute(
-                "SELECT run_id, qc_snapshot_id FROM analysis_curve_snapshots WHERE id=?", (identifier,)
+                "SELECT run_id, line_id, qc_snapshot_id FROM analysis_curve_snapshots WHERE id=?", (identifier,)
             ).fetchone()
-            curves.append(dict(row) if row is not None else None)
+            if row is None:
+                curves.append(None)
+                continue
+            current_ids = AnalysisRepository._current_line_qc_ids(db, run_id, row['line_id'], qc) if qc else []
+            curves.append(dict(row) | {'qc_current': row['qc_snapshot_id'] in current_ids})
         return ReportResultSnapshot(quality, int(merge["id"]), curve_ids, active_ids, curves, merge["results_json"])
 
     def method_payload(self, version_id: int) -> dict[str, Any]:

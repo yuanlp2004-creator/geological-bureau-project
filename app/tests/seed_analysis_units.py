@@ -11,7 +11,7 @@ from backend.db import Database
 from backend.runtime import Runtime
 from backend.modules.methods.units import convert_line_unit
 from backend.schemas.methods import MethodCondition
-from tests.test_s17_quality_curves import _seed_completed_run
+from tests.test_s17_quality_curves import _seed_completed_run, review_pending
 
 
 def seed(directory: Path):
@@ -56,7 +56,7 @@ def seed(directory: Path):
         serialized = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         db.execute("UPDATE analysis_runs SET input_snapshot_json=?, input_sha256=? WHERE id=?",
                    (serialized, hashlib.sha256(serialized.encode('utf-8')).hexdigest(), run_id))
-    analysis.build_quality(run_id)
+    review_pending(analysis, analysis.build_quality(run_id))
     run = analysis.fit_standard_curve(run_id, "L1", {"reason": "隔离单位显示验证"})
     curve_id = run["curves"]["lines"][0]["snapshots"][-1]["id"]
     analysis.publish_standard_curve(run_id, "L1", curve_id, "隔离单位验证")

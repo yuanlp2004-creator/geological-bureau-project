@@ -4,7 +4,7 @@ import hashlib
 import struct
 
 from tests.test_methods import method_client
-from tests.test_s16_analysis import _seed
+from tests.test_s16_analysis import _seed, operator_calibration
 
 
 def test_save_calibration_keeps_restored_lines_at_the_stored_position(method_client, monkeypatch):
@@ -16,7 +16,9 @@ def test_save_calibration_keeps_restored_lines_at_the_stored_position(method_cli
         'acquisition_sample_ids': ids, 'method_version_id': version}).json()
     url = f"/api/v1/analyses/runs/{run['id']}/spectra/0/calibration"
     captured = []
-    def preview(*_):
+    def preview(*_, scope='all', measurement_passes=None):
+        assert scope == 'all'
+        assert measurement_passes is None
         return {'source_key': 'test', 'positions': [
             {'line_id': 'ref', 'line_type': 'baseline', 'stored_wavelength_nm': 250.1, 'measured_wavelength_nm': 250.2, 'found': True},
             {'line_id': 'line', 'line_type': 'analysis', 'stored_wavelength_nm': 251.1, 'measured_wavelength_nm': 251.2, 'found': False},
@@ -34,6 +36,36 @@ def test_save_calibration_keeps_restored_lines_at_the_stored_position(method_cli
     saved = client.post(url, headers=headers, json={'measured_line_ids': ['ref']})
     assert saved.is_success, saved.text
     assert [line['measured_wavelength_nm'] for line in captured[0]['positions']] == [250.2, 251.1]
+
+
+def test_reference_preview_reads_only_the_baseline(method_client, monkeypatch):
+    from backend.modules.acquisition import AcquisitionService
+
+    client, runtime, headers = method_client
+    version, ids = _seed(runtime.database, complete_conditions=True)
+    run = client.post('/api/v1/analyses/runs', headers=headers, json={
+        'acquisition_sample_ids': ids, 'method_version_id': version}).json()
+    url = f"/api/v1/analyses/runs/{run['id']}/spectra/0/calibration"
+    all_positions = client.get(url, headers=headers)
+    assert all_positions.is_success, all_positions.text
+    assert len(all_positions.json()['positions']) > 1
+    expected = [row for row in all_positions.json()['positions'] if row['line_type'] == 'baseline']
+    assert len(expected) == 1
+
+    read_band = AcquisitionService.interval_band
+    reads = []
+
+    def read_once(*args, **kwargs):
+        assert not reads, 'reference preview unexpectedly read another line'
+        reads.append(True)
+        return read_band(*args, **kwargs)
+
+    monkeypatch.setattr(AcquisitionService, 'interval_band', staticmethod(read_once))
+    reference = client.get(url, headers=headers, params={'scope': 'reference'})
+    assert reference.is_success, reference.text
+    assert reference.json()['positions'] == expected
+    assert reads == [True]
+    assert client.get(url, headers=headers, params={'scope': 'invalid'}).status_code == 422
 
 
 def test_analysis_desk_coordinates_print_and_integrity(method_client, monkeypatch):
@@ -155,7 +187,9 @@ def test_analysis_sample_number_copy_clear_and_history(method_client):
     acquisition = runtime.acquisition_service()
     assert acquisition.spectrum_snapshot(samples[0])['sample']['sample_name'] == 'S16-A'
     assert acquisition.spectrum_snapshot(samples[1])['sample']['sample_name'] == 'S16-B'
-    assert client.post(f"/api/v1/analyses/runs/{renamed['id']}/start", headers=headers).status_code == 200
+    run_url = f"/api/v1/analyses/runs/{renamed['id']}"
+    assert client.post(run_url + '/start', headers=headers,
+                       json={'calibration': operator_calibration(client, run_url, headers)}).status_code == 200
     for _ in range(30):
         done = client.post(f"/api/v1/analyses/runs/{renamed['id']}/step", headers=headers).json()
         if done['status'] == 'completed':
@@ -195,7 +229,8 @@ def test_analysis_numbering_assigns_consecutive_bands_and_round_trips_sam(method
     assert [item['sample_name'] for item in run['samples']] == ['001', '001']
     assert [item['acquisition_sample_id'] for item in run['samples']] == samples
     run_url = f"{url}/{run['id']}"
-    assert client.post(run_url + '/start', headers=headers).status_code == 200
+    assert client.post(run_url + '/start', headers=headers,
+                       json={'calibration': operator_calibration(client, run_url, headers)}).status_code == 200
     for _ in range(30):
         if client.post(run_url + '/step', headers=headers).json()['status'] == 'completed':
             break

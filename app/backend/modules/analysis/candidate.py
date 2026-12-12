@@ -22,9 +22,15 @@ def calculate_candidate(
     reference = next((item for item in lines if item.get("line_type") == "baseline"), None)
     correction = offsets.get(str(reference.get("id")), 0) if reference else 0
     alignment_id = line.get("alignment_line_id")
-    if alignment_id:
-        correction += offsets.get(str(alignment_id), 0)
-    expected = int(round(expected_float)) + correction
+    alignment = offsets.get(str(alignment_id), 0)
+    center = int(round(expected_float))
+    if calculation_profile == "legacy_2_0_2":
+        if not 0 <= center + correction < count:
+            correction = 0
+        if not 0 <= center + correction + alignment < count:
+            alignment = 0
+    correction += alignment
+    expected = center + correction
     maximum = line.get("line_type") == "baseline"
     checked = line.get("line_type") not in {"baseline", "positioning"}
     search = _search_peak(

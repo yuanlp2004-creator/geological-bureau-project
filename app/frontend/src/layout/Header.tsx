@@ -68,8 +68,9 @@ export function Header({
             <ChevronDown size={15} aria-hidden="true" />
           </button>
         </div>
-        <button className="icon-button" title="刷新服务状态" onClick={onRefresh} disabled={loading}>
-          <RefreshCw size={17} className={loading ? 'spin' : ''} />
+        <button type="button" className="icon-button" aria-label="刷新页面"
+          title="重新加载当前页面" onClick={onRefresh} disabled={loading}>
+          <RefreshCw size={17} className={loading ? 'spin' : ''} aria-hidden="true" />
         </button>
         <button type="button" className="icon-button focus-mode-button" aria-label="切换专注模式"
           aria-pressed={focusMode} aria-keyshortcuts="Control+Shift+F"

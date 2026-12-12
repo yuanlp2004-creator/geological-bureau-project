@@ -17,19 +17,19 @@ export type ResultMigrationRun = {
   fingerprint: string
   format: 'dat' | 'pdt'
   status: 'staged' | 'committed' | 'failed'
-  source_file: { path: string; name: string; size: number; mtime_ns: number; sha256: string }
-  parser: { parser_version: string; header: number; endianness: string; encoding: string }
-  report: {
+  source_file: Partial<{ path: string; name: string; size: number; mtime_ns: number; sha256: string }>
+  parser: Partial<{ parser_version: string; header: number; endianness: string; encoding: string }>
+  report: Partial<{
     phase: string
     format: string
-    counts: { files: number; samples: number; lines: number; bands: number; matrix_values: number }
+    counts: Partial<{ files: number; samples: number; lines: number; bands: number; matrix_values: number }>
     checks: Record<string, boolean | null>
     issues: Array<{ level: string; code: string; message: string }>
     method_match_status: string
     sampled_values: Array<Record<string, unknown>>
     imported?: { result_matrices: number }
-  }
-  staging?: {
+  }>
+  staging?: Partial<{
     records: Array<{
       header: number
       format: string
@@ -55,7 +55,7 @@ export type ResultMigrationRun = {
     record_count: number
     parser_version: string
     issues: Array<{ level: string; code: string; message: string }>
-  }
+  }>
   error: { code: string; message: string } | null
   created_at: string
   updated_at: string

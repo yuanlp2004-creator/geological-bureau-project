@@ -1,0 +1,177 @@
+"""Read-only spectrum controls for the sample and evaporation capture workbenches."""
+import json
+from base64 import b64encode
+from math import isfinite
+
+from ..methods import MethodService
+from ..spectral_lines import exposure_interval
+from ..spectrum_calibration import correct_workbench_positions
+from .turns import band_rows, context
+from .values import AcquisitionError
+
+
+class CaptureObservation:
+    def __init__(self, service, db, task_id, turn_index):
+        self.service, self.db, self.turn_index = service, db, turn_index
+        self.task, self.layout, _ = service.repository._context(task_id, db)
+        if self.task['discarded_at']:
+            raise AcquisitionError('acquisition_task_discarded', '该摄谱任务已删除', status_code=409)
+        self.capture_turn = json.loads(self.task['excitation_condition_json'] or '{}').get('capture_turn')
+        config, _ = context(db, task_id)
+        self.turn = next((turn for turn in (config or {}).get('plan', []) if turn['turn_index'] == turn_index), None)
+        if (config and self.turn is None) or (not config and turn_index != (self.capture_turn or {}).get('turn_index', 0)):
+            raise AcquisitionError('sample_turn_invalid', '任务没有指定的转角')
+        self.ccds = self.turn['ccd_indices'] if self.turn else json.loads(self.task['ccd_indices_json'])
+        self.frame_turn = turn_index if config or self.capture_turn else None
+
+    def method_lines(self):
+        version_id = self.task['method_version_id']
+        methods = MethodService(self.service.database)
+        snapshot = methods.bind_snapshots(self.db).by_id(version_id, published_only=True) if version_id else None
+        if snapshot is None:
+            return {'lines': [], 'geometry': None, 'reference_offset': 0}
+        version = snapshot.print_version()
+        conditions = version['conditions']
+        planned = self.turn and {line['id']: line for line in self.turn['lines']}
+        geometry_id = self.turn and self.turn['dispersion_calibration_id']
+        if self.capture_turn and self.capture_turn.get('multiple'):
+            angle = next((row for row in conditions.get('angle_exposures', [])
+                          if row['angle_deg'] == self.capture_turn['angle_deg']), {})
+            geometry_id = angle.get('dispersion_calibration_id')
+            if not geometry_id:
+                return {'lines': [], 'geometry': None, 'reference_offset': 0}
+            if angle.get('line_ids') is not None:
+                allowed = set(angle['line_ids'])
+                version['lines'] = [line for line in version['lines'] if line['id'] in allowed]
+        locator = methods.bind_geometry(self.db, {**conditions,
+            'dispersion_calibration_id': geometry_id or conditions['dispersion_calibration_id']})
+        geometry = self.turn['geometry'] if self.turn else locator.prepared_layout()
+        if locator.layout_id != self.task['ccd_layout_id']:
+            return {'lines': [], 'geometry': None, 'reference_offset': 0}
+
+        lines, reference_offset = [], 0
+        for line in version['lines']:
+            if not line['enabled'] or (planned is not None and line['id'] not in planned):
+                continue
+            theory = locator.locate(line['wavelength_nm'])
+            actual_wave = line.get('actual_wavelength_nm') or line['wavelength_nm']
+            stored = locator.locate(actual_wave)
+            location = planned[line['id']] if planned is not None else (
+                {'ccd_index': stored.ccd_index, 'point_index': stored.point} if stored and locator.calibrated(actual_wave) else None)
+            if location is None or location['ccd_index'] not in self.ccds:
+                continue
+            ccd = location['ccd_index']
+            point = round(location['point_index'])
+            interval = None if self.task['task_kind'] == 'evaporation' else exposure_interval(line, conditions)
+            if line.get('reference_baseline') and theory is not None and theory.ccd_index == ccd:
+                reference_offset = point - round(theory.point)
+            lines.append({**line, 'ccd_index': ccd, 'point_index': point, 'observation_interval': interval})
+        if reference_offset and conditions.get('calculation_profile') == 'legacy_2_0_2':
+            for line in lines:
+                shifted = line['point_index'] + reference_offset
+                if not line.get('reference_baseline') and 0 <= shifted < geometry['points_per_ccd']:
+                    line['point_index'] = shifted
+        return {'lines': lines, 'geometry': {'points_per_ccd': geometry['points_per_ccd'],
+                'gap_points': geometry['gap_points'], 'ws_cof': geometry['ws_cof']}, 'reference_offset': reference_offset}
+
+    def _sample(self, repeat):
+        row = self.db.execute('SELECT s.* FROM acquisition_samples s WHERE task_id=? AND repeat_index=? '
+            'AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id)',
+            (self.task['id'], repeat)).fetchone()
+        if row is None or row['status'] not in {'completed', 'collecting'}:
+            raise AcquisitionError('acquisition_observation_unavailable', '当前记录没有可用的采集谱图', status_code=409)
+        return row
+
+    def _frames(self, repeat, ccd, **filters):
+        rows, _ = self.service.measurement_frames(self.db, self.task['id'], repeat, self.frame_turn,
+            ccd_index=ccd, include_points=True, **filters)
+        if any(row['damaged'] for row in rows):
+            raise AcquisitionError('acquisition_frame_integrity_failed', '当前 CCD 含有损坏的原始帧')
+        return rows
+
+    def band(self, repeat, ccd, interval=None, frame=None):
+        if ccd not in self.ccds:
+            raise AcquisitionError('acquisition_observation_ccd_invalid', 'CCD 不在当前转角的采集范围内')
+        sample = self._sample(repeat)
+        if frame is not None:
+            rows = self._frames(repeat, ccd, phase='burn', frame_index=frame)
+            if len(rows) == 1 and rows[0].get('points'):
+                return {'points': rows[0]['points'], 'frame_sha256': rows[0]['points_sha256']}
+        elif sample['finalized'] and sample['sample_kind'] != 'preheat':
+            if interval is not None:
+                band = next((row for row in band_rows(self.db, sample['id']) if row['ccd_index'] == ccd
+                             and row.get('turn_index', self.turn_index) == self.turn_index), None)
+                if not band or band['storage_mode'] != 'full_interval':
+                    raise AcquisitionError('acquisition_observation_interval_unavailable', '当前谱带没有保留分时帧')
+            return self.service.interval_band(self.db, sample['id'], ccd, interval,
+                                              turn_index=self.frame_turn, allow_single_frame=True)
+        elif self.task['sample_kind'] == 'preheat' and self.task['status'] == 'completed':
+            start, end = interval or (1, self.task['burn_frame_count'])
+            rows = self._frames(repeat, ccd)
+            burns = [row['points'] for row in rows if row['phase'] == 'burn' and start - 1 <= row['frame_index'] < end]
+            darks = [row['points'] for row in rows if row['phase'] == 'dark']
+            if len(burns) == end - start + 1 and len(darks) == self.task['dark_frame_count']:
+                return {'points': self.service.measurement_interval(self.task, burns, darks)}
+        raise AcquisitionError('acquisition_observation_unavailable', '当前记录没有可用的采集谱图', status_code=409)
+
+    def exposed_band(self, repeat, ccd, interval):
+        self._validate_interval(interval)
+        return self.band(repeat, ccd, interval=interval)
+
+    def point_frames(self, repeat, ccd):
+        from .codec import _pack_uint16
+
+        if ccd not in self.ccds:
+            raise AcquisitionError('acquisition_observation_ccd_invalid', 'CCD 不在当前转角的采集范围内')
+        sample = self._sample(repeat)
+        if sample['finalized'] and self.task['sample_kind'] != 'preheat':
+            band = next((row for row in band_rows(self.db, sample['id']) if row['ccd_index'] == ccd
+                         and row.get('turn_index', self.turn_index) == self.turn_index), None)
+            if not band or band['storage_mode'] != 'full_interval':
+                raise AcquisitionError('acquisition_observation_interval_unavailable', '当前谱带没有保留分时帧', status_code=409)
+        frames = self._frames(repeat, ccd, allow_paused=True)
+        point_count = self.layout['points_per_ccd']
+        phases = {phase: [row for row in frames if row['phase'] == phase] for phase in ('burn', 'dark')}
+        if not frames or any([row['frame_index'] for row in rows] != list(range(len(rows)))
+                             or any(len(row.get('points', ())) != point_count for row in rows)
+                             for rows in phases.values()):
+            raise AcquisitionError('acquisition_observation_frames_unavailable', '当前 CCD 没有连续可读的分时帧', status_code=409)
+        data = b''.join(_pack_uint16(row['points']) for rows in phases.values() for row in rows)
+        return {
+            'record_id': f'capture:{self.task["id"]}:{self.turn_index}:{repeat}',
+            'sample_name': sample['sample_name'], 'ccd_index': ccd, 'source_sha256': '',
+            'pre_excitation_seconds': self.task['pre_excitation_seconds'],
+            'burn_cycle_seconds': self.task['burn_cycle_seconds'], 'dark_cycle_seconds': self.task['dark_cycle_seconds'],
+            'burn_count': len(phases['burn']), 'dark_count': len(phases['dark']), 'point_count': point_count,
+            'frames_base64': b64encode(data).decode('ascii'),
+        }
+
+    def _validate_interval(self, interval):
+        if not 1 <= interval[0] <= interval[1] <= self.task['burn_frame_count']:
+            raise AcquisitionError('acquisition_observation_interval_invalid', '曝光区间超出当前记录的燃烧帧范围')
+
+    def correct(self, repeat, scope, interval, frame, prior_positions, ccd, frame_sha256):
+        if frame is not None and interval is not None:
+            raise AcquisitionError('acquisition_observation_interval_unavailable', '原始燃烧帧不能应用分时区间')
+        if interval is not None:
+            self._validate_interval(interval)
+        if frame is not None and self.band(repeat, ccd, frame=frame)['frame_sha256'] != frame_sha256:
+            raise AcquisitionError('acquisition_observation_frame_changed', '观察帧已更新，请重选当前帧后校线', status_code=409)
+        settings = self.method_lines()
+        lines = settings['lines']
+        if not lines or scope == 'reference' and not any(line['reference_baseline'] for line in lines):
+            raise AcquisitionError('acquisition_observation_lines_missing', '当前转角没有可校正的参考线或谱线')
+
+        sample = self._sample(repeat)
+        supports_interval = frame is None and sample['storage_mode'] == 'full_interval'
+
+        def interval_for(line):
+            return interval or (line['observation_interval'] if supports_interval else None)
+
+        def values_for(ccd, selected_interval):
+            return self.band(repeat, ccd, interval=selected_interval, frame=frame)['points']
+
+        positions = correct_workbench_positions(lines, lambda line: (line['ccd_index'], line['point_index']),
+            values_for, reference_only=scope == 'reference', prior_positions=prior_positions, interval_for=interval_for)
+        return [{'id': line['id'], 'point': point, 'found': found}
+                for line, target, point, found in positions if target is not None and point is not None and isfinite(point)]

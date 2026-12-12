@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, openDeviceSettings } from './contract_browser_support.mjs'
 
 // Run against a signed-in isolated database, in the browser or packaged desktop.
 export async function checkSettingsCleanup(page, result, output) {
@@ -61,8 +61,7 @@ export async function checkSettingsCleanup(page, result, output) {
     assert.deepEqual(await call(page, '/api/v1/settings'), original)
     check('备份页无诊断和日志设置；目录草稿在失败后保留，重试备份及校验成功且不改分析参数')
 
-    await navigate(page, 'tools', '设备调试', '[data-testid="device-debug-page"]')
-    await page.getByRole('tab', { name: '软件参数', exact: true }).click()
+    await openDeviceSettings(page)
     const wait = page.getByLabel('暂停等待时间（ms）', { exact: true })
     await wait.fill('240')
     const rejectSettings = route => route.request().method() === 'PATCH'
@@ -84,7 +83,6 @@ export async function checkSettingsCleanup(page, result, output) {
     assert.deepEqual(afterAnalysis, { ...original, analysis: { ...original.analysis, wait_time_ms: 240 } })
     check('四项分析参数保留；保存失败保留草稿，重试只提交分析参数且不覆盖其他设置')
 
-    await page.getByRole('tab', { name: '设备参数', exact: true }).click()
     const simulator = page.getByRole('checkbox', { name: '模拟设备（用于测试）', exact: true })
     if (!(await simulator.isChecked())) await simulator.click()
     await page.getByText('当前使用模拟器，曲线为模拟数据，不连接真实仪器。', { exact: true }).waitFor()
@@ -99,7 +97,7 @@ export async function checkSettingsCleanup(page, result, output) {
     assert.deepEqual(afterScreen.directories, original.directories)
     check('屏幕校准仍可保存；分析参数、备份目录与打印偏好保持')
 
-    for (const [width, height] of [[1440, 1000], [1060, 680]]) {
+    for (const [width, height] of [[1440, 1000], [1240, 720]]) {
       if (process.env.QA_CDP) await page.evaluate(({ width, height }) => window.__TAURI__.core.invoke('plugin:window|set_size', { value: { Logical: { width, height } } }), { width, height })
       else await page.setViewportSize({ width, height })
       await page.waitForFunction(width => Math.abs(innerWidth - width) < 2, width)

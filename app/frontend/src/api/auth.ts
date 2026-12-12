@@ -38,7 +38,7 @@ export type AuditEvent = {
 }
 
 export const authApi = {
-  authStatus: () => request<{ bootstrapped: boolean }>('/api/v1/auth/status'),
+  authStatus: (signal?: AbortSignal) => request<{ bootstrapped: boolean }>('/api/v1/auth/status', { signal }),
   bootstrap: (username: string, password: string) =>
     request<{ created: boolean }>('/api/v1/auth/bootstrap', {
       method: 'POST',
@@ -49,7 +49,8 @@ export const authApi = {
       method: 'POST',
       body: JSON.stringify({ username, password })
     }),
-  me: (token: string) => request<AuthUser>('/api/v1/auth/me', { headers: { Authorization: `Bearer ${token}` } }),
+  me: (token: string, signal?: AbortSignal) =>
+    request<AuthUser>('/api/v1/auth/me', { signal, headers: { Authorization: `Bearer ${token}` } }),
   logout: (token: string) =>
     request<void>('/api/v1/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }),
   users: (token: string) => request<ManagedUser[]>('/api/v1/users', { headers: { Authorization: `Bearer ${token}` } }),

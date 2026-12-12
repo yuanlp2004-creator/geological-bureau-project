@@ -21,6 +21,10 @@ def _number(value: Any, *, integer: bool = False, default: float | int = 0) -> f
         return default
 
 
+def _flag(value: Any) -> bool:
+    return value if isinstance(value, bool) else bool(_number(value, integer=True))
+
+
 def _blob(value: Any, *, field: str, expected_lengths: set[int] | None = None) -> tuple[bytes, dict[str, Any]]:
     if not isinstance(value, dict) or value.get("kind") != "blob":
         raise LegacyMigrationError("legacy_blob_missing", f"{field} 不是有效的旧版 BLOB")

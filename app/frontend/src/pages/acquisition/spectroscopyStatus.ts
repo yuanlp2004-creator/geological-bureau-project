@@ -46,7 +46,7 @@ type CaptureTaskStatus = {
   positioned?: boolean
   positioning?: boolean
   turns?: { positioned?: boolean; awaiting_turn?: boolean }
-  last_event?: { details: Record<string, unknown> } | null
+  last_event?: { details?: Record<string, unknown> } | null
   last_message?: string
   failure_message?: string | null
   failure_code?: string | null
@@ -56,7 +56,7 @@ export function captureStatusInput(task?: CaptureTaskStatus | null): Spectroscop
   return {
     status: task?.status,
     awaitingTurn: task?.turns?.awaiting_turn,
-    positioned: task?.turns?.positioned ?? task?.positioned ?? Boolean(task?.last_event?.details.turn_position),
+    positioned: task?.turns?.positioned ?? task?.positioned ?? Boolean(task?.last_event?.details?.turn_position),
     positioning: task?.positioning ?? (task?.last_message === '正在定位转角'),
     failureReason: task?.failure_message || task?.failure_code
   }

@@ -18,7 +18,7 @@ export async function checkSpectroscopyWorkbench(page, fixture, result, output) 
   const tabs = bench.getByRole('navigation', { name: '摄谱方式' })
   const host = (kind) => page.getByTestId(modes.find((item) => item[0] === kind)[2])
   const settled = async () => {
-    await page.waitForFunction(() => !document.querySelector('.spectroscopy-lock'))
+    await page.waitForFunction(() => !document.querySelector('[data-switch-locked="true"]'))
   }
   const switchMode = async (kind, menu = false) => {
     const item = modes.find((item) => item[0] === kind)

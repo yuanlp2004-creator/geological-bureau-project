@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getAnalysisSpectrum, type AnalysisSpectrum } from '../../api/analysis'
-import { NumericInput } from '../../components/NumericInput'
+import { ExposureIntervalInput } from '../../components/ExposureIntervalInput'
 
 type Interval = [number, number]
 
@@ -34,21 +34,10 @@ export function useAnalysisExposure(token: string, runId: number | undefined, sa
   return { band: applied?.bands[bandPosition] ?? band, interval: applied?.exposure_interval ?? null, count, busy, error, apply, reset }
 }
 
-export function AnalysisExposureControls({ count, initial, busy, active, disabled, onApply, onReset }: {
-  count: number; initial?: Interval | null; busy: boolean; active: boolean; disabled?: boolean
+export function AnalysisExposureControls({ count, interval, busy, disabled, onApply, onReset }: {
+  count: number; interval?: Interval | null; busy: boolean; disabled?: boolean
   onApply: (value: Interval) => void; onReset: () => void
 }) {
-  const [start, setStart] = useState(initial?.[0] ?? 1)
-  const [end, setEnd] = useState(initial?.[1] ?? count)
-  const valid = Number.isInteger(start) && Number.isInteger(end) && start >= 1 && end >= start && end <= count
-  const reset = () => { setStart(initial?.[0] ?? 1); setEnd(initial?.[1] ?? count); onReset() }
-  return <div className="analysis-observation-exposure" role="group" aria-label="观察曝光区间">
-    <label>观察曝光区间 <span className="legacy-exposure-range">
-      <NumericInput aria-label="分析曝光开始帧" min={1} max={count} step={1} value={start} onValueChange={setStart} disabled={busy || disabled} />
-      <span>–</span>
-      <NumericInput aria-label="分析曝光结束帧" min={1} max={count} step={1} value={end} onValueChange={setEnd} disabled={busy || disabled} />
-    </span></label>
-    <button type="button" className="secondary-button" disabled={disabled || !valid || busy} onClick={() => onApply([start, end])}>{busy ? '读取中…' : '查看区间'}</button>
-    {active && <button type="button" className="secondary-button" disabled={busy || disabled} onClick={reset}>恢复方法区间</button>}
-  </div>
+  return <label><span>曝光区间:</span><ExposureIntervalInput start={interval?.[0] ?? 1} end={interval?.[1] ?? count}
+    max={count} disabled={busy || disabled} onCommit={(start, end) => onApply([start, end])} onReset={onReset} /></label>
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, startOperatorMeasurement } from './contract_browser_support.mjs'
 import { readSampleCells } from './sample_column_table_workflow.mjs'
 
 export async function checkD05Contract(page, fixture, result, output) {
@@ -22,7 +22,7 @@ export async function checkD05Contract(page, fixture, result, output) {
   checked('历史转角 GET 与转存 API 通过，分析样品沿用已确认谱带及哈希')
 
   let run=await call(page,'/api/v1/analyses/runs',{acquisition_sample_ids:[...fixture.standard_sample_ids,saved.acquisition_sample_id]})
-  run=await call(page,`/api/v1/analyses/runs/${run.id}/start`,{})
+  run=await startOperatorMeasurement(page,run.id)
   for(let i=0;i<100&&run.status==='running';i++)run=await call(page,`/api/v1/analyses/runs/${run.id}/step`,{})
   assert.equal(run.status,'completed')
   run=await call(page,`/api/v1/analyses/runs/${run.id}/quality/recalculate`,{})
@@ -71,7 +71,7 @@ export async function checkD05Contract(page, fixture, result, output) {
     if(process.env.QA_CDP)await page.evaluate(width=>window.__TAURI__.core.invoke('plugin:window|set_size',{value:{Logical:{width,height:1000}}}),width)
     else await page.setViewportSize({width,height:1000})
     await call(page,'/api/v1/settings',{display:{theme,density:theme==='dark'?'compact':'comfortable'}},'PATCH')
-    await page.getByRole('button',{name:'刷新服务状态',exact:true}).click()
+    await page.getByRole('button',{name:'刷新页面',exact:true}).click()
     await page.waitForFunction(theme=>document.querySelector('.app-shell')?.dataset.theme===theme,theme)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
     assert.equal(await cards.count(),22)

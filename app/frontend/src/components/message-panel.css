@@ -2,7 +2,7 @@
 .app-shell.with-runtime-messages > .main-area { display: flex; flex-direction: column; min-height: 0; }
 .with-runtime-messages .main-area > :is(.topbar, .quick-access-bar) { flex: 0 0 auto; }
 .with-runtime-messages .page-scroll-region { flex: 1; min-height: 0; overflow: auto; }
-.with-runtime-messages > .toast { bottom: calc(var(--runtime-dock-height, 184px) + 12px); }
+.with-runtime-messages > .toast { bottom: calc(var(--runtime-dock-height, 28px) + 12px); }
 .runtime-message-panel { flex: 0 0 auto; min-height: 0; display: flex; flex-direction: column; background: var(--surface); border-top: 1px solid var(--line); color: var(--ink); font-size: 12px; }
 .runtime-message-resizer { flex: 0 0 6px; display: flex; align-items: center; justify-content: center; background: var(--surface-soft, #f5f8fb); cursor: ns-resize; touch-action: none; }
 .runtime-message-resizer::after { content: ''; height: 2px; width: 28px; border-radius: 2px; background: var(--muted); opacity: .45; }
@@ -21,7 +21,7 @@
 .runtime-message-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .runtime-message-actions button[aria-pressed='true'] { color: var(--amber); }
 .runtime-message-actions .runtime-message-collapse { border-color: transparent; padding: 4px; display: inline-flex; align-items: center; justify-content: center; }
-.runtime-message-panel :is(button, input, select, .runtime-message-resizer):focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.runtime-message-resizer:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px; }
 .runtime-message-list { flex: 1; min-height: 0; overflow: auto; padding: 5px 13px 8px; font: 12px/1.65 Consolas, 'Microsoft YaHei UI', monospace; }
 .runtime-message-list[hidden] { display: none; }
 .runtime-message-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); column-gap: 12px; padding: 2px 0; min-height: 24px; }
@@ -49,7 +49,6 @@
 .runtime-message-summary { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--muted); }
 .runtime-message-panel.is-collapsed .runtime-message-actions { flex: 0 0 auto; margin-left: 0; }
 .runtime-message-panel.is-collapsed .runtime-message-collapse { width: 26px; height: 22px; min-height: 0; padding: 0; }
-.runtime-message-panel.is-collapsed button:focus-visible { outline-offset: -2px; }
 .runtime-message-panel.is-collapsed .runtime-unread-badge {
   display: inline-flex;
   flex: 0 0 auto;

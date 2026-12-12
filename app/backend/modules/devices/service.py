@@ -90,6 +90,12 @@ class DeviceService:
                              'ON p.id=s.profile_id WHERE s.id=1 AND p.enabled=1').fetchone()
             return self._serialize(row) if row else None
 
+    @staticmethod
+    def current_ccd_drift_um(connection) -> int:
+        row = connection.execute('SELECT p.allow_ccd_drift_um FROM device_runtime_state s '
+                                 'JOIN device_profiles p ON p.id=s.profile_id WHERE s.id=1 AND p.enabled=1').fetchone()
+        return int(row[0]) if row else 300
+
     @device_command
     def select_profile(self, profile_id: int, actor_user_id: int) -> dict[str, Any]:
         profile = self.profile(profile_id)
@@ -159,7 +165,7 @@ class DeviceService:
                         "INSERT INTO device_profiles(name, transport, port, baud_rate, mirror, "
                         "frame_count, ccds_per_frame, points_per_ccd, ccd_indices_json, point_width_um, "
                         "protection_time_ms, screen_width_mm, screen_resolution_px, enabled, created_at, "
-                        "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                        "updated_at, allow_ccd_drift_um) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     ),
                     (
                         normalized["name"],
@@ -178,6 +184,7 @@ class DeviceService:
                         int(normalized["enabled"]),
                         now,
                         now,
+                        normalized["allow_ccd_drift_um"],
                     ),
                 )
                 profile_id = int(cursor.lastrowid)
@@ -214,7 +221,7 @@ class DeviceService:
                         "UPDATE device_profiles SET name=?, transport=?, port=?, baud_rate=?, mirror=?, "
                         "frame_count=?, ccds_per_frame=?, points_per_ccd=?, ccd_indices_json=?, "
                         "point_width_um=?, protection_time_ms=?, screen_width_mm=?, "
-                        "screen_resolution_px=?, enabled=?, updated_at=? WHERE id=?"
+                        "screen_resolution_px=?, enabled=?, updated_at=?, allow_ccd_drift_um=? WHERE id=?"
                     ),
                     (
                         normalized["name"],
@@ -232,6 +239,7 @@ class DeviceService:
                         normalized["screen_resolution_px"],
                         int(normalized["enabled"]),
                         now,
+                        normalized["allow_ccd_drift_um"],
                         profile_id,
                     ),
                 )
@@ -365,14 +373,15 @@ class DeviceService:
         profile_id = profile['id']
         correlation_id = str(uuid.uuid4())
         adapter = create_device_adapter(profile, exit_gate=self._exit_gate, on_serial_notice=self._on_serial_notice)
-        self._connection_test = (use, adapter)
+        self._connection_test = (use, adapter, correlation_id)
         frame = None
         failure = None
         try:
             adapter.connect(profile, correlation_id=correlation_id)
             if profile["transport"] == "serial":
                 adapter.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=1,
-                                        dark_seconds=0, dark_count=0, correlation_id=correlation_id)
+                                        dark_seconds=0, dark_count=0, correlation_id=correlation_id,
+                                        connection_test=True)
                 if use.cancel.is_set():
                     raise DeviceError('device_operation_cancelled', '连接测试已停止', status_code=409)
                 adapter.begin_capture()
@@ -417,19 +426,36 @@ class DeviceService:
     def _cancel_connection_test(self):
         test = self._connection_test
         if test is not None:
-            use, adapter = test
+            use, adapter, _ = test
             use.cancel.set()
             if hasattr(adapter, 'request_stop'):
                 adapter.request_stop()
 
     def _confirm_connection_test_stop(self):
         if self._connection_test is not None:
-            use, adapter = self._connection_test
-            correlation_id = 'connection-test-stop'
-            adapter.confirm_stop(correlation_id=correlation_id)
-            adapter.disconnect(correlation_id=correlation_id)
+            use, adapter, _ = self._connection_test
+            try:
+                adapter.retry_connection_test_stop()
+            except DeviceError as exc:
+                self._ownership.update(use, 'stop_unconfirmed', error=exc.detail())
+                raise
             self._connection_test = None
             self._ownership.release(use)
+
+    @device_command
+    def confirm_connection_test_stopped(self, test_id: str, actor_user_id: int) -> dict[str, Any]:
+        test = self._connection_test
+        if test is None or test[2] != test_id or test[0].state != 'stop_unconfirmed':
+            raise DeviceError("connection_test_changed", "当前停机状态已变化，请刷新后重新核对", status_code=409)
+        use, adapter, correlation_id = test
+        adapter.close_connection_test_port()
+        self._audit(actor_user_id, "device.connection_test.operator_confirmed_stop", use.profile_id,
+                    {"correlation_id": correlation_id, "port": use.port})
+        self._connection_test = None
+        self._ownership.release(use)
+        event = DeviceEvent("disconnected", adapter.state, correlation_id=correlation_id,
+                            message="已记录现场停机确认", details={"stop_confirmed_by": "operator"})
+        return {"diagnostics": self.diagnostics(), "event": event.to_dict()}
 
     def disconnect(self, actor_user_id: int | None = None) -> dict[str, Any]:
         self._cancel_connection_test()
@@ -574,6 +600,10 @@ class DeviceService:
         alignment = self._alignment
         if alignment is not None and alignment.error:
             result['last_error'] = alignment.error
+        test = self._connection_test
+        if test is not None and test[0].state == 'stop_unconfirmed':
+            use, _, test_id = test
+            result.update(last_error=use.error, connection_test_recovery={"id": test_id, "port": use.port})
         return {**result, "angle_deg": self._angle, "turning": self._turn_cancel is not None}
 
     def _assert_turn_idle(self) -> None:

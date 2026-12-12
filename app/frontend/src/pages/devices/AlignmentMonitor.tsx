@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import type { DeviceEvent, DeviceProfile } from '../../api'
 import { LegacyCcdPicker } from '../../components/LegacyCcdPicker'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
@@ -6,6 +6,7 @@ import { observeCanvasEnvironment, plotX, plotY, renderSpectrumCanvas } from '..
 import { clampSpectrumZoom, MAX_SPECTRUM_ZOOM, ZOOM_IN, ZOOM_OUT } from '../../components/spectrumZoom'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { zoomMenuItems } from '../../components/spectrumMenu'
+import { physicalPointPixels, screenPixelWidth, ScreenWidthContext } from '../../components/screenCalibration'
 import { alignmentStats, alignmentXRange, alignmentYRange, initialAlignmentViews, resetAlignmentView, type AlignmentView } from './alignmentView'
 import './alignment-monitor.css'
 
@@ -29,12 +30,13 @@ export function AlignmentMonitor({ indices, frame, profile, active, connection, 
   const current = views[selected]
   const menu = useContextMenu<number>()
   const [subtractBackground, setSubtractBackground] = useState(true)
-  const [canvasEnvironment, setCanvasEnvironment] = useState(() => ({ plotWidth: 513, ratio: window.devicePixelRatio || 1 }))
-  const { plotWidth, ratio } = canvasEnvironment
+  const [canvasEnvironment, setCanvasEnvironment] = useState(() => ({ plotWidth: 513, ratio: window.devicePixelRatio || 1, screenPixels: screenPixelWidth() }))
+  const { plotWidth, ratio, screenPixels } = canvasEnvironment
+  const currentScreenWidth = useContext(ScreenWidthContext)
   const [cursor, setCursor] = useState<{ slot: number; point: number } | null>(null)
   const [drag, setDrag] = useState<{ slot: number; x0: number; y0: number; x: number; y: number } | null>(null)
-  const physicalPointPx = profile && profile.screen_width_mm > 0 && profile.screen_resolution_px > 0 && profile.point_width_um > 0
-    ? profile.point_width_um / 1000 * profile.screen_resolution_px / profile.screen_width_mm : 0
+  const physicalPointPx = physicalPointPixels(profile?.point_width_um,
+    currentScreenWidth ?? profile?.screen_width_mm, screenPixels || profile?.screen_resolution_px || 0)
   useLayoutEffect(() => {
     const element = root.current
     if (!element || !active) return
@@ -60,7 +62,8 @@ export function AlignmentMonitor({ indices, frame, profile, active, connection, 
     const plots = element.querySelectorAll<SVGSVGElement>('.alignment-plot')
     const refresh = () => setCanvasEnvironment({
       plotWidth: plots[0].getBoundingClientRect().width || SURFACE.width,
-      ratio: window.devicePixelRatio || 1
+      ratio: window.devicePixelRatio || 1,
+      screenPixels: screenPixelWidth()
     })
     const resize = new ResizeObserver(refresh)
     plots.forEach(plot => resize.observe(plot))
@@ -155,7 +158,7 @@ export function AlignmentMonitor({ indices, frame, profile, active, connection, 
     <div className="alignment-tools" role="toolbar" aria-label="调试对中查看工具">
       {turnControl && <>{turnControl}<span className="alignment-tool-separator" /></>}
       <label className="alignment-background"><input type="checkbox" checked={subtractBackground} onChange={event => setSubtractBackground(event.target.checked)} />扣除背景</label>
-      <LegacyCcdPicker aria-label="设定 CCD" title={selected === 0 ? '第一视图区的 CCD 固定' : '更换当前视图区的 CCD'} value={current.ccd ?? ''}
+      <LegacyCcdPicker aria-label="设定 CCD" aria-description={selected === 0 ? '第一视图区的 CCD 固定' : undefined} value={current.ccd ?? ''}
         disabled={selected === 0 || !indices.length} onChange={event => selectCcd(Number(event.target.value))}>
         {current.ccd === null && <option value="">未安装 CCD</option>}
         {indices.map(index => <option key={index} value={index} disabled={views.some((view, slot) => slot !== selected && view.ccd === index)}>CCD {index + 1}</option>)}
@@ -166,7 +169,7 @@ export function AlignmentMonitor({ indices, frame, profile, active, connection, 
       <span className="alignment-tool-separator" />
       <SpectroscopyToolButton icon="fit" label="适合图像" disabled={!hasPoints} onClick={() => fit(selected)} />
       {([1, 4, 10] as const).map(scale => <SpectroscopyToolButton key={scale} icon={`scale-${scale}`} label={scale === 1 ? '一线一点' : scale === 4 ? '一线四点' : '十倍 CCD'}
-        description={scale === 10 && !physicalPointPx ? '需要有效的 CCD 点宽与屏幕参数' : undefined} disabled={!hasPoints || (scale === 10 && !physicalPointPx)}
+        aria-description={scale === 10 && !physicalPointPx ? '需要有效的 CCD 点宽与屏幕参数' : undefined} disabled={!hasPoints || (scale === 10 && !physicalPointPx)}
         aria-pressed={current.scale === scale} onClick={() => update(selected, { scale, start: 1 })} />)}
       <SpectroscopyToolButton icon="zoom-x-in" label="横向放大" disabled={!hasPoints || currentSeries.x.span <= currentSeries.x.minimum} onClick={() => zoomX(selected, ZOOM_IN)} />
       <SpectroscopyToolButton icon="zoom-x-out" label="横向缩小" disabled={!hasPoints || currentSeries.x.span >= currentSeries.x.full} onClick={() => zoomX(selected, ZOOM_OUT)} />
@@ -176,7 +179,7 @@ export function AlignmentMonitor({ indices, frame, profile, active, connection, 
       <SpectroscopyToolButton icon="reset-y" label="纵向还原" disabled={!hasPoints || current.zoomY <= 1} onClick={() => resetY(selected)} />
       <span className="alignment-tool-separator" />
       <SpectroscopyToolButton icon="fit" label="还原全部 CCD 视图" onClick={resetAll} />
-      <SpectroscopyToolButton icon="close" label="结束调试" description="停止调试并断开设备" disabled={!canFinish} onClick={() => void finish()} />
+      <SpectroscopyToolButton icon="close" label="结束调试" disabled={!canFinish} onClick={() => void finish()} />
     </div>
     <div className="alignment-canvas">
       <output className="alignment-peak" data-has-peak={Boolean(peak)} aria-label="最大峰值">{peak ? `最大峰值强度:${peak.value} 位置:(${peak.ccd + 1}, ${peak.point})` : '未发现有效峰值'}</output>

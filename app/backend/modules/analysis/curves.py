@@ -1,7 +1,7 @@
 """标准曲线调整、拟合、发布及结果合并事务。"""
 
 from __future__ import annotations
-from .rules import _analysis_lines
+from .rules import _analysis_lines, _qc_group_publishable
 
 import json
 import math
@@ -19,13 +19,19 @@ from .legacy_curves import evaluate_legacy_standard, legacy_curve_chart
 def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
     curves: dict[str, dict] = {}
     for curve in db.execute(
-        "SELECT c.line_id, s.id, s.fit_json, s.coordinate_type FROM analysis_active_curves c "
+        "SELECT c.line_id, s.id, s.fit_json, s.coordinate_type, s.qc_snapshot_id, s.run_id FROM analysis_active_curves c "
         "JOIN analysis_curve_snapshots s ON s.id=c.curve_snapshot_id JOIN analysis_runs r ON r.id=c.run_id "
         "WHERE r.method_version_id=? AND r.calculation_profile=? AND s.publishable=1 "
-        "AND s.qc_snapshot_id=(SELECT id FROM analysis_qc_snapshots WHERE run_id=r.id ORDER BY sequence DESC LIMIT 1) "
         "ORDER BY c.updated_at DESC, s.id DESC", (version_id, profile),
     ):
-        curves.setdefault(curve["line_id"], dict(curve))
+        line_id = curve['line_id']
+        if line_id in curves:
+            continue
+        qc = AnalysisRepository._latest_qc(db, curve['run_id'])
+        groups = AnalysisRepository._line_qc_groups(qc, line_id)
+        if (groups and all(_qc_group_publishable(group) for group in groups) and curve['qc_snapshot_id']
+                in AnalysisRepository._current_line_qc_ids(db, curve['run_id'], line_id, qc)):
+            curves[line_id] = dict(curve)
     return curves
 
 
@@ -296,7 +302,9 @@ class CurveService:
             workspace["coordinate_type"] = coordinate_type
             coordinate = workspace["coordinate_type"]
             fit, diagnostics, chart = self._fit_points(workspace["points"], fit_mode, coordinate, run["calculation_profile"])
-            diagnostics["sample_preview"] = self._sample_preview(fit, json.loads(qc["groups_json"]), line_id, coordinate)
+            groups = self.repository._line_qc_groups(qc, line_id)
+            diagnostics["sample_preview"] = self._sample_preview(fit, groups, line_id, coordinate)
+            publishable = bool(groups) and all(_qc_group_publishable(group) for group in groups)
             adjustment_id = workspace["adjustment_set_id"] or self._save_workspace(
                 db, run_id, line_id, int(qc["id"]), workspace, actor_user_id
             )
@@ -318,7 +326,7 @@ class CurveService:
                 "fit": fit,
                 "diagnostics": diagnostics,
                 "chart": chart,
-                "publishable": bool(qc["publishable"]),
+                "publishable": publishable,
             }
             cursor = db.execute(
                 (
@@ -339,7 +347,7 @@ class CurveService:
                     _json(fit),
                     _json(diagnostics),
                     _json(chart),
-                    int(bool(qc["publishable"])),
+                    int(publishable),
                     _sha(snapshot),
                     self.repository._actor(db, actor_user_id),
                     utc_now(),
@@ -483,16 +491,18 @@ class CurveService:
             if curve is None:
                 raise AnalysisError("analysis_curve_snapshot_not_found", "曲线快照不存在", status_code=404)
             latest_qc = self.repository._latest_qc(db, run_id)
-            if int(curve["qc_snapshot_id"]) != int(latest_qc["id"]):
+            if curve['qc_snapshot_id'] not in self.repository._current_line_qc_ids(db, run_id, line_id, latest_qc):
                 raise AnalysisError("analysis_curve_qc_stale", "质控决定已变化，请基于最新质控重新拟合")
-            if not curve["publishable"] or not latest_qc["publishable"]:
-                raise AnalysisError("analysis_curve_not_publishable", "当前质控或拟合结果不可发布")
-            fit, coordinate_type = json.loads(curve["fit_json"]), str(curve["coordinate_type"])
-            groups = [item for item in json.loads(latest_qc["groups_json"]) if item["line_id"] == line_id]
-            if not groups or any(item["statistics"]["effective_count"] <= 0 for item in groups):
+            groups = self.repository._line_qc_groups(latest_qc, line_id)
+            blocked = [item['sample_name'] for item in groups if not _qc_group_publishable(item)]
+            if blocked:
                 raise AnalysisError(
-                    "analysis_curve_effective_repeats_insufficient", "存在没有有效重复的样品，不能发布曲线"
+                    'analysis_curve_qc_unresolved', '请逐组复核当前谱线的重复性提示后再发布曲线',
+                    details={'line_id': line_id, 'sample_names': blocked},
                 )
+            if not groups or not curve['publishable']:
+                raise AnalysisError('analysis_curve_not_publishable', '当前质控或拟合结果不可发布')
+            fit, coordinate_type = json.loads(curve["fit_json"]), str(curve["coordinate_type"])
             line = next((item for item in _analysis_lines(payload) if str(item["id"]) == line_id), None)
             if line is None:
                 raise AnalysisError("analysis_curve_line_not_found", "分析线不存在", status_code=404)
@@ -592,10 +602,9 @@ class CurveService:
                 for line_id, snapshot_id in active.items()
                 if db.execute(
                     "SELECT qc_snapshot_id FROM analysis_curve_snapshots WHERE id=?", (snapshot_id,)
-                ).fetchone()[0]
-                != qc["id"]
+                ).fetchone()[0] not in self.repository._current_line_qc_ids(db, run_id, line_id, qc)
             ]
-            if stale or not qc["publishable"]:
+            if stale or not all(_qc_group_publishable(group) for group in json.loads(qc['groups_json'])):
                 raise AnalysisError(
                     "analysis_merge_qc_stale",
                     "质控已变化，请重新拟合并发布各分析线曲线后再合并",

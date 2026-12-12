@@ -1,3 +1,4 @@
+import { runPageAction } from '../../layout/runPageAction'
 import {useEffect,useState} from 'react'
 import {request} from '../../api/client'
 import type { AnalysisOptions } from '../../api/analysis'
@@ -43,13 +44,12 @@ export function IntensityOutput({token,runId,defaults,canPrint,canSaveMethod,can
   useEffect(() => () => {onBusyChange?.(false)},[onBusyChange])
   const output=async (selected=options) => {
     if(busy||disabled)return
-    setBusy(true)
-    try {
+    return runPageAction(onToast, '强度输出失败', async () => {
       const result=await requestIntensityOutput(token,runId,selected)
       let saved=0
       for(const file of result.files)if(await saveIntensityFile(file))saved++
       onToast(`强度输出完成，已保存 ${saved} 个文件${result.print_job?'；打印已提交':''}${result.method_draft?`；位置已保存为方法草稿 v${result.method_draft.latest_version}`:''}`)
-    } catch(error){onToast(error instanceof Error?error.message:'强度输出失败')}finally{setBusy(false)}
+    }, undefined, { setBusy })
   }
   const choices=<><div className="analysis-actions">
     {([['save_intensity','保存强度文件'],['print_intensity','打印强度'],['print_to_text','强度到文本'],['save_positions','保存校正波长']] as const).filter(([key])=>allowPositionOutput||key!=='save_positions').map(([key,label]) =>
@@ -58,10 +58,9 @@ export function IntensityOutput({token,runId,defaults,canPrint,canSaveMethod,can
     <button className="primary-button" disabled={busy || disabled || !Object.values(options).some(Boolean)} onClick={()=>void output()}>执行所选输出</button>
     <button className="secondary-button" disabled={busy || !canExecute} onClick={async()=>{
       if(busy)return
-      setBusy(true)
-      try{await saveIntensityDefaults(token,options);onToast('强度输出默认选项已保存')}
-      catch(error){onToast(error instanceof Error?error.message:'默认选项保存失败')}
-      finally{setBusy(false)}
+      return runPageAction(onToast, '默认选项保存失败',
+        () => saveIntensityDefaults(token, options),
+        () => onToast('强度输出默认选项已保存'), { setBusy })
     }}>保存为默认</button></div><small>逐样品、逐重复的峰值/背景宽表；强度文件采用新版格式{allowPositionOutput?'，校正位置保存为待审核的方法草稿':''}。</small></>
   if(presentation==='report')return <section className="surface report-export intensity-export">
     <div className="surface-heading"><h2>格式与输出</h2><Download size={18}/></div>

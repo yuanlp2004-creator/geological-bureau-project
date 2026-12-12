@@ -9,21 +9,14 @@ import {
   type CurrentMethodState,
   type Settings
 } from '../api'
+import { retryInitialRead } from '../api/client'
 import type { AnalysisRun } from '../api'
 import type { ReportSource } from '../pages/reports/ReportBuilder'
-import { DeviceDebugPage } from '../pages/devices/DeviceDebugPage'
-import { SpectroscopyWorkbench } from '../pages/acquisition/SpectroscopyWorkbench'
-import { EvaporationCurvesPage } from '../pages/acquisition/EvaporationCurvesPage'
-import { isSpectroscopyMode } from '../pages/acquisition/spectroscopySession'
-import { AnalysisPage } from '../pages/analysis/AnalysisPage'
-import { DataProcessingPage } from '../pages/postprocessing/DataProcessingPage'
-import { PreparedImportPage } from '../pages/postprocessing/PreparedImportPage'
-import { MaintenancePage } from '../pages/maintenance/MaintenancePage'
-import { HelpPage } from '../pages/help/HelpPage'
 import { entryForPage, navigationAvailability, navigationEntries, type NavigationEntry, type Page } from '../navigation'
-import { type ToastNotice, feedbackToneFor } from './feedback'
-import { ErrorPage } from './StatusPages'
+import { type ToastNotice, feedbackMessage, feedbackToneFor } from './feedback'
+import { ErrorPage, StartupScreen } from './StatusPages'
 import { PageHeading } from '../components/PageHeading'
+import { iconForEntry } from '../components/FunctionIcon'
 import { MessagePanel } from '../components/MessagePanel'
 import { RenderProfilerProbe } from '../components/RenderProfiler'
 import { runtimeEventsStore } from '../stores/runtimeEventsStore'
@@ -33,26 +26,40 @@ import { themeStore, useTheme } from '../stores/themeStore'
 import type { CSSProperties } from 'react'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
-import { confirmAction } from '../platform/dialogs'
+import { ActionConfirmation, ConfirmationContext, useConfirmationHost } from '../components/ActionConfirmation'
 import { createNavigationGuard, type DirtyGuard, type GuardNavigation, type RegisterDirtyGuard } from './navigationGuard'
-import { Workspace } from '../pages/workspace/WorkspacePage'
-import { MethodsPage } from '../pages/methods/MethodsPage'
 import { WorkspaceOpenMethodDialog } from '../pages/methods/OpenMethodDialog'
 import type { MethodShortcutAction, MethodShortcutRequest } from '../pages/methods/methodShortcuts'
-import { MigrationWorkspace } from '../pages/migration/MigrationWorkspace'
-import { SpectrumViewerPage } from '../pages/spectra/SpectrumViewerPage'
 import { permissionScopeKey } from '../stores/workbenchStore'
-import { SampleQueuePage } from '../pages/sampleQueues/SampleQueuePage'
-import { AboutPage } from '../pages/about/AboutPage'
-import { UsersPage } from '../pages/auth/UsersPage'
-import { AuditPage } from '../pages/auth/AuditPage'
+import { workspacePages, type WorkspaceTarget } from './workspacePages'
+import { ScreenWidthContext } from '../components/screenCalibration'
 
-export function WorkspaceApp({ token, user, onLogout }: { token: string; user: AuthUser; onLogout: () => void }) {
+const refreshTargetKey = 'geospectrum.refresh-target'
+type RefreshTarget = Pick<WorkspaceTarget, 'key' | 'view' | 'spectrumFileGroup' | 'spectrumRecordId'>
+
+function readRefreshTarget(userId: number): RefreshTarget | null {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(refreshTargetKey) ?? 'null')
+    if (saved?.userId !== userId || typeof saved.key !== 'string') return null
+    return {
+      key: saved.key,
+      view: typeof saved.view === 'string' ? saved.view : null,
+      spectrumFileGroup: typeof saved.spectrumFileGroup === 'string' ? saved.spectrumFileGroup : undefined,
+      spectrumRecordId: typeof saved.spectrumRecordId === 'string' ? saved.spectrumRecordId : undefined,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }: {
+  token: string
+  user: AuthUser
+  onLogout: () => void
+  onCurrentMethodObserved: (method: CurrentMethodState | null) => void
+}) {
   const theme = useTheme()
-  const [target, setTarget] = useState<{
-    page: Page; key: string; view: string | null; entryView: string | null; explicitView: boolean; navigationId: number
-    spectrumFileGroup?: string; spectrumRecordId?: string
-  }>({
+  const [target, setTarget] = useState<WorkspaceTarget>({
     page: 'workspace',
     key: 'workspace.overview',
     view: null,
@@ -60,6 +67,7 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
     explicitView: false,
     navigationId: 0
   })
+  const [refreshTarget, setRefreshTarget] = useState(() => readRefreshTarget(user.id))
   const [dockHeight, setDockHeight] = useState(28)
   const { sidebarCollapsed, informationExpanded, focusMode } = useShellLayout(user.id)
   const canReadEvents = user.permissions.includes('runtime-events.read')
@@ -70,7 +78,9 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
   const [about, setAbout] = useState<About | null>(null)
   const [capabilities, setCapabilities] = useState<Capability[]>([])
   const [health, setHealth] = useState<'online' | 'offline'>('offline')
+  const [workspaceLoaded, setWorkspaceLoaded] = useState(false)
   const [currentMethod, setCurrentMethod] = useState<CurrentMethodState | null>(null)
+  useLayoutEffect(() => onCurrentMethodObserved(currentMethod), [currentMethod, onCurrentMethodObserved])
   const currentMethodRevision = useRef(0)
   const [methodDialogToken, setMethodDialogToken] = useState<string | null>(null)
   const [reportSource, setReportSource] = useState<ReportSource | null>(null)
@@ -82,20 +92,29 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
   }), [])
   const [toast, setToast] = useState<ToastNotice | null>(null)
   const [loading, setLoading] = useState(true)
-  const showToast = useCallback((message: string) => setToast({ message, tone: feedbackToneFor(message) }), [])
+  const showToast = useCallback((message: string) => {
+    const text = feedbackMessage(message)
+    if (text) setToast({ message: text, tone: feedbackToneFor(text) })
+  }, [])
   const entries = useMemo(() => navigationEntries(capabilities, user.permissions), [capabilities, user.permissions])
   const permissionsKey = useMemo(() => permissionScopeKey(user.permissions), [user.permissions])
   const methodVersionId = currentMethod?.referenced_version?.id ?? null
   const workbenchIdentity = { userId: user.id, permissionsKey, methodVersionId }
-  const workbenchKey = JSON.stringify([user.id, permissionsKey, methodVersionId])
   const activeEntry =
     entries.find((entry) => entry.key === target.key) ?? entryForPage(entries, target.page, target.view)
   const page = target.page
+  const pageRegistration = workspacePages[page]
   const spectroscopyLock = useRef<string | null>(null)
   const dirtyGuardRef = useRef<DirtyGuard | null>(null)
   const navigationSession = useRef(0)
-  const workspaceLoadRequest = useRef(0)
-  const [runGuard] = useState(() => createNavigationGuard(confirmAction))
+  const workspaceLoad = useRef<AbortController | null>(null)
+  const { confirm, options: confirmation, answer } = useConfirmationHost()
+  const [runGuard] = useState(() => createNavigationGuard(message => confirm({
+    title: '放弃未保存的修改',
+    message,
+    confirmLabel: '放弃修改',
+    cancelLabel: '继续编辑',
+  })))
   const switchBlockedReason = useCallback(() => hardwareLockStore.blockedReason() ?? spectroscopyLock.current, [])
   const canLeave = useCallback(() => {
     const blocked = switchBlockedReason()
@@ -124,31 +143,69 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
   }, [])
 
   const loadData = useCallback(async (refreshDevices = false) => {
-    const request = ++workspaceLoadRequest.current
+    workspaceLoad.current?.abort()
+    const controller = new AbortController()
+    workspaceLoad.current = controller
+    const { signal } = controller
     const session = navigationSession.current
-    const isCurrent = () => request === workspaceLoadRequest.current && session === navigationSession.current
+    const isCurrent = () => !signal.aborted && session === navigationSession.current
     const methodRevision = currentMethodRevision.current
     setLoading(true)
     if (canReadEvents) void runtimeEventsStore.refresh()
     if (refreshDevices && canReadDevices) void hardwareLockStore.reconcile(token)
-    const healthCheck = api.health().then(
-      (status) => { if (isCurrent()) setHealth(status.status === 'ok' ? 'online' : 'offline') },
-      () => { if (isCurrent()) setHealth('offline') },
-    )
+    const healthCheck = retryInitialRead(async () => {
+      const health = await api.health(signal)
+      if (health.status !== 'ok') throw new Error('本机服务尚未就绪')
+    }, signal)
     const optional = <T,>(request: Promise<T>, apply: (value: T) => void) => request.then((value) => {
       if (isCurrent()) apply(value)
     }, () => undefined)
-    await Promise.all([
-      healthCheck,
-      user.permissions.includes('settings.read') && optional(api.settings(token), setSettings),
-      user.permissions.includes('about.read') && optional(api.about(token), setAbout),
-      optional(api.capabilities(), (manifest) => setCapabilities(manifest.capabilities)),
-      user.permissions.includes('methods.read') && optional(api.currentMethod(token), (method) => {
-        if (methodRevision === currentMethodRevision.current) setCurrentMethod(method)
-      }),
-    ])
-    if (isCurrent()) setLoading(false)
+    try {
+      const [manifest] = await Promise.all([
+        retryInitialRead(() => api.capabilities(signal), signal),
+        healthCheck,
+        user.permissions.includes('settings.read') && optional(api.settings(token), setSettings),
+        user.permissions.includes('about.read') && optional(api.about(token), setAbout),
+        user.permissions.includes('methods.read') && optional(api.currentMethod(token), (method) => {
+          if (methodRevision === currentMethodRevision.current) setCurrentMethod(method)
+        }),
+      ])
+      if (!isCurrent()) return
+      setCapabilities(manifest.capabilities)
+      setHealth('online')
+      setWorkspaceLoaded(true)
+    } catch {
+      if (isCurrent()) setHealth('offline')
+    } finally {
+      if (isCurrent()) setLoading(false)
+      controller.abort()
+      if (workspaceLoad.current === controller) workspaceLoad.current = null
+    }
   }, [token, user.permissions, canReadEvents, canReadDevices])
+
+  const handleRefresh = async () => {
+    if (hardwareLockStore.getSnapshot().status === 'unknown') await hardwareLockStore.reconcile(token)
+    return guardNavigation(() => {
+      const dirty = dirtyGuardRef.current?.()
+      return dirty ? { reason: dirty.reason } : null
+    }, () => {
+      const { key, view, spectrumFileGroup, spectrumRecordId } = target
+      window.sessionStorage.setItem(refreshTargetKey, JSON.stringify({ userId: user.id, key, view, spectrumFileGroup, spectrumRecordId }))
+      window.location.reload()
+    })
+  }
+
+  useLayoutEffect(() => {
+    window.sessionStorage.removeItem(refreshTargetKey)
+  }, [])
+  useLayoutEffect(() => {
+    if (loading || !capabilities.length || !refreshTarget) return
+    const entry = entries.find(item => item.key === refreshTarget.key)
+    if (entry && !navigationAvailability(entry, currentMethod).disabled) {
+      setTarget({ ...refreshTarget, page: entry.page, entryView: refreshTarget.view, explicitView: true, navigationId: 0 })
+    }
+    setRefreshTarget(null)
+  }, [loading, capabilities, refreshTarget, entries, currentMethod])
 
   useLayoutEffect(() => {
     const session = { token, userId: user.id, canRead: canReadDevices }
@@ -183,6 +240,7 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
   }, [canReadEvents])
   useEffect(() => {
     void loadData()
+    return () => workspaceLoad.current?.abort()
   }, [loadData, user.id])
   useEffect(() => {
     setMethodDialogToken(null)
@@ -260,29 +318,29 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
   })
   const handleMethodView = useCallback((view: string) => handleInternalView('methods', view), [handleInternalView])
   const handleAnalysisView = useCallback((view: string) => handleInternalView('analysis', view), [handleInternalView])
-  const analysisInitialView = target.entryView === 'quality' || target.entryView === 'curve' ||
-    target.entryView === 'standards' || target.entryView === 'samples' ? target.entryView : 'raw'
 
-  return (
-    <div
+  return <>
+    {health === 'offline' && (loading
+      ? <StartupScreen />
+      : <ErrorPage title="工作台加载失败" onRetry={() => void loadData(true)} />)}
+    {workspaceLoaded && <div
       className={`app-shell${canReadEvents ? ' with-runtime-messages' : ''}`}
-      style={{ '--runtime-dock-height': `${canReadEvents ? dockHeight : 0}px` } as CSSProperties}
+      style={{
+        '--runtime-dock-height': `${canReadEvents ? dockHeight : 0}px`,
+        display: health === 'offline' ? 'none' : undefined,
+      } as CSSProperties}
       data-testid="app-shell"
       data-theme={theme}
       data-density={settings?.display.density ?? 'comfortable'}
       data-focus-mode={focusMode}
     >
       <RenderProfilerProbe id="WorkspaceApp" />
-      {health === 'offline' && !loading && !about && !capabilities.length ? (
-        <ErrorPage onRetry={() => void loadData(true)} />
-      ) : (
         <>
           <Sidebar
             activeEntry={activeEntry}
             entries={entries}
             onNavigate={handleNavigation}
             currentMethod={currentMethod}
-            health={health}
             showStatusBar={settings?.display.show_status_bar !== false}
             collapsed={sidebarCollapsed}
             focusMode={focusMode}
@@ -292,7 +350,7 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
           <main className="main-area">
             <Header
               activeEntry={activeEntry}
-              onRefresh={() => void loadData(true)}
+              onRefresh={() => void handleRefresh()}
               loading={loading}
               onNavigate={handlePage}
               entries={entries}
@@ -322,106 +380,31 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
                 }} />
             )}
             <div className="page-scroll-region">
-            {activeEntry && !isSpectroscopyMode(page) && page !== 'analysis' && <PageHeading entry={activeEntry} actionsRef={setPageActionsTarget} />}
-            {page === 'workspace' && (
-              <Workspace
-                token={token}
-                health={health}
-                canClearEvents={user.permissions.includes('runtime-events.write')}
-                canReadDevices={canReadDevices}
-                currentMethod={currentMethod}
-                capabilities={capabilities}
-                entries={entries}
-                onNavigate={handlePage}
-                onToast={showToast}
-              />
-            )}
-            {page === 'methods' && (
-              <MethodsPage
-                {...workbenchIdentity}
-                token={token}
-                currentUser={user}
-                currentMethod={currentMethod}
-                initialSection={target.entryView}
-                explicitInitialSection={target.explicitView}
-                navigationId={target.navigationId}
-                shortcut={methodShortcut}
-                onShortcutHandled={() => setMethodShortcut(null)}
-                onViewChange={handleMethodView}
-                onCurrentMethodChange={updateCurrentMethod}
-                switchBlockedReason={switchBlockedReason}
-                registerDirtyGuard={registerDirtyGuard}
-                guardNavigation={guardNavigation}
-                onToast={showToast}
-              />
-            )}
-            {page === 'migration' && <MigrationWorkspace token={token} currentUser={user} onToast={showToast} />}
-            {page === 'spectra' && <SpectrumViewerPage userId={user.id} permissionsKey={permissionsKey}
-              token={token} initialFileGroup={target.spectrumFileGroup} initialRecordId={target.spectrumRecordId}
-              currentMethodVersionId={currentMethod?.referenced_version?.id}
-              actionsTarget={pageActionsTarget} canExport={user.permissions.includes('spectra.export')} onToast={showToast} onClose={()=>handlePage('workspace')} />}
-            {page === 'prepared-import' && <PreparedImportPage token={token} currentMethod={currentMethod}
-              canWrite={user.permissions.includes('postprocessing.write')} onToast={showToast}
-              onViewSpectra={viewSpectrumFile} />}
-            {(page === 'postprocessing' || page === 'reports') && (
-              <DataProcessingPage {...workbenchIdentity} registerDirtyGuard={registerDirtyGuard}
-                token={token} page={page} initialView={target.view}
-                reportSource={reportSource} onReportSourceChange={setReportSource}
-                permissions={user.permissions} onViewChange={(view) => handleInternalView('reports', view)} onToast={showToast} />
-            )}
-            {page === 'samples' && <SampleQueuePage token={token} onToast={showToast} entryRequest={sampleEntryRequest} />}
-            {(page === 'acquisition' || page === 'mercury-calibration') && (
-              <DeviceDebugPage token={token} permissions={user.permissions} settings={settings}
-                initialView={page === 'mercury-calibration' ? 'alignment' : target.view}
-                onSettingsChange={setSettings} onViewChange={view => handleInternalView('acquisition', view)} onToast={showToast} />
-            )}
-            {isSpectroscopyMode(page) && (
-              <SpectroscopyWorkbench mode={page} view={page === 'dispersion' && target.view === 'curve' ? 'curve' : 'capture'} token={token} permissions={user.permissions} entries={entries}
-                currentMethod={currentMethod} onNavigate={handleNavigation} onViewSpectra={viewSpectrumFile} onLockChange={updateSpectroscopyLock} onToast={showToast} />
-            )}
-            {page === 'evaporation-curves' && <EvaporationCurvesPage token={token} userId={user.id} permissionsKey={permissionsKey}
-              currentMethodVersionId={currentMethod?.referenced_version?.id} actionsTarget={pageActionsTarget}
-              canExport={user.permissions.includes('spectra.export')} onToast={showToast} onClose={()=>handlePage('workspace')} />}
-            {page === 'analysis' && (
-              <AnalysisPage
-                key={workbenchKey}
-                {...workbenchIdentity}
-                token={token}
-                initialView={analysisInitialView}
-                explicitInitialView={target.explicitView && analysisInitialView !== 'raw'}
-                navigationId={target.navigationId}
-                onViewChange={handleAnalysisView}
-                canExecute={user.permissions.includes('analysis.execute')}
-                canIntervene={user.permissions.includes('analysis.intervene')}
-                canQuality={user.permissions.includes('analysis.quality')}
-                canCurve={user.permissions.includes('analysis.curve')}
-                canPrint={user.permissions.includes('analysis.print')}
-                canSaveMethod={user.permissions.includes('methods.write')}
-                information={canReadEvents ? { expanded: informationExpanded, setExpanded: shellLayoutStore.setInformationExpanded } : undefined}
-                onCurrentRunChange={rememberAnalysis}
-                onToast={showToast}
-              />
-            )}
-            {page === 'maintenance' && (
-              <MaintenancePage
-                token={token}
-                canWrite={user.permissions.includes('maintenance.write')}
-                onToast={showToast}
-              />
-            )}
-            {page === 'help' && <HelpPage token={token} onToast={showToast} />}
-            {page === 'about' && (
-              <AboutPage about={about} token={token} permissions={user.permissions} />
-            )}
-            {page === 'users' && <UsersPage token={token} currentUser={user} onToast={showToast} />}
-            {page === 'audit' && <AuditPage token={token} />}
+              {activeEntry && pageRegistration.shellHeading !== false && (
+                <PageHeading title={activeEntry.label} icon={iconForEntry(activeEntry)} actionsRef={setPageActionsTarget} />
+              )}
+              <ConfirmationContext value={confirm}>
+                <ScreenWidthContext.Provider value={settings?.display.screen_width_mm}>
+                  {pageRegistration.render({
+                    target, token, user, identity: workbenchIdentity, health, settings, about, currentMethod, capabilities, entries,
+                    actionsTarget: pageActionsTarget,
+                    information: canReadEvents ? { expanded: informationExpanded, setExpanded: shellLayoutStore.setInformationExpanded } : undefined,
+                    methodShortcut, sampleEntryRequest, onNavigate: handlePage, onNavigateEntry: handleNavigation,
+                    onViewChange: handleInternalView, onMethodViewChange: handleMethodView, onAnalysisViewChange: handleAnalysisView,
+                    onMethodShortcutHandled: () => setMethodShortcut(null), switchBlockedReason, registerDirtyGuard, guardNavigation,
+                    onSpectroscopyLockChange: updateSpectroscopyLock, onSettingsChange: setSettings, onCurrentMethodChange: updateCurrentMethod,
+                    onViewSpectra: viewSpectrumFile, onCurrentRunChange: rememberAnalysis, reportSource, onReportSourceChange: setReportSource,
+                    onToast: showToast
+                  })}
+                </ScreenWidthContext.Provider>
+              </ConfirmationContext>
             </div>
             {canReadEvents && <MessagePanel key={user.id} userId={user.id} onHeightChange={setDockHeight}
               health={health} canReadDevices={canReadDevices} expanded={informationExpanded}
               onExpandedChange={shellLayoutStore.setInformationExpanded} />}
           </main>
         </>
-      )}
+      {confirmation && <ActionConfirmation options={confirmation} onAnswer={answer} />}
       {toast && (
         <div
           className={`toast ${toast.tone}`}
@@ -443,6 +426,6 @@ export function WorkspaceApp({ token, user, onLogout }: { token: string; user: A
           </button>
         </div>
       )}
-    </div>
-  )
+    </div>}
+  </>
 }

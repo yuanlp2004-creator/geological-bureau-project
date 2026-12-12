@@ -126,6 +126,7 @@ export async function checkLegacyAnalysisLayout(page,result,output){
  assert.ok(run.samples.every(s=>s.sample_name.startsWith('核对编号')));assert.deepEqual(await call(page,`/api/v1/analyses/runs/${original.id}`),original)
  await host.getByRole('button',{name:'清除样品编号',exact:true}).click();await page.waitForFunction(()=>[...document.querySelectorAll('.analysis-sample-rail tbody tr')].every(row=>row.lastElementChild.textContent==='?'))
  run=await current();assert.ok(run.samples.every(s=>s.sample_name===''));assert.equal(await top.getByRole('button',{name:'开始测量',exact:true}).isDisabled(),true)
+ assert.ok(await host.getByRole('button',{name:'锁定谱带记录',exact:true}).isDisabled())
  await host.getByRole('button',{name:'录入列表样品编号',exact:true}).click()
  await enterNames('最终编号')
  await names.getByRole('button',{name:'确定',exact:true}).click();await names.waitFor({state:'hidden'});await waitForSpectrumInk(plot);run=await current()
@@ -140,9 +141,10 @@ export async function checkLegacyAnalysisLayout(page,result,output){
  await host.getByRole('button',{name:'解锁谱带记录',exact:true}).click();await plot.getByRole('button',{name:'上一谱带',exact:true}).click();await plot.locator('.legacy-spectrum-banner').filter({hasText:'记录号：[1]'}).waitFor()
  await checkAnalysisStripPan(plot)
  const versionsBefore=await call(page,`/api/v1/methods/${method.id}/versions`)
- for(const [label,count] of [['校参考线',1],['校正谱线',before.lines.length]]){
-  const pending=page.waitForResponse(r=>r.url().endsWith('/spectra/0/calibration')&&r.request().method()==='GET')
-  await top.getByRole('button',{name:label,exact:true}).click();assert.equal((await pending).status(),200)
+ for(const [label,count,key,scope] of [['校参考线',1,'F5','reference'],['校正谱线',before.lines.length,'F6','all']]){
+  const pending=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/spectra/0/calibration') &&
+   new URL(r.url()).searchParams.get('scope')===scope && r.request().method()==='GET')
+  await top.getByRole('button',{name:label,exact:true}).focus();await page.keyboard.press(key);assert.equal((await pending).status(),200)
   await page.waitForFunction(()=>!document.querySelector('[aria-label="校正谱线"]').disabled)
   await menu('校线结果');const dialog=page.getByRole('dialog',{name:label,exact:true});assert.equal(await dialog.locator('tbody tr').count(),count);await dialog.getByRole('button',{name:'关闭',exact:true}).click()
  }
@@ -173,10 +175,12 @@ export async function checkLegacyAnalysisLayout(page,result,output){
  await calculation.getByRole('button',{name:'确定',exact:true}).click()
  await review.getByRole('heading',{name:'标准曲线',exact:true}).waitFor()
  assert.equal(await page.locator('dialog[open]').count(),0)
- for(const label of ['曲线图','标准点','样品结果']){await review.getByRole('button',{name:label,exact:true}).click();assert.equal(await review.locator('.analysis-view-tabs .active').innerText(),label)}
- await review.getByRole('button',{name:'返回谱图',exact:true}).click()
+ assert.equal(await review.getByRole('navigation',{name:'分析视图'}).count(),0)
+ assert.equal(await review.locator('.standard-curve-footer').count(),0)
+ await review.getByRole('button',{name:'下一谱线',exact:true}).waitFor()
+ await review.getByRole('button',{name:'关闭',exact:true}).click()
  await host.locator('.analysis-desk-spectrum').waitFor()
- check('暂停后继续测量可完成分析，自动弹出分析计算，确认后打开标准曲线、标准点和样品结果')
+ check('暂停后继续测量可完成分析，确认分析计算后直接打开单行工具栏的标准曲线')
  result.layouts=[]
  for(const [width,height] of [[1440,1000],[1060,680]]){
   await page.evaluate(({width,height})=>window.__TAURI__.core.invoke('plugin:window|set_size',{value:{Logical:{width,height}}}),{width,height});await page.waitForTimeout(200)

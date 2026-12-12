@@ -1,12 +1,15 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { SectionHeading } from '../../components/SectionHeading'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { LegacySourcePicker } from '../../components/LegacySourcePicker'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, Archive, CheckCircle2, Database, RefreshCw, Upload } from 'lucide-react'
+import { AlertTriangle, Archive, CheckCircle2, RefreshCw, Upload } from 'lucide-react'
 import { api, type AuthUser, type ResultMigrationDiagnostic, type ResultMigrationRun } from '../../api'
 import { CopyableCode } from '../../components/InformationDisplay'
 import { MigrationCheckList } from './MigrationCheckList'
+import { MigrationLayout } from './MigrationLayout'
 import { formatDateTime } from '../../components/dateFormat'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 
 export function ResultMigrationPage({
   token,
@@ -20,24 +23,23 @@ export function ResultMigrationPage({
   const [diagnostic, setDiagnostic] = useState<ResultMigrationDiagnostic | null>(null)
   const [runs, setRuns] = useState<ResultMigrationRun[]>([])
   const [activeRun, setActiveRun] = useState<ResultMigrationRun | null>(null)
+  const [batchRunId, setBatchRunId] = useState<string>()
   const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
+  const feedback = useFormFeedback()
   const canWrite = currentUser.permissions.includes('result-migration.write')
 
-  const load = useCallback(async () => {
-    try {
-      const [nextDiagnostic, nextRuns] = await Promise.all([
-        api.resultMigrationDiagnostics(token),
-        api.resultMigrationRuns(token)
-      ])
+  const load = useCallback(() => {
+    return runPageAction(onToast, '无法读取结果迁移状态', () => Promise.all([
+      api.resultMigrationDiagnostics(token),
+      api.resultMigrationRuns(token)
+    ]), ([nextDiagnostic, nextRuns]) => {
       setDiagnostic(nextDiagnostic)
       setRuns(nextRuns.runs)
       setActiveRun((current) =>
         current ? (nextRuns.runs.find((item) => item.id === current.id) ?? current) : (nextRuns.runs[0] ?? null)
       )
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '无法读取结果迁移状态')
-    }
+    })
   }, [token, onToast])
   useEffect(() => {
     void load()
@@ -45,46 +47,39 @@ export function ResultMigrationPage({
 
   const stage = async () => {
     if (!path.trim() || !canWrite) return
-    setBusy(true)
-    try {
-      const next = await api.stageResultMigration(token, path.trim())
+    feedback.clear()
+    return runPageAction(onToast, '结果文件暂存失败', () => api.stageResultMigration(token, path.trim()), next => {
+      setBatchRunId(undefined)
       setActiveRun(next)
       setRuns((current) => [next, ...current.filter((item) => item.id !== next.id)])
       onToast('结果文件已暂存')
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '结果文件暂存失败')
-    } finally {
-      setBusy(false)
-    }
+    }, { setBusy, reportError: (error, fallback) => feedback.report(error, fallback, { result_source_extension_invalid: 'path' }) })
   }
   const commit = async () => {
     if (!activeRun || activeRun.status !== 'staged' || !canWrite) return
-    setBusy(true)
-    try {
-      const next = await api.commitResultMigration(token, activeRun.id)
+    return runPageAction(onToast, '结果矩阵提交失败', () => api.commitResultMigration(token, activeRun.id), next => {
       setActiveRun(next)
       setRuns((current) => current.map((item) => (item.id === next.id ? next : item)))
       onToast('结果矩阵已原子提交')
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '结果矩阵提交失败')
-    } finally {
-      setBusy(false)
-    }
+    }, { setBusy })
   }
-  const record = activeRun?.staging?.records[0]
-  return (
-    <div
-      className="page-content migration-page result-migration-page refined-page remaining-page"
-      data-testid="result-migration-page"
-    >
-
-
-      
+  const record = activeRun?.staging?.records?.[0]
+  const counts = activeRun?.report?.counts
+  const checks = activeRun?.report?.checks
+  const issues = activeRun?.report?.issues ?? []
+  const source = activeRun?.source_file
+  const sourceDetails = [
+    source?.size == null ? undefined : `${(source.size / 1024).toFixed(1)} KB`,
+    activeRun?.parser?.encoding,
+    activeRun?.parser?.endianness,
+  ].filter(Boolean).join(' · ')
+  const sourceContent = (
       <section className="surface migration-source-surface">
         <div className="surface-heading">
           <SectionHeading title={<>选择结果文件</>} />
           <div className="file-actions"> <div className="page-intro-actions file-actions">
           <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="batch-results" label="批量迁移结果文件" multiple disabled={busy} onOpened={async result => {
+        setBatchRunId(result.run_id)
         await load(); setActiveRun(await api.resultMigrationRun(token, result.run_id))
       }}/>
           <button type="button" className="secondary-button" onClick={() => void load()} disabled={busy}>
@@ -93,19 +88,21 @@ export function ResultMigrationPage({
           </button>
         </div> </div>
         </div>
+        <FormFeedback feedback={feedback} />
         <LegacySourcePicker
           token={token}
           kind="result-migration"
           disabled={!canWrite || busy}
           selectedPath={path}
-          onSelect={(source) => setPath(source.path)}
+          onSelect={(source) => { feedback.clear(); setPath(source.path) }}
         />
         <div className="migration-path-form">
           <label className="field">
             <span>文件路径</span>
             <input
+              {...feedback.field('path')}
               value={path}
-              onChange={(event) => setPath(event.target.value)}
+              onChange={(event) => { feedback.clear(); setPath(event.target.value) }}
               placeholder="C:\\SpecDirect\\DATA\\result.pdt"
             />
           </label>
@@ -125,7 +122,8 @@ export function ResultMigrationPage({
           </div>
         </div>
       </section>
-      {activeRun && (
+  )
+  const report = activeRun && (
         <section className="surface migration-report-surface" data-testid="result-migration-report">
           <div className="surface-heading">
             <div>
@@ -147,35 +145,34 @@ export function ResultMigrationPage({
             <div>
               <span>样品 / 谱线</span>
               <strong>
-                {activeRun.report.counts.samples} / {activeRun.report.counts.lines}
+                {counts?.samples ?? '—'} / {counts?.lines ?? '—'}
               </strong>
               <small>原始行列维度</small>
             </div>
             <div>
               <span>展开波段</span>
-              <strong>{activeRun.report.counts.bands}</strong>
+              <strong>{counts?.bands ?? '—'}</strong>
               <small>重复计数展开</small>
             </div>
             <div>
               <span>矩阵值</span>
-              <strong>{activeRun.report.counts.matrix_values}</strong>
+              <strong>{counts?.matrix_values ?? '—'}</strong>
               <small>原始值未重算</small>
             </div>
           </div>
           <div className="migration-report-grid">
             <div>
               <h3>一致性检查</h3>
-              <MigrationCheckList checks={activeRun.report.checks} status={activeRun.status} />
+              {checks && Object.keys(checks).length > 0
+                ? <MigrationCheckList checks={checks} status={activeRun.status} />
+                : <p className="field-hint">此记录未保存检查明细。</p>}
             </div>
             <div>
               <h3>源文件与方法</h3>
               <div className="spectrum-fingerprint">
-                <strong title={activeRun.source_file.name}>{activeRun.source_file.name}</strong>
-                <code>{activeRun.source_file.sha256}</code>
-                <small>
-                  {(activeRun.source_file.size / 1024).toFixed(1)} KB · {activeRun.parser.encoding} ·{' '}
-                  {activeRun.parser.endianness}
-                </small>
+                <strong title={source?.name}>{source?.name ?? '未记录源文件名'}</strong>
+                <code>{source?.sha256 ?? '—'}</code>
+                <small>{sourceDetails || '—'}</small>
               </div>
               {record && (
                 <div className="spectrum-layout-facts">
@@ -211,9 +208,9 @@ export function ResultMigrationPage({
               </div>
             </div>
           )}
-          {activeRun.report.issues.length > 0 && (
+          {issues.length > 0 && (
             <div className="migration-issues">
-              {activeRun.report.issues.map((issue) => (
+              {issues.map((issue) => (
                 <div key={issue.code}>
                   <AlertTriangle size={14} />
                   <span>
@@ -240,7 +237,8 @@ export function ResultMigrationPage({
             )}
           </div>
         </section>
-      )}
+  )
+  const history = (
       <section className="surface migration-history-surface">
         <div className="surface-heading">
           <div>
@@ -261,10 +259,8 @@ export function ResultMigrationPage({
               disabled={busy}
               onClick={async () => {
                 if(busy)return
-                setBusy(true)
-                try{setActiveRun(await api.resultMigrationRun(token,run.id))}
-                catch(error){onToast(error instanceof Error?error.message:'无法读取迁移记录')}
-                finally{setBusy(false)}
+                return runPageAction(onToast, '无法读取迁移记录',
+                  () => api.resultMigrationRun(token, run.id), setActiveRun, { setBusy })
               }}
                 className={activeRun?.id === run.id ? 'active' : ''}
               >
@@ -272,9 +268,9 @@ export function ResultMigrationPage({
                   {run.status === 'committed' ? '已提交' : run.status === 'failed' ? '已回滚' : '待提交'}
                 </span>
                 <div>
-                  <strong title={run.source_file.name}>{run.source_file.name}</strong>
+                  <strong title={run.source_file?.name}>{run.source_file?.name ?? '未记录源文件名'}</strong>
                   <small>
-                    {formatDateTime(run.created_at)} · {run.format.toUpperCase()} · {run.report.counts?.bands ?? 0} 波段
+                    {formatDateTime(run.created_at)} · {run.format.toUpperCase()} · {run.report?.counts?.bands ?? '—'} 波段
                   </small>
                 </div>
                 <code title={run.fingerprint}>{run.fingerprint.slice(0, 12)}</code>
@@ -283,6 +279,16 @@ export function ResultMigrationPage({
           </div>
         )}
       </section>
+  )
+
+  return (
+    <div
+      className="page-content migration-page result-migration-page refined-page remaining-page"
+      data-testid="result-migration-page"
+    >
+      <MigrationLayout sourceTitle="选择结果文件" source={sourceContent} history={history} report={report}
+        reportId={activeRun?.id} sourceName={source?.name}
+        keepSourceOpen={Boolean(activeRun && batchRunId === activeRun.id)} />
     </div>
   )
 }

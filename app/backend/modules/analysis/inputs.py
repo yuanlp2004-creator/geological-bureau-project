@@ -6,8 +6,9 @@ import sqlite3
 import struct
 from typing import Any
 from ..methods import MethodService, MethodDomainError
-from ..spectral_lines import canonical_lines, exposure_interval
+from ..spectral_lines import exposure_interval
 from .errors import AnalysisError
+from .rules import _operational_lines
 
 
 def calculation_profile(conditions: dict[str, Any]) -> str:
@@ -20,6 +21,19 @@ def calculation_profile(conditions: dict[str, Any]) -> str:
 class AnalysisInputs:
     def __init__(self, methods: MethodService):
         self.methods = methods
+
+    @staticmethod
+    def check_legacy_line_drift(geometry, lines, drift: int) -> None:
+        for line in lines:
+            wave = float(line['wavelength_nm'])
+            actual = float(line.get('actual_wavelength_nm') or wave)
+            offset = int(line.get('background_offset_points') or 0)
+            for check_wave, shift, field in [(wave, 0, '理论位置'), (actual, 0, '实际位置'),
+                    *([(actual, offset, '背景位置')] if offset and line['line_type'] != 'positioning' else [])]:
+                if not geometry.within_legacy_drift(check_wave, drift, offset_points=shift):
+                    raise AnalysisError('analysis_legacy_line_drift_outside_ccd',
+                        f"{line['element']} {wave:.4f} 的{field}超出 CCD 安全边界",
+                        details={'line_id': line['id'], 'position': field, 'allow_ccd_drift_um': drift})
 
     def candidate(
         self,
@@ -47,7 +61,7 @@ class AnalysisInputs:
                 "analysis_geometry_missing", "方法引用的 CCD 布局或色散校准不存在", details={"line_id": line.get("id")}
             ) from exc
         from ..acquisition import AcquisitionService, AcquisitionError
-        location = AcquisitionService.line_location(db, sample['acquisition_sample_id'], line['id'])
+        location = AcquisitionService.line_location(db, sample['acquisition_sample_id'], line.get('source_line_id', line['id']))
         detected = geometry.locate(float(line.get("actual_wavelength_nm") or line["wavelength_nm"])) if not location else None
         if detected is None and location is None:
             raise AnalysisError(
@@ -56,6 +70,20 @@ class AnalysisInputs:
                 details={"line_id": line.get("id"), "wavelength_nm": line.get("wavelength_nm")},
             )
         ccd_index, expected_float = (location['ccd_index'], location['point_index']) if location else detected[:2]
+        calibration = json.loads(run['measurement_calibration_json'] or '{}')
+        alignment = calibration.get('positions', {})
+        expected_float = self._aligned_point(alignment, line['id'], ccd_index, location, expected_float)
+        if calibration and run['calculation_profile'] == 'legacy_2_0_2':
+            first = calibration['sample_position']
+            # Each leg starts from the saved calibration, then follows the previous sample.
+            if sample_position not in (first, first - 1):
+                predecessor = sample_position - 1 if sample_position > first else sample_position + 1
+                previous = db.execute(
+                    "SELECT peak_position FROM analysis_line_results WHERE run_id=? AND sample_position=? AND line_id=?",
+                    (run['id'], predecessor, str(line['id'])),
+                ).fetchone()
+                if previous is not None:
+                    expected_float = previous['peak_position']
         band = next((band for band in AcquisitionService.band_metadata(db, sample['acquisition_sample_id'])
                      if band['ccd_index'] == ccd_index and (not location or band.get('turn_index') == location['turn_index'])), None)
         if band is None:
@@ -89,7 +117,7 @@ class AnalysisInputs:
                 intermediates.get("corrected_expected_position", round(float(row["expected_position"])))
             )
             offsets[str(row["line_id"])] = int(row["peak_position"] - corrected_expected)
-        if interval is not None and line.get('internal_standard_mode') == 'line':
+        if interval is not None and line.get('internal_standard_mode') == 'line' and not line.get('legacy_mapped_internal'):
             internal = next((item for item in lines if item['id'] == line['internal_standard_line_id']), None)
             if internal is not None:
                 internal_location = AcquisitionService.line_location(db, sample['acquisition_sample_id'], internal['id'])
@@ -98,6 +126,7 @@ class AnalysisInputs:
                     raise AnalysisError('analysis_internal_standard_missing', '内标线超出 CCD')
                 internal_ccd = internal_location['ccd_index'] if internal_location else detected_internal.ccd_index
                 internal_point = internal_location['point_index'] if internal_location else detected_internal.point
+                internal_point = self._aligned_point(alignment, internal['id'], internal_ccd, internal_location, internal_point)
                 try:
                     internal_values = AcquisitionService.interval_band(db, sample['acquisition_sample_id'], internal_ccd, interval,
                         turn_index=internal_location['turn_index'] if internal_location else None)['points']
@@ -107,11 +136,23 @@ class AnalysisInputs:
                     internal_ccd, internal_point, internal_values, offsets, prior_results, run['calculation_profile'], None)
         candidate = calculate_candidate(line, lines, sample_position, line_position, ccd_index, expected_float, values, offsets, prior_results, run["calculation_profile"], forced_position)
         candidate['intermediates']['exposure_interval'] = interval
+        if band['storage_mode'] == 'full_interval':
+            candidate['intermediates']['measurement_interval'] = interval or (1, band['burn_frame_count'])
         if location:
             candidate['intermediates'].update(turn_index=location['turn_index'], angle_deg=location['angle_deg'])
         if interval and line.get('internal_standard_mode') == 'line':
-            candidate['intermediates']['interval_internal_standard'] = prior_results[str(line['internal_standard_line_id'])]
+            internal_result = prior_results[str(line['internal_standard_line_id'])]
+            if line.get('legacy_mapped_internal'):
+                internal_result = {key: internal_result[key] for key in ('peak_position', 'peak_height', 'background', 'net_signal')}
+                internal_result['line_id'] = line['internal_standard_line_id']
+            candidate['intermediates']['interval_internal_standard'] = internal_result
         return candidate
+
+    @staticmethod
+    def _aligned_point(positions: dict, line_id, ccd_index: int, location: dict | None, fallback: float) -> float:
+        anchor = positions.get(str(line_id))
+        turn = location['turn_index'] if location else None
+        return anchor['measured_point'] if anchor and anchor['ccd_index'] == ccd_index and anchor.get('turn_index') == turn else fallback
 
     def prepare_run(self, db: sqlite3.Connection, payload: dict[str, Any], sample_ids: list[int]):
         from ..acquisition import AcquisitionService
@@ -152,16 +193,17 @@ class AnalysisInputs:
         if version is None:
             raise AnalysisError("analysis_method_version_not_found", "已发布方法版本不存在", status_code=404)
         method_payload = version.payload
-        lines = [
-            line
-            for line in canonical_lines(method_payload.get("lines"), method_payload.get("conditions", {}))
-            if line.get("enabled")
-        ]
-        if not any(line.get("line_type") == "analysis" for line in lines):
-            raise AnalysisError("analysis_lines_missing", "方法版本没有已启用的分析线")
-        profile = payload.get("calculation_profile") or calculation_profile(method_payload.get("conditions", {}))
+        conditions = method_payload.get("conditions", {})
+        profile = payload.get("calculation_profile") or calculation_profile(conditions)
         if profile not in {"legacy_2_0_2", "modern_v1"}:
             raise AnalysisError("analysis_profile_invalid", "计算档案无效", status_code=422)
+        legacy_line_map = None
+        if profile == "legacy_2_0_2" and conditions.get("storage_profile") == "legacy_specdirect_202":
+            uses_intervals = conditions.get("legacy_exposure_mode") is True and conditions.get("exposure_mode") != "simple_mean"
+            legacy_line_map = "exposure_intervals" if uses_intervals else "wavelength"
+        lines = _operational_lines(method_payload, legacy_line_map=legacy_line_map)
+        if not any(line.get("line_type") == "analysis" for line in lines):
+            raise AnalysisError("analysis_lines_missing", "方法版本没有已启用的分析线")
         numbered_samples = []
         if numbering is not None:
             standards = {str(point.get("name") or f"S{index + 1}").strip().casefold()
@@ -215,6 +257,8 @@ class AnalysisInputs:
             "profile": profile,
             "samples": snapshot_samples,
         }
+        if legacy_line_map:
+            snapshot["legacy_line_map"] = legacy_line_map
         if numbering is not None:
             snapshot["sample_numbering"] = {"source_sample_ids": sample_ids, "entries": entries}
         return ordered, version, lines, profile, snapshot_samples, snapshot

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, startOperatorMeasurement } from './contract_browser_support.mjs'
 
 export async function checkRuntimeMessages(page, result, output) {
   const check = message => { result.checks.push(message); console.log(`PASS: ${message}`) }
@@ -90,7 +90,7 @@ export async function checkRuntimeMessages(page, result, output) {
   assert.ok(candidate,'Expected the S16 immutable spectrum fixture')
   const existing=await call(page,`/api/v1/acquisitions/tasks/${candidate.id}`)
   const task=await call(page,'/api/v1/analyses/runs',{name:'底边信息验证',method_version_id:existing.method_version_id,acquisition_sample_ids:existing.samples.map(row=>row.id),slow_mode:false})
-  await call(page,`/api/v1/analyses/runs/${task.id}/start`,{})
+  await startOperatorMeasurement(page,task.id)
   const messages=await call(page,'/api/v1/logs?limit=500')
   assert.ok(messages.some(row=>row.details?.source==='analysis' && row.details?.channel==='general'))
   check('Actual simulator events reach communication records; actual analysis progress reaches general records')

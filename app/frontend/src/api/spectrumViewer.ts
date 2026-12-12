@@ -1,5 +1,6 @@
 /** spectrumViewer requests and models; moved without changing payloads or responses. */
 import { request, requestRaw } from './client'
+import type { AnalysisSampleNumber } from './analysis'
 
 export type SpectrumRecordSummary = {
   file_group_key?: string
@@ -37,6 +38,10 @@ export type SpectrumRecordSummary = {
 }
 
 export type SpectrumFileSummary = {key:string;id:string;kind:string;format:string;source_sha256:string;source_filename?:string;task_id?:number;task_name?:string;task_kind?:string;record_count:number}
+export type SpectrumSampleNumbers = {
+  revision: string
+  records: Array<{ record_id: string; sample_name: string | null; sample_no: number }>
+}
 
 export type SpectrumPoint = {
   point_index: number
@@ -61,7 +66,7 @@ export type SpectrumRecord = {
   source_sha256: string
   record_index: number
   band_id?: number | null
-  observation_lines?: Array<{id:string;element:string;wavelength_nm:number;ccd_index:number|null;point_index:number|null;exposure_start_frame?:number|null;exposure_end_frame?:number|null}>
+  observation_lines?: Array<{id:string;element:string;line_type?:string;wavelength_nm:number;theoretical_wavelength_nm?:number;ccd_index:number|null;point_index:number|null;exposure_start_frame?:number|null;exposure_end_frame?:number|null}>
   sample_name?: string | null
   sample_names?: string[]
   sample_reps?: number[]
@@ -74,6 +79,8 @@ export type SpectrumRecord = {
   storage_mode?: string
   method_id?: number | null
   method_version?: number | null
+  reference_offset_points?: number
+  method_notice?: string
   reference_step?: number | null
   angle_deg?: number | null
   exposure_segment?: { start: number; end: number; count: number } | null
@@ -112,6 +119,7 @@ export type PointDetailsAnalysis = { runId: number; samplePosition: number; band
 export type SpectrumCalibrationPosition = {
   id: string; element: string; reference: boolean; ccd: number | null; point: number | null
   wavelength_nm: number | null; offset_points: number | null; reference_shift: number | null
+  found: boolean | null; expected_point: number | null
 }
 
 export type SpectrumConcentrationPreview = {
@@ -141,43 +149,46 @@ export const spectrumPointDetailsPath = (recordId: string, analysis?: PointDetai
     : recordId.startsWith('dispersion:') ? `/api/v1/dispersion/tasks/${encodeURIComponent(recordId.slice('dispersion:'.length))}/point-details`
     : `/api/v1/spectra/${encodeURIComponent(recordId)}/point-details`
 
-const spectrumPointQuery = (ccd: number, point: number, analysis?: PointDetailsAnalysis) =>
-  `ccd=${ccd}&point=${point}${analysis?.bandPosition == null ? '' : `&band_position=${analysis.bandPosition}`}`
+const spectrumPointQuery = (ccd: number, point: number, analysis?: PointDetailsAnalysis, offset?: number) =>
+  `ccd=${ccd}&point=${point}${offset == null ? '' : `&reference_offset_points=${offset}`}${analysis?.bandPosition == null ? '' : `&band_position=${analysis.bandPosition}`}`
 
 export const spectrumViewerApi = {
+  spectrumSampleNumbers: (token: string, group: string, signal?: AbortSignal) =>
+    request<SpectrumSampleNumbers>(`/api/v1/spectra/sample-numbers?group=${encodeURIComponent(group)}`, {
+      headers: { Authorization: `Bearer ${token}` }, signal,
+    }),
+  saveSpectrumSampleNumbers: (token: string, group: string, revision: string, entries: AnalysisSampleNumber[], preserveRemaining = false) =>
+    request<SpectrumSampleNumbers>(`/api/v1/spectra/sample-numbers?group=${encodeURIComponent(group)}`, {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ revision, entries, preserve_remaining: preserveRemaining }),
+    }),
   spectrumConcentrations: (token: string, recordId: string, signal: AbortSignal) =>
     request<SpectrumConcentrationPreview>(`/api/v1/spectra/${encodeURIComponent(recordId)}/concentrations`, {
       headers: { Authorization: `Bearer ${token}` }, signal,
     }),
-  calibrateSpectrum: (token: string, recordId: string, ccd: number, scope: 'reference' | 'all', interval?: [number, number]) => {
-    const query = new URLSearchParams({ ccd: String(ccd), scope })
-    if (interval) {
-      query.set('exposure_start', String(interval[0]))
-      query.set('exposure_end', String(interval[1]))
-    }
-    return request<{ positions: SpectrumCalibrationPosition[] }>(
-      `/api/v1/spectra/${encodeURIComponent(recordId)}/calibration?${query}`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    )
-  },
+  calibrateSpectrum: (token: string, recordId: string, ccd: number, scope: 'reference' | 'all',
+    interval: [number, number] | undefined, priorPositions: Record<string, number>) =>
+    request<{ positions: SpectrumCalibrationPosition[] }>(`/api/v1/spectra/${encodeURIComponent(recordId)}/calibration`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ccd, scope, exposure_start: interval?.[0], exposure_end: interval?.[1], prior_positions: priorPositions }),
+    }),
   spectrumDisplayProfiles: (token: string) => request<Array<{id:number;name:string;screen_width_mm:number;screen_resolution_px:number}>>('/api/v1/spectra/display-profiles', {headers:{Authorization:`Bearer ${token}`}}),
   copySpectrumPointDetails: (token: string, recordId: string, ccd: number, point: number, vertical: boolean,
-    analysis?: PointDetailsAnalysis) =>
-    request<{ text: string; sha256: string }>(`${spectrumPointDetailsPath(recordId, analysis)}/copy?${spectrumPointQuery(ccd, point, analysis)}&orientation=${vertical ? 'vertical' : 'horizontal'}`, {
+    analysis?: PointDetailsAnalysis, offset?: number) =>
+    request<{ text: string; sha256: string }>(`${spectrumPointDetailsPath(recordId, analysis)}/copy?${spectrumPointQuery(ccd, point, analysis, offset)}&orientation=${vertical ? 'vertical' : 'horizontal'}`, {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }
     }),
   spectrumPointDetails: (token: string, recordId: string, ccd: number, point: number,
-    analysis?: PointDetailsAnalysis) =>
-    request<SpectrumPointDetails>(`${spectrumPointDetailsPath(recordId, analysis)}?${spectrumPointQuery(ccd, point, analysis)}`, {
+    analysis?: PointDetailsAnalysis, offset?: number) =>
+    request<SpectrumPointDetails>(`${spectrumPointDetailsPath(recordId, analysis)}?${spectrumPointQuery(ccd, point, analysis, offset)}`, {
       headers: { Authorization: `Bearer ${token}` }
     }),
-  spectrumPointFrames: (token: string, recordId: string, ccd: number, analysis?: PointDetailsAnalysis, signal?: AbortSignal) =>
-    request<SpectrumPointFrames>(`${spectrumPointDetailsPath(recordId, analysis)}?${spectrumPointQuery(ccd, 0, analysis)}&all_points=true`, {
+  spectrumPointFrames: (token: string, recordId: string, ccd: number, analysis?: PointDetailsAnalysis, signal?: AbortSignal, offset?: number) =>
+    request<SpectrumPointFrames>(`${spectrumPointDetailsPath(recordId, analysis)}?${spectrumPointQuery(ccd, 0, analysis, offset)}&all_points=true`, {
       headers: { Authorization: `Bearer ${token}` }, signal
     }),
   printSpectrumPointDetails: async (token: string, recordId: string, ccd: number, point: number,
-    analysis?: PointDetailsAnalysis) =>
-    (await requestRaw(`${spectrumPointDetailsPath(recordId, analysis)}/print?${spectrumPointQuery(ccd, point, analysis)}`, {
+    analysis?: PointDetailsAnalysis, offset?: number) =>
+    (await requestRaw(`${spectrumPointDetailsPath(recordId, analysis)}/print?${spectrumPointQuery(ccd, point, analysis, offset)}`, {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }
     })).blob(),
   spectrumFiles: (token:string, scope='all',kind='all',search='',angleDeg?:number) => {
@@ -203,6 +214,8 @@ export const spectrumViewerApi = {
       detail?: 'summary' | 'frame'
       phase?: 'burn' | 'dark'
       frame?: number
+      methodVersionId?: number
+      referenceOffsetPoints?: number
       intensityMode?: "stored"|"legacy_2_0_2"
       exposureStart?: number
       exposureEnd?: number
@@ -214,6 +227,8 @@ export const spectrumViewerApi = {
     if (params.detail) query.set('detail', params.detail)
     if (params.phase) query.set('phase', params.phase)
     if (params.frame !== undefined) query.set('frame', String(params.frame))
+    if (params.methodVersionId) query.set('method_version_id', String(params.methodVersionId))
+    if (params.referenceOffsetPoints) query.set('reference_offset_points', String(params.referenceOffsetPoints))
     if(params.intensityMode)query.set('intensity_mode',params.intensityMode)
     if (params.exposureStart !== undefined) query.set('exposure_start', String(params.exposureStart))
     if (params.exposureEnd !== undefined) query.set('exposure_end', String(params.exposureEnd))
@@ -230,6 +245,7 @@ export const spectrumViewerApi = {
       detail?: 'summary' | 'frame'
       phase?: 'burn' | 'dark'
       frame?: number
+      referenceOffsetPoints?: number
       intensityMode?: "stored"|"legacy_2_0_2"
       exposureStart?: number
       exposureEnd?: number
@@ -248,6 +264,7 @@ export const spectrumViewerApi = {
     if (params.detail) query.set('detail', params.detail)
     if (params.phase) query.set('phase', params.phase)
     if (params.frame !== undefined) query.set('frame', String(params.frame))
+    if (params.referenceOffsetPoints) query.set('reference_offset_points', String(params.referenceOffsetPoints))
     if(params.intensityMode)query.set('intensity_mode',params.intensityMode)
     if (params.exposureStart !== undefined) query.set('exposure_start', String(params.exposureStart))
     if (params.exposureEnd !== undefined) query.set('exposure_end', String(params.exposureEnd))
@@ -283,10 +300,12 @@ export const spectrumViewerApi = {
     token: string,
     recordId: string,
     payload: {
+      reference_offset_points?: number
       print_scope?: 'visible' | 'ccd'
       print_layers?: Array<'curve' | 'grayscale'>
       print_scale?: 'fit_long' | 'fit_short' | 'ccd_10x'
       paper?: 'A4' | 'A3' | 'Letter'
+      visible_x_axis?: 'native' | 'point_index'
       intensity_mode?: 'stored'|'legacy_2_0_2'
       visible_x_min: number
       visible_x_max: number

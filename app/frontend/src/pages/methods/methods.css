@@ -279,7 +279,6 @@
 }
 .field textarea:focus {
   border-color: #8db6ec;
-  box-shadow: 0 0 0 3px rgba(54, 125, 222, 0.08);
 }
 .field input:disabled,
 .field select:disabled,
@@ -411,42 +410,12 @@
   color: #8a9aa9;
   font-size: 9px;
 }
-.method-editor-tabs {
-  display: inline-flex;
-  width: fit-content;
-  padding: 3px;
-  border: 1px solid #dbe5ee;
-  border-radius: 7px;
-  background: #f4f7fa;
-}
-.method-editor-tabs button {
-  min-width: 120px;
-  padding: 8px 14px;
-  color: #72869a;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  font-size: 10px;
-  font-weight: 600;
-}
-.method-editor-tabs button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-}
-.method-editor-tabs button.active {
-  color: #2767b5;
-  background: #fff;
-  box-shadow: 0 1px 4px rgba(38, 69, 102, 0.12);
-}
-.method-editor-tabs button span {
-  margin-left: 5px;
-  padding: 2px 5px;
-  color: #66809a;
+.method-line-count {
+  padding: 1px 5px;
   border-radius: 8px;
-  background: #e8eef4;
-  font-size: 8px;
+  color: var(--muted);
+  background: var(--ui-soft);
+  font-size: 11px;
 }
 .spectral-workbench {
   min-width: 0;
@@ -457,6 +426,38 @@
 }
 .spectral-workbench > .auth-error {
   grid-column: 1 / -1;
+}
+.auth-error.spectral-error {
+  position: relative;
+  padding-inline-end: 34px;
+}
+.spectral-error-message {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.spectral-error-message > svg {
+  flex: none;
+}
+.spectral-editor-surface [data-line-field][aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1px var(--ui-danger);
+}
+.spectral-error-dismiss {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+}
+.spectral-error-dismiss:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
 .spectral-list-surface,
 .spectral-editor-surface {
@@ -740,45 +741,103 @@
   font-size: 8px;
 }
 .standard-points-wrap {
-  margin-top: 10px;
+  margin-top: 8px;
   overflow-x: auto;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
 }
 .standard-points-table {
   width: 100%;
+  min-width: 470px;
+  table-layout: fixed;
   border-collapse: collapse;
+  color: var(--ui-text);
 }
-.standard-points-table th {
-  padding: 0 6px 7px;
-  color: #8d9dab;
-  border-bottom: 1px solid #e7edf2;
-  font-size: 8px;
-  text-align: left;
-}
-.standard-points-table td {
-  padding: 6px;
-  border-bottom: 1px solid #edf1f4;
-}
-.standard-points-table th:first-child,
-.standard-points-table td:first-child {
-  width: 45px;
-  text-align: center;
-}
-.standard-points-table th:last-child,
-.standard-points-table td:last-child {
+.standard-points-heading {
   width: 38px;
 }
-.standard-points-table input:not([type='checkbox']) {
-  width: 100%;
-  height: 31px;
-  padding: 0 8px;
-  color: #50667b;
-  border: 1px solid #dfe6ed;
-  border-radius: 4px;
-  background: #fbfcfd;
-  font-size: 9px;
+:root .app-shell .methods-page .standard-points-table :is(th, td) {
+  padding: 0;
+  height: 29px;
+  border-right: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--ui-border);
 }
-.standard-points-table input[type='checkbox'] {
-  accent-color: var(--blue);
+.standard-points-table th {
+  background: var(--ui-soft);
+  color: var(--ui-muted);
+  font-weight: 500;
+  text-align: center;
+}
+:root .app-shell .methods-page .standard-points-table tr > :last-child { border-right: 0; }
+:root .app-shell .methods-page .standard-points-table tbody tr:last-child > * { border-bottom: 0; }
+.standard-points-table td {
+  position: relative;
+  vertical-align: top;
+  background: var(--surface);
+}
+.standard-points-table td:hover { background: var(--ui-soft); }
+.standard-points-table td[data-standard-selected] { background: var(--ui-selected); }
+:root .app-shell .methods-page .standard-points-table .standard-point-value {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 29px;
+  min-height: 0;
+  padding: 0 5px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font: 12px/16px Consolas, 'Microsoft YaHei UI', monospace;
+  text-align: right;
+}
+:root .app-shell .methods-page .standard-points-table td[data-standard-selected] .standard-point-value {
+  box-shadow: inset 0 0 0 1px var(--ui-accent);
+}
+:root .app-shell .methods-page .standard-points-table td > .standard-point-value:is(:invalid, [aria-invalid="true"]) {
+  box-shadow: inset 0 0 0 1px var(--ui-danger);
+}
+.standard-point-display {
+  position: absolute;
+  inset: 0 5px auto;
+  line-height: 29px;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: right;
+  font-family: Consolas, 'Microsoft YaHei UI', monospace;
+  font-size: 12px;
+}
+.standard-points-table [data-standard-inactive] .standard-point-display {
+  color: var(--ui-muted);
+  text-decoration: line-through;
+}
+:root .app-shell .methods-page .standard-points-table .standard-point-value:not(:focus, :invalid) { color: transparent; }
+.standard-point-value:is(:focus, :invalid) ~ .standard-point-display { display: none; }
+.standard-points-table .numeric-input-error { display: block; padding: 2px 4px; overflow-wrap: anywhere; }
+.standard-points-detail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 30px;
+  margin-top: 8px;
+}
+.standard-points-detail > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:root .app-shell .methods-page .standard-points-detail input:not([type='checkbox']) {
+  width: 140px;
+  height: 28px;
+  min-height: 0;
+}
+:root .app-shell .methods-page .spectral-section-title.standard-points-title > span {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 .spectral-savebar {
   position: sticky;
@@ -801,42 +860,69 @@
   font-size: 8px;
 }
 
+:root .app-shell .methods-page[data-navigation-view='print-preview'] .method-context-bar {
+  padding: 10px 14px;
+  gap: 12px;
+}
+:root .app-shell .methods-page[data-navigation-view='print-preview'] .method-context-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+:root .app-shell .methods-page[data-navigation-view='print-preview'] .method-context-status {
+  margin-top: 0;
+}
+:root .app-shell .methods-page[data-navigation-view='print-preview'] .method-picker {
+  width: min(100%, 275px);
+}
+.methods-page[data-navigation-view='print-preview'] .method-editor {
+  container: method-print / inline-size;
+}
 .print-workbench {
   min-width: 0;
   display: grid;
-  grid-template-columns: 290px minmax(520px, 1fr);
+  grid-template-columns: minmax(366px, 23%) minmax(0, 1fr);
   align-items: start;
-  gap: 14px;
+  gap: 12px;
 }
 .print-workbench > .auth-error {
   grid-column: 1 / -1;
 }
-.print-settings-panel,
-.print-preview-panel {
+:root .app-shell .methods-page :is(.print-settings-panel, .print-preview-panel) {
   min-width: 0;
-  padding: 18px;
-}
-.print-settings-panel {
-  position: sticky;
-  top: 92px;
+  padding: 14px;
 }
 .print-setting-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 11px;
-  margin-top: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
 }
-.print-setting-grid .span-2 {
-  grid-column: span 2;
+.print-setting-grid > .print-choice-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+}
+:root .app-shell .methods-page .print-setting-grid > .print-choice-row > span {
+  margin: 0;
 }
 .print-setting-actions {
   display: flex;
-  gap: 7px;
-  margin-top: 14px;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
 }
-.print-setting-actions > button {
-  flex: 1;
+:root .app-shell .methods-page .print-setting-actions > button {
+  flex: 1 0 100px;
   justify-content: center;
+  white-space: nowrap;
+  padding-inline: 8px;
+}
+.print-setting-actions > button svg {
+  flex: none;
 }
 .print-fact-note {
   display: flex;
@@ -856,10 +942,19 @@
   margin-top: 1px;
   color: #3479ce;
 }
+.print-preview-panel > .surface-heading {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
 .preview-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
+  margin-inline-start: auto;
+}
+.preview-actions > button {
+  white-space: nowrap;
 }
 .preview-actions > span {
   margin-right: 3px;
@@ -867,12 +962,25 @@
   font-size: 8px;
 }
 .preview-frame-shell {
-  height: 710px;
-  margin-top: 15px;
+  height: clamp(290px, calc(100dvh - 314px), 650px);
+  margin-top: 10px;
   overflow: hidden;
   border: 1px solid #dce4eb;
   border-radius: 7px;
   background: #edf1f5;
+}
+.preview-frame-shell:has(.method-empty) {
+  display: grid;
+  height: 132px;
+}
+:root .app-shell .methods-page .preview-frame-shell .method-empty.compact {
+  min-height: 0;
+  padding: 12px;
+}
+@container method-print (max-width: 900px) {
+  .print-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .preview-frame-shell iframe {
   border: 0;
@@ -995,9 +1103,6 @@
   .spectral-workbench {
     grid-template-columns: minmax(245px, 0.65fr) minmax(440px, 1.35fr);
   }
-  .print-workbench {
-    grid-template-columns: 240px minmax(0, 1fr);
-  }
   .spectral-form-grid.dense {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1023,26 +1128,6 @@
 .method-interval-mode input { width: 16px; height: 16px; min-height: 0; flex: 0 0 auto; }
 
 /* Keep the method on one page, with related short forms beside each other. */
-:root .app-shell .methods-page .method-identity {
-  display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-:root .app-shell .methods-page .method-identity .surface-heading {
-  margin: 0;
-  padding-top: 3px;
-}
-:root .app-shell .methods-page .method-identity .method-field-grid {
-  grid-template-columns: minmax(190px, 0.7fr) minmax(0, 1.3fr);
-  margin-top: 0;
-}
-:root .app-shell .methods-page .method-identity .span-2 {
-  grid-column: auto;
-}
-:root .app-shell .methods-page .method-identity textarea {
-  min-height: var(--ui-control);
-}
 :root .app-shell .methods-page .method-parameters-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1067,6 +1152,7 @@
 }
 :root .app-shell .methods-page .method-geometry .reference-offset-control {
   flex-wrap: wrap;
+  align-items: start;
 }
 :root .app-shell .methods-page .method-geometry .reference-offset-control > output {
   flex-basis: 100px;
@@ -1095,9 +1181,29 @@
   gap: 12px;
   margin-top: 12px;
 }
+:root .app-shell .methods-page .method-error-settings > .numeric-grid {
+  align-items: end;
+}
+:root .app-shell .methods-page .method-error-settings .compact-toggle {
+  min-height: var(--ui-control);
+}
 :root .app-shell .methods-page .method-error-settings {
   border-left: 1px solid var(--ui-border);
   padding-left: 24px;
+}
+@media (max-width: 1360px) {
+  :root .app-shell .methods-page .method-geometry .reference-offset-control {
+    gap: 6px;
+  }
+  :root .app-shell .methods-page .method-geometry .reference-offset-control > :is(output, button) {
+    padding-inline: 6px;
+  }
+  :root .app-shell .methods-page .method-geometry .reference-offset-control > output {
+    font-size: 13px;
+  }
+  :root .app-shell .methods-page .method-error-settings > .numeric-grid > .field > span {
+    font-size: 12px;
+  }
 }
 @media (max-width: 1150px) {
   :root .app-shell .methods-page .method-quality-groups {
@@ -1111,7 +1217,6 @@
   }
 }
 @media (max-width: 800px) {
-  :root .app-shell .methods-page .method-identity,
   :root .app-shell .methods-page .method-parameters-grid,
   :root .app-shell .methods-page .method-angle-grid {
     grid-template-columns: minmax(0, 1fr);

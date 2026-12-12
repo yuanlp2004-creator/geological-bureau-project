@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { NumericInput } from './NumericInput'
 import { SpectrumPlot, observeSpectrumPlotFrame, type SpectrumPlotCursor, type SpectrumPlotMarker } from './SpectrumPlot'
 import { SpectroscopyIcon, type SpectroscopyIconName } from './SpectroscopyIcon'
@@ -11,7 +11,8 @@ import { spectrumMenuGroups, type CcdNavigation } from './spectrumMenu'
 import type { FixedSpectrumView } from './useFixedSpectrumView'
 import type { PointDetailsTarget } from './SpectrumPointDetails'
 import { SpectrumPointPanel, useSpectrumPointFollow } from './SpectrumPointPanel'
-import { limitSpectrumRange, stepSpectrumRange, ZOOM_IN, ZOOM_OUT, type SpectrumAxis, type SpectrumViewRange } from './spectrumZoom'
+import { limitSpectrumRange, spectrumAxisZoomState, spectrumZoomLevels, stepSpectrumRange, ZOOM_IN, ZOOM_OUT, type SpectrumAxis, type SpectrumViewRange } from './spectrumZoom'
+import { physicalPointPixels, screenPixelWidth, ScreenWidthContext } from './screenCalibration'
 import './spectrum-inspector.css'
 
 export type { SpectrumViewRange } from './spectrumZoom'
@@ -28,6 +29,7 @@ type Props = {
   classic?: boolean
   panOnStripOnly?: boolean
   captureView?: boolean
+  grayscale?: boolean
   physicalScale?: { pointWidthUm?: number; screenWidthMm?: number; screenResolutionPx?: number }
   bandNavigation?: { previous: () => void; next: () => void; canPrevious: boolean; canNext: boolean }
   ccdNavigation?: CcdNavigation
@@ -45,7 +47,7 @@ type Props = {
 }
 
 // 只维护观察视图。调用方用任务/CCD作为key，切换对象时清空锁定点和缩放。
-export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1, markers = [], fitPlot = false, iconToolbar = false, classic = false, captureView = false,
+export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1, markers = [], fitPlot = false, iconToolbar = false, classic = false, captureView = false, grayscale = false,
   physicalScale, bandNavigation, ccdNavigation, onPrint, printDisabledReason, toolbar,
   emptyText = '暂无可显示的谱图', onPick, legacyTitle, yAxisLabel, focusPoint, focusRevision, panOnStripOnly = false, context }: Props) {
   const full = useMemo<Range>(() => ({
@@ -66,22 +68,28 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
   const root = useRef<HTMLDivElement>(null)
   const observerDialog = useRef<HTMLDialogElement>(null)
   const [plotPixels, setPlotPixels] = useState(872)
+  const [screenPixels, setScreenPixels] = useState(screenPixelWidth)
+  const currentScreenWidth = useContext(ScreenWidthContext)
   const [scale, setScale] = useState<1 | 4 | 10 | null>(null)
   const hasPoints = points.length > 0
-  const legacyPlot = Boolean(legacyTitle)
+  const legacyPlot = Boolean(legacyTitle) && !captureView
   useLayoutEffect(() => {
     if (!iconToolbar || !root.current) return
-    return observeSpectrumPlotFrame(root.current, (frame, dpr) => setPlotPixels(frame.width * dpr))
-  }, [iconToolbar, hasPoints, legacyPlot, classic, captureView])
-  const validPhysical = [physicalScale?.pointWidthUm, physicalScale?.screenResolutionPx, physicalScale?.screenWidthMm]
-    .every(value => Number.isFinite(value) && Number(value) > 0)
-  const physicalSpacing = validPhysical ? Number(physicalScale?.pointWidthUm) / 1000 * 10
-    * Number(physicalScale?.screenResolutionPx) / Number(physicalScale?.screenWidthMm) : 0
+    return observeSpectrumPlotFrame(root.current, (frame, dpr) => {
+      setPlotPixels(frame.width * dpr)
+      setScreenPixels(screenPixelWidth())
+    })
+  }, [iconToolbar, hasPoints, legacyPlot, classic, captureView, grayscale])
+  const physicalSpacing = 10 * physicalPointPixels(physicalScale?.pointWidthUm,
+    currentScreenWidth ?? physicalScale?.screenWidthMm, screenPixels || physicalScale?.screenResolutionPx || 0)
   const spacing = scale === 10 ? physicalSpacing : scale ?? 1
   const manualView = range ?? (initialRange ? { ...full, xMin: initialRange.xMin, xMax: initialRange.xMax } : full)
   const view = limitSpectrumRange(scale && spacing > 0
     ? { ...manualView, xMax: manualView.xMin + plotPixels / spacing }
     : manualView, full)
+  const zoomLevel = spectrumZoomLevels(view, full)
+  const xZoom = spectrumAxisZoomState(zoomLevel.x)
+  const yZoom = spectrumAxisZoomState(zoomLevel.y)
   const savedRange = context?.fixed.lastRange
   useLayoutEffect(() => {
     if (savedRange && hasPoints && context?.scope !== undefined && view.xMax > view.xMin) {
@@ -101,7 +109,8 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
       point: { point_index: index, value, wavelength_nm: wavelengths?.[index] } })) }], [points, wavelengths, label, pointOrigin])
   const liveCursor = cursor && points[cursor.datum.point.point_index] !== undefined ? {
     ...cursor, datum: { ...cursor.datum, y: points[cursor.datum.point.point_index],
-      point: { ...cursor.datum.point, value: points[cursor.datum.point.point_index] } }
+      point: { ...cursor.datum.point, value: points[cursor.datum.point.point_index],
+        wavelength_nm: wavelengths?.[cursor.datum.point.point_index] } }
   } : null
 
   useEffect(() => {
@@ -109,6 +118,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
   }, [hasPoints, onPick])
   const reset = () => { setInitialRange(null); setScale(null); setRange(null); setCursor(null); setLocked(false); setPoint(pointOrigin); onPick?.(null) }
   const fitWidth = () => {setScale(null);setRange({...view,xMin:full.xMin,xMax:full.xMax})}
+  const resetY = () => setRange({ ...view, yMin: full.yMin, yMax: full.yMax })
   const zoom = (axis: SpectrumAxis, factor: number) => {
     if (axis === 'x') setScale(null)
     setRange(stepSpectrumRange(view, full, axis, factor))
@@ -162,7 +172,8 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
       : '移动鼠标查看强度，单击曲线锁定点位'}</output>
     <small>视野 {view.xMin.toFixed(1)}–{view.xMax.toFixed(1)} · 强度 {view.yMin.toFixed(1)}–{view.yMax.toFixed(1)}</small>
   </div>
-  const surface = legacyTitle ? <LegacySpectrumSurface title={legacyTitle} curves={curves} xMin={view.xMin} xMax={view.xMax} yMin={view.yMin} yMax={view.yMax}
+  const surface = legacyTitle || grayscale ? <LegacySpectrumSurface title={legacyTitle} showReadout={!captureView}
+    curves={curves} xMin={view.xMin} xMax={view.xMax} yMin={view.yMin} yMax={view.yMax}
     cursor={liveCursor} locked={locked} tool={tool} onCursor={updateCursor} onToggleLock={toggleLock}
     onPointerPresence={target ? follow.plotPresence : undefined}
     onPan={x => setRange({ ...view, xMin:view.xMin-x*(view.xMax-view.xMin), xMax:view.xMax-x*(view.xMax-view.xMin) })}
@@ -182,7 +193,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
           } }] : []),
           ...(context.extras?.(menu.target.data.point) ?? [])
         ])} />}
-    {legacyTitle ? <ObservationToolbar disabled={!hasPoints} tool={tool} setTool={setTool} fit={fitWidth}
+    {legacyPlot ? <ObservationToolbar disabled={!hasPoints} tool={tool} setTool={setTool} fit={fitWidth}
       navigation={<>
         <SpectroscopyToolButton icon="previous-band" label="上一谱带" disabled={!bandNavigation?.canPrevious} onClick={bandNavigation?.previous}/>
         <SpectroscopyToolButton icon="next-band" label="下一谱带" disabled={!bandNavigation?.canNext} onClick={bandNavigation?.next}/>
@@ -190,7 +201,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
           onClick={()=>ccdNavigation?.choose(ccdNavigation.indices[ccdNavigation.indices.indexOf(ccdNavigation.current)-1])}/>
         <SpectroscopyToolButton icon="next-ccd" label="下一 CCD" disabled={!hasPoints||!ccdNavigation||ccdNavigation.indices.indexOf(ccdNavigation.current)>=ccdNavigation.indices.length-1}
           onClick={()=>ccdNavigation?.choose(ccdNavigation.indices[ccdNavigation.indices.indexOf(ccdNavigation.current)+1])}/>
-        <LegacyCcdPicker aria-label="选择CCD" title={`CCD ${(ccdNavigation?.current??0)+1}`} value={ccdNavigation?.current??0} disabled={!hasPoints||!ccdNavigation?.indices.length}
+        <LegacyCcdPicker aria-label="选择CCD" value={ccdNavigation?.current??0} disabled={!hasPoints||!ccdNavigation?.indices.length}
           onChange={event=>ccdNavigation?.choose(Number(event.target.value))}>
           {ccdNavigation?.indices.map(ccd=><option key={ccd} value={ccd}>{ccdNavigation.labels?.[ccd] ?? `CCD ${ccd+1}`}</option>)}
         </LegacyCcdPicker>
@@ -198,7 +209,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
       scales={<>{([1,4,10] as const).map(value=><SpectroscopyToolButton key={value} icon={value===1?'scale-1':value===4?'scale-4':'scale-10'}
         label={value===1?'一线一点':value===4?'一线四点':'十倍 CCD'} disabled={!hasPoints||(value===10&&!(physicalSpacing>0))} aria-pressed={scale===value}
         onClick={()=>{setRange(view);setScale(value)}}/>)}</>}
-      zoom={zoom} resetY={()=>setRange({...view,yMin:full.yMin,yMax:full.yMax})}
+      zoom={zoom} zoomLevel={zoomLevel} resetY={resetY}
       print={()=>onPrint?.(view)} printDisabledReason={printDisabledReason??(!onPrint?'当前谱图不支持打印':undefined)} /> : <div className={`inspector-tools${iconToolbar ? ' inspector-icon-tools' : ''}`} role="group" aria-label="谱图观察工具">
       {iconToolbar && bandNavigation && <div className="inspector-tool-modes" role="group" aria-label="谱带切换">
         <SpectroscopyToolButton icon="previous-band" label="上一谱带" disabled={!bandNavigation.canPrevious} onClick={bandNavigation.previous} />
@@ -211,9 +222,9 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
         <SpectroscopyToolButton icon="next-ccd" label="下一 CCD"
           disabled={(classic && !hasPoints) || ccdNavigation.indices.indexOf(ccdNavigation.current) < 0 || ccdNavigation.indices.indexOf(ccdNavigation.current) >= ccdNavigation.indices.length - 1}
           onClick={() => ccdNavigation.choose(ccdNavigation.indices[ccdNavigation.indices.indexOf(ccdNavigation.current) + 1])} />
-        <label className={classic ? 'classic-ccd-picker' : 'spectroscopy-ccd-choice'} title={`CCD ${ccdNavigation.current + 1}`}>
+        <label className={classic ? 'classic-ccd-picker' : 'spectroscopy-ccd-choice'} title="选择CCD">
           {classic ? <SpectroscopyIcon name="select-ccd" /> : <span aria-hidden="true">CCD</span>}
-          {classic && <span aria-hidden="true" />}<select aria-label="选择CCD" title={`CCD ${ccdNavigation.current + 1}`} value={ccdNavigation.current} disabled={!ccdNavigation.indices.length || (classic && !hasPoints)}
+          {classic && <span aria-hidden="true" />}<select aria-label="选择CCD" title="选择CCD" value={ccdNavigation.current} disabled={!ccdNavigation.indices.length || (classic && !hasPoints)}
           onChange={event => ccdNavigation.choose(Number(event.target.value))}>
           {!ccdNavigation.indices.length && <option value={ccdNavigation.current}>等待采集</option>}
           {ccdNavigation.indices.map(ccd => <option key={ccd} value={ccd}>{ccdNavigation.labels?.[ccd] ?? (classic ? `CCD ${ccd + 1}` : ccd + 1)}</option>)}
@@ -234,29 +245,28 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
         <SpectroscopyToolButton icon="fit" label="适合图像" disabled={!hasPoints} onClick={fitWidth} />
         {([1, 4, 10] as const).map(value => <SpectroscopyToolButton key={value} icon={value === 1 ? 'scale-1' : value === 4 ? 'scale-4' : 'scale-10'}
           label={value === 1 ? '一线一点' : value === 4 ? '一线四点' : '十倍 CCD'}
-          description={value === 10 && !(physicalSpacing > 0) ? '需要有效的屏幕宽度、分辨率和CCD点宽' : value === 10 ? '按CCD点宽与屏幕参数显示十倍物理比例' : `每个CCD点对应${value}个屏幕像素`}
+          aria-description={value === 10 && !(physicalSpacing > 0) ? '需要有效的屏幕宽度、分辨率和CCD点宽' : undefined}
           disabled={!hasPoints || (value === 10 && !(physicalSpacing > 0))} aria-pressed={scale === value}
           onClick={() => { setRange(view); setScale(value) }} />)}
       </div>}
       {([
-        ['横向放大', 'zoom-x-in', () => zoom('x', ZOOM_IN)],
-        ['横向缩小', 'zoom-x-out', () => zoom('x', ZOOM_OUT)],
-        ['纵向放大', 'zoom-y-in', () => zoom('y', ZOOM_IN)],
-        ['纵向缩小', 'zoom-y-out', () => zoom('y', ZOOM_OUT)],
-        ['适合图像', 'fit', reset]
-      ] satisfies [string, SpectroscopyIconName, () => void][]).filter(([name]) => !iconToolbar || name !== '适合图像').map(([name, icon, action]) => (
+        ['横向放大', 'zoom-x-in', () => zoom('x', ZOOM_IN), xZoom.canEnlarge],
+        ['横向缩小', 'zoom-x-out', () => zoom('x', ZOOM_OUT), xZoom.canShrink],
+        ['纵向放大', 'zoom-y-in', () => zoom('y', ZOOM_IN), yZoom.canEnlarge],
+        ['纵向缩小', 'zoom-y-out', () => zoom('y', ZOOM_OUT), yZoom.canShrink],
+        ['适合图像', 'fit', reset, true]
+      ] satisfies [string, SpectroscopyIconName, () => void, boolean][]).filter(([name]) => !iconToolbar || name !== '适合图像').map(([name, icon, action, enabled]) => (
         <button key={name} type="button" className={`secondary-button${iconToolbar ? ' inspector-icon-button' : ''}`}
-          disabled={!hasPoints} aria-label={name} title={name} onClick={action}>
+          disabled={!hasPoints || !enabled} aria-label={name} title={name} onClick={action}>
           {iconToolbar ? <SpectroscopyIcon name={icon} /> : name}
         </button>
       ))}
-      {iconToolbar && <SpectroscopyToolButton icon="reset-y" label="纵向还原" disabled={!hasPoints}
-        onClick={() => setRange({ ...view, yMin: full.yMin, yMax: full.yMax })} />}
+      {iconToolbar && <SpectroscopyToolButton icon="reset-y" label="纵向还原" disabled={!hasPoints || !yZoom.canShrink} onClick={resetY} />}
       {!classic && <button type="button" className={`secondary-button${iconToolbar ? ' inspector-icon-button' : ''}`} disabled={!liveCursor}
         aria-label={locked ? '解除锁定' : '锁定点位'} title={locked ? '解除锁定' : '锁定点位'} aria-pressed={locked} onClick={() => toggleLock()}>
         {iconToolbar ? <SpectroscopyIcon name="lock" /> : locked ? '解除锁定' : '锁定点位'}
       </button>}
-      {iconToolbar && (onPrint || classic) && <SpectroscopyToolButton icon="print" label="打印谱图" description={printDisabledReason ?? '打印当前可见的已保存谱带'}
+      {iconToolbar && (onPrint || classic) && <SpectroscopyToolButton icon="print" label="打印谱图" aria-description={printDisabledReason}
         disabled={!hasPoints || !onPrint || Boolean(printDisabledReason)} onClick={() => onPrint?.(view)} />}
       {toolbar}
     </div>}
@@ -265,7 +275,8 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
         <div className="spectrum-point-plot">
           {classic ? <div className={`legacy-plot-frame${captureView ? ' capture-plot-frame' : ''}`} onDoubleClick={captureView ? undefined : () => observerDialog.current?.showModal()}>
             {captureView && <output className="capture-plot-readout" aria-label="谱图同步读数">
-              {liveCursor ? `强度：${liveCursor.datum.y.toLocaleString('zh-CN', { maximumFractionDigits: 6 })}　坐标：${liveCursor.datum.x}${locked ? ' · 已锁定' : ''}` : '强度：—　坐标：—'}
+              {liveCursor ? `强度：${liveCursor.datum.y.toLocaleString('zh-CN', { maximumFractionDigits: 6 })}　坐标：${liveCursor.datum.x}${
+                liveCursor.datum.point.wavelength_nm == null ? '' : ` · 波长 ${liveCursor.datum.point.wavelength_nm.toFixed(4)} nm`}${locked ? ' · 已锁定' : ''}` : '强度：—　坐标：—'}
             </output>}{surface}</div> : surface}
         </div>
         {following && target && context && <SpectrumPointPanel dock={context.detailDock} target={target} follow={follow}

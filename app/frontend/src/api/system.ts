@@ -100,9 +100,11 @@ export type ModuleDiagnostic = {
 }
 
 export const systemApi = {
-  health: () => request<{ status: string; version: string; uptime_seconds: number }>('/health'),
+  health: (signal?: AbortSignal) =>
+    request<{ status: string; version: string; uptime_seconds: number }>('/health', { signal }),
   about: (token: string) => request<About>('/about', { headers: { Authorization: `Bearer ${token}` } }),
-  capabilities: () => request<{ capabilities: Capability[] }>('/api/v1/capabilities'),
+  capabilities: (signal?: AbortSignal) =>
+    request<{ capabilities: Capability[] }>('/api/v1/capabilities', { signal }),
   diagnostics: (token: string, probe = false) =>
     request<Diagnostics>(probe ? '/api/v1/diagnostics?probe=true' : '/api/v1/diagnostics', {
       headers: { Authorization: `Bearer ${token}` }

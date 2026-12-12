@@ -7,13 +7,22 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import BinaryIO
 
 import uvicorn
+
+
+class DesktopServer(uvicorn.Server):
+    async def startup(self, sockets=None):
+        await super().startup(sockets=sockets)
+        if self.started:
+            print("GEOSPECTRUM_SIDECAR_READY", flush=True)
 
 
 def _data_dir() -> Path:
@@ -44,9 +53,21 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8787)
     args = parser.parse_args()
     process_key = _read_process_key()
-    from backend.upgrade import prepare_database_upgrade, prepare_legacy_data_directory
+    from backend.sidecar_recovery import SidecarRecovery, desktop_lease
 
     data_dir = _data_dir()
+    generation = os.environ.get("GEOSPECTRUM_SIDECAR_GENERATION")
+    state_dir = Path(os.environ["GEOSPECTRUM_SIDECAR_STATE_DIR"]) if generation else None
+    with desktop_lease(state_dir) if state_dir is not None else nullcontext():
+        recovery = SidecarRecovery(
+            state_dir, generation, reconcile=os.environ.get("GEOSPECTRUM_SIDECAR_RECONCILE") == "1",
+        ) if state_dir is not None else None
+        _serve(args, data_dir, process_key, recovery)
+
+
+def _serve(args, data_dir, process_key, recovery):
+    from backend.upgrade import prepare_database_upgrade, prepare_legacy_data_directory
+
     legacy_data_dir = os.environ.get("GEOSPECTRUM_LEGACY_DATA_DIR")
     if legacy_data_dir:
         prepare_legacy_data_directory(Path(legacy_data_dir), data_dir)
@@ -58,9 +79,23 @@ def main() -> None:
     from backend.config import AppConfig
     from backend.runtime import Runtime
 
-    runtime = Runtime(AppConfig(data_dir=data_dir), process_key=process_key)
+    runtime = Runtime(AppConfig(data_dir=data_dir), process_key=process_key, sidecar_recovery=recovery)
     application = main_module.create_app(runtime=runtime)
-    uvicorn.run(application, host=args.host, port=args.port, log_level="info")
+    server_class = DesktopServer if recovery is not None else uvicorn.Server
+    server = server_class(uvicorn.Config(application, host=args.host, port=args.port, log_level="info"))
+    if recovery is not None:
+        def stop_when_owner_leaves():
+            # The pipe belongs to the shell. EOF also reaches the worker when
+            # the freezer's parent process dies before forwarding shutdown.
+            try:
+                os.read(sys.stdin.fileno(), 1)
+            finally:
+                server.should_exit = True
+
+        threading.Thread(target=stop_when_owner_leaves, daemon=True).start()
+    server.run()
+    if recovery is not None:
+        recovery.finish_shutdown()
 
 
 if __name__ == "__main__":

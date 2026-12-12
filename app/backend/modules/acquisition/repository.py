@@ -301,7 +301,8 @@ class AcquisitionRepository:
 
     def create_task(self, payload: dict[str, Any], actor_user_id: int | None = None, *,
                     source_task: dict[str, Any] | None = None, connection: sqlite3.Connection | None = None,
-                    capture_turn: dict[str, Any] | None = None) -> dict[str, Any]:
+                    capture_turn: dict[str, Any] | None = None, check_session_number: bool = False,
+                    confirmed_existing_task_id: int | None = None) -> dict[str, Any]:
         task_kind = str(payload.get("task_kind", "sample")).lower()
         if task_kind not in _TASK_KINDS:
             raise AcquisitionError("acquisition_task_kind_invalid", "采集类型必须是 evaporation 或 sample")
@@ -355,6 +356,12 @@ class AcquisitionRepository:
         )
         # 进入写事务后核对设备和 CCD 布局；通信由设备适配器负责。
         with (self.database.write() if connection is None else nullcontext(connection)) as db:
+            if check_session_number:
+                existing = db.execute("SELECT id FROM acquisition_tasks WHERE task_kind='sample' AND sample_kind!='preheat' "
+                    'AND discarded_at IS NULL AND name=? COLLATE NOCASE ORDER BY id DESC LIMIT 1', (task_name,)).fetchone()
+                if existing and existing['id'] != confirmed_existing_task_id:
+                    raise AcquisitionError('sample_session_number_exists', '该摄谱编号已存在，请确认是否创建独立任务',
+                        details={'task_id': existing['id'], 'field': 'name'}, status_code=409)
             # 样品沿用方法激发条件；蒸发只沿用方法布局（旧 DoAcqCdtCmt/DoAcqEdtWdt）。
             method_id = payload.get('method_id')
             method_version = payload.get('method_version')
@@ -581,12 +588,14 @@ class AcquisitionRepository:
                     "queue_item_id": queue_item_id,
                     "repeat_count": repeat_count,
                     "storage_mode": storage_mode,
+                    **({'confirmed_existing_task_id': confirmed_existing_task_id} if confirmed_existing_task_id else {}),
                 },
             )
         return self._task_dict(task_id, connection)
 
     @staticmethod
-    def _create_sample(db: sqlite3.Connection, task: sqlite3.Row) -> int:
+    def _create_sample(db: sqlite3.Connection, task: sqlite3.Row, *, sample_name: str | None = None) -> int:
+        name = task['sample_name'] if sample_name is None else sample_name
         cursor = db.execute(
             (
                 "INSERT INTO acquisition_samples(task_id, queue_item_id, repeat_index, "
@@ -597,8 +606,8 @@ class AcquisitionRepository:
                 task["id"],
                 task["queue_item_id"],
                 task["current_repeat_index"],
-                task["sample_name"],
-                task["sample_name"],
+                name,
+                name,
                 task["sample_kind"],
                 task["storage_mode"],
                 utc_now(),
@@ -959,7 +968,7 @@ class AcquisitionRepository:
         )
         return True, result_hash
 
-    def measurement_frames(self, db, task_id, repeat_index, turn_index, **filters):
+    def measurement_frames(self, db, task_id, repeat_index, turn_index, *, allow_paused=False, **filters):
         """Read provisional frames exclusively for measurement observation in the caller's snapshot."""
         from . import turns
 
@@ -973,8 +982,11 @@ class AcquisitionRepository:
         if sample['finalized'] or not monitoring_config(task).get('isolated'):
             return self.frames(task_id, repeat_index=repeat_index, turn_index=turn_index, connection=db,
                                verify_points=True, **filters), False
+        available_states = {'burn', 'dark', 'pre_excitation', 'between_repeats', 'countdown'}
+        if allow_paused:
+            available_states.add('paused')
         if (sample['status'] != 'collecting' or repeat_index != task['current_repeat_index']
-                or task['status'] not in {'burn', 'dark', 'pre_excitation', 'between_repeats', 'countdown'}):
+                or task['status'] not in available_states):
             return [], False
 
         state = get_monitoring_state(db, task_id)
@@ -1303,6 +1315,7 @@ class AcquisitionRepository:
         """Composable metadata for completed, published samples."""
         return """SELECT s.id, s.task_id, s.repeat_index, s.sample_name, s.result_sha256, s.completed_at, s.storage_mode,
             t.name AS task_name, t.task_kind, t.method_id, t.method_version,
+            json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name,
             t.burn_frame_count, t.dark_frame_count, t.ccd_indices_json, t.simulator_json, l.points_per_ccd,
             CASE WHEN json_type(t.simulator_json, '$.source_frame_count') IS NULL THEN t.burn_frame_count
                 ELSE json_extract(t.simulator_json, '$.source_frame_count') END AS frame_count,
@@ -1318,11 +1331,15 @@ class AcquisitionRepository:
         with self.database.read() as db:
             return [dict(row) for row in db.execute(self.spectrum_index_sql() + " ORDER BY s.id DESC")]
 
-    def spectrum_snapshot(self, sample_id: int, *, include_frames: bool = False, band_position: int | None = None) -> dict[str, Any]:
-        with self.database.read() as db:
+    def spectrum_snapshot(
+        self, sample_id: int, *, include_frames: bool = False, band_position: int | None = None,
+        connection: sqlite3.Connection | None = None,
+    ) -> dict[str, Any]:
+        with (self.database.read() if connection is None else nullcontext(connection)) as db:
             row = db.execute(
                 (
-                    "SELECT s.*, t.name AS task_name, t.task_kind, t.method_id, t.method_version, t.ccd_indices_json, t.burn_frame_count, t.dark_frame_count, t.simulator_json, t.burn_cycle_seconds, t.dark_cycle_seconds, t.method_version_id, t.pre_excitation_seconds, t.device_profile_id "
+                    "SELECT s.*, t.name AS task_name, t.task_kind, t.method_id, t.method_version, t.ccd_indices_json, t.burn_frame_count, t.dark_frame_count, t.simulator_json, t.burn_cycle_seconds, t.dark_cycle_seconds, t.method_version_id, t.pre_excitation_seconds, t.device_profile_id, "
+                    "json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name "
                     "FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id "
                     "WHERE s.id=? AND s.finalized=1 AND s.status='completed' "
                     "AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id)"
@@ -1336,13 +1353,13 @@ class AcquisitionRepository:
             config, _ = context(db, sample['task_id'])
             from .turns import decoded_bands
             bands = decoded_bands(db, sample_id, include_points=True, band_position=band_position)
-        frames = []
-        if include_frames and (band_position is None or 0 <= band_position < len(bands)):
-            selection = {} if band_position is None else {
-                'ccd_index': bands[band_position]['ccd_index'], 'turn_index': bands[band_position].get('turn_index')
-            }
-            frames = self.frames(sample['task_id'], repeat_index=sample['repeat_index'],
-                                 include_points=True, verify_points=True, **selection)
+            frames = []
+            if include_frames and (band_position is None or 0 <= band_position < len(bands)):
+                selection = {} if band_position is None else {
+                    'ccd_index': bands[band_position]['ccd_index'], 'turn_index': bands[band_position].get('turn_index')
+                }
+                frames = self.frames(sample['task_id'], repeat_index=sample['repeat_index'],
+                                     include_points=True, verify_points=True, connection=db, **selection)
         return {
             "sample": sample,
             "bands": bands,

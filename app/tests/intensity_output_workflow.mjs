@@ -7,21 +7,22 @@ export async function checkDataOutput(page, fixture, result, output) {
   const mark = (id,message) => { result.checks.push({id,message}); console.log(`PASS ${id}: ${message}`) }
   await navigate(page,'data','打印与导出','[data-testid="data-processing-page"]')
   const host=page.getByTestId('data-processing-page'),report=host.getByTestId('reports-page')
-  assert.deepEqual(await host.getByRole('tab').allTextContents(),['分析报告','强度数据','全时数据'])
+  const heading=page.getByTestId('page-heading')
+  assert.deepEqual(await heading.getByRole('tab').allTextContents(),['分析报告','强度数据','全时数据'])
   assert.equal(await host.getByRole('button',{name:'重算与已迁移结果导出',exact:true}).count(),0)
   mark(1,'报告、强度、全时数据页签保留，重算入口独立')
   await call(page,`/api/v1/analyses/runs/${fixture.run_id}/results/merge`,{reason:'output windows QA'})
-  await host.getByRole('button',{name:'刷新',exact:true}).click()
+  await heading.getByRole('button',{name:'刷新',exact:true}).click()
   const run=await call(page,`/api/v1/analyses/runs/${fixture.run_id}`)
   await navigate(page,'analysis-tests','样品分析','.analysis-page')
   await page.locator('.analysis-run-list button').filter({hasText:run.name}).click()
   await navigate(page,'data','打印与导出','[data-testid="reports-page"]')
   await report.getByTestId('report-current-source').filter({hasText:run.name}).waitFor()
   await report.getByLabel('报告编号（可选）').fill('WINDOWS-OUTPUT-QA')
-  await host.getByRole('tab',{name:'强度数据',exact:true}).click()
+  await heading.getByRole('tab',{name:'强度数据',exact:true}).click()
   for(const empty of await host.getByTestId('analysis-intensity-output').locator('.empty-state').all())assert.ok((await empty.boundingBox()).height<=90)
   await host.screenshot({path:path.join(output,'output-intensity-empty.png')})
-  await host.getByRole('tab',{name:'分析报告',exact:true}).click()
+  await heading.getByRole('tab',{name:'分析报告',exact:true}).click()
   assert.equal(await report.getByLabel('报告编号（可选）').inputValue(),'WINDOWS-OUTPUT-QA')
   const creating=page.waitForResponse(r=>/\/api\/v1\/reports$/.test(r.url()) && r.request().method()==='POST')
   await report.getByRole('button',{name:'预览报告',exact:true}).click()
@@ -64,7 +65,7 @@ export async function checkDataOutput(page, fixture, result, output) {
   assert.equal(await report.getByRole('button',{name:'CSV',exact:true}).count(),0)
   mark(2,'报告建立/预览/确认保留，Excel/PDF真实内容接入统一保存边界，取消保存不记为已保存')
 
-  await host.getByRole('tab',{name:'强度数据',exact:true}).click()
+  await heading.getByRole('tab',{name:'强度数据',exact:true}).click()
   const intensity=host.getByTestId('analysis-intensity-output')
   await intensity.getByLabel('分析批次',{exact:true}).selectOption(String(fixture.run_id))
   await intensity.locator('.intensity-table-scroll tbody tr').first().waitFor()
@@ -127,7 +128,7 @@ export async function checkDataOutput(page, fixture, result, output) {
   result.recalculationLayouts=[]
   for(const [width,height,theme] of [[1440,1000,'light'],[1060,680,'light'],[1060,1000,'dark']]){
     await call(page,'/api/v1/settings',{display:{theme}},'PATCH')
-    await page.getByRole('button',{name:'刷新服务状态',exact:true}).click()
+    await page.getByRole('button',{name:'刷新页面',exact:true}).click()
     if(process.env.QA_CDP)await page.evaluate(({width,height})=>window.__TAURI__.core.invoke('plugin:window|set_size',{value:{Logical:{width,height}}}),{width,height})
     else await page.setViewportSize({width,height})
     const geometry=await host.evaluate(el=>{
@@ -143,25 +144,25 @@ export async function checkDataOutput(page, fixture, result, output) {
     await host.screenshot({path:path.join(output,file)});result.recalculationLayouts.push({width,height,theme,file,...geometry})
   }
   await call(page,'/api/v1/settings',{display:{theme:originalTheme}},'PATCH')
-  await page.getByRole('button',{name:'刷新服务状态',exact:true}).click()
+  await page.getByRole('button',{name:'刷新页面',exact:true}).click()
   const refresh=page.waitForResponse(r=>r.url().includes('/postprocessing/recalculation-options') && r.status()===200)
   await host.getByRole('button',{name:'刷新数据',exact:true}).click()
   await refresh
   await navigate(page,'data','打印与导出','[data-testid="data-processing-page"]')
-  await host.getByRole('tab',{name:'强度数据',exact:true}).click()
+  await heading.getByRole('tab',{name:'强度数据',exact:true}).click()
   assert.equal(await intensity.getByLabel('分析批次',{exact:true}).inputValue(),String(fixture.run_id))
   mark(6,'重新计算和迁移工具保留，移除输出区域后两个页签状态仍保持')
 
   result.layouts=[]
   for(const [width,height,theme] of [[1440,1000,'light'],[1060,680,'light'],[1060,1000,'dark']]){
     await call(page,'/api/v1/settings',{display:{theme,density:'comfortable'}},'PATCH')
-    await page.getByRole('button',{name:'刷新服务状态',exact:true}).click()
+    await page.getByRole('button',{name:'刷新页面',exact:true}).click()
     if(process.env.QA_CDP)await page.evaluate(({width,height})=>window.__TAURI__.core.invoke('plugin:window|set_size',{value:{Logical:{width,height}}}),{width,height})
     else await page.setViewportSize({width,height})
     for(const tab of ['分析报告','强度数据']){
-      await host.getByRole('tab',{name:tab,exact:true}).click()
+      await heading.getByRole('tab',{name:tab,exact:true}).click()
       const panel=tab==='分析报告'?report:intensity
-      const geometry=await panel.evaluate(el=>({doc:document.documentElement.scrollWidth,w:innerWidth,gap:[...el.querySelectorAll('.surface')].find(n=>n.getClientRects().length).getBoundingClientRect().top-document.querySelector('.postprocessing-view-tabs').getBoundingClientRect().bottom,controls:[...el.querySelectorAll('button,input,select')].filter(n=>n.getClientRects().length).map(n=>({left:n.getBoundingClientRect().left,right:n.getBoundingClientRect().right}))}))
+      const geometry=await panel.evaluate(el=>({doc:document.documentElement.scrollWidth,w:innerWidth,gap:[...el.querySelectorAll('.surface')].find(n=>n.getClientRects().length).getBoundingClientRect().top-document.querySelector('#output-tab-reports').closest('[role="tablist"]').getBoundingClientRect().bottom,controls:[...el.querySelectorAll('button,input,select')].filter(n=>n.getClientRects().length).map(n=>({left:n.getBoundingClientRect().left,right:n.getBoundingClientRect().right}))}))
       assert.ok(geometry.doc<=geometry.w+1,JSON.stringify(geometry));assert.ok(geometry.gap<=90,JSON.stringify(geometry))
       assert.ok(geometry.controls.every(c=>c.left>=-1 && c.right<=geometry.w+1))
       const file=`output-${tab==='分析报告'?'report':'intensity'}-${width}-${height}-${theme}.png`

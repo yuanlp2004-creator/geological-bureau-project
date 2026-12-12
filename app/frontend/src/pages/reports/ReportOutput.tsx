@@ -70,11 +70,6 @@ export function ReportOutput({ reports, active, selectedId, loading, error, retr
             </strong>
             <span>{reportSourceLabel(active)} · {active.model.rows.length} 行</span>
             {active.model.provenance_note && <span>{active.model.provenance_note}</span>}
-            <details className="report-technical-details">
-              <summary>版本详情</summary>
-              {active.template_name && <div>{active.template_name} · 模板版本 {active.template_version}</div>}
-              <div>SHA-256 <code>{active.model_sha256}</code></div>
-            </details>
           </div>
           <div className="report-format-actions">
             <button className="secondary-button" disabled={disabled} onClick={() => void preview(active)}>

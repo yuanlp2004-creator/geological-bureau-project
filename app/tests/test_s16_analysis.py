@@ -25,6 +25,20 @@ from backend.modules.spectrum_viewer import SpectrumViewerError, SpectrumViewerS
 from backend.schemas import MethodCondition
 
 
+def operator_calibration(client, run_url, headers=None, sample_position=0):
+    url = f'{run_url}/spectra/{sample_position}/calibration'
+    reference = client.get(url, headers=headers, params={'scope': 'reference', 'measurement_passes': 1})
+    assert reference.is_success, reference.text
+    assert reference.json()['measurement_ready']
+    for passes in (1, 2, 4, 8, 16, 32, 64):
+        lines = client.get(url, headers=headers, params={'scope': 'all', 'measurement_passes': passes})
+        assert lines.is_success, lines.text
+        if lines.json()['measurement_ready']:
+            return {'sample_position': sample_position, 'reference_source_key': reference.json()['source_key'],
+                    'lines_source_key': lines.json()['source_key'], 'passes': passes}
+    raise AssertionError(f'Calibration failed to converge: {lines.json()["positions"]}')
+
+
 def _seed(
     database: Database, *, flat_gaussian: bool = False, complete_conditions: bool = False,
     copper_standards: list[dict] | None = None,
@@ -770,7 +784,9 @@ def test_s16_api_permissions_and_manifest(tmp_path: Path, monkeypatch: pytest.Mo
         assert [sample["id"] for sample in sources] == sample_ids[:1]
         detail = client.get(f"/api/v1/analyses/runs/{run_id}", headers=headers)
         assert detail.status_code == 200 and detail.json()["sample_sources"] == sources
-        started = client.post(f"/api/v1/analyses/runs/{run_id}/start", headers=headers)
+        run_url = f"/api/v1/analyses/runs/{run_id}"
+        started = client.post(f"{run_url}/start", headers=headers,
+                              json={'calibration': operator_calibration(client, run_url, headers)})
         assert started.status_code == 200 and started.json()["sample_sources"] == sources
         listed = client.get("/api/v1/analyses/runs", headers=headers)
         assert listed.status_code == 200 and "sample_sources" not in listed.json()[0]

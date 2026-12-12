@@ -77,6 +77,29 @@ def test_missing_context_does_not_select_first_or_create_task(client_state):
     assert client.post('/api/v1/acquisitions/sample-sessions', headers=headers, json={'name': 'bad/name'}).status_code == 422
 
 
+def test_duplicate_sample_number_requires_confirmation_of_latest_match(client_state):
+    client, _, headers, call, _ = client_state
+    select_context(call)
+    endpoint = '/acquisitions/sample-sessions'
+    original = call(endpoint, {'name': 'Run-1'})
+    response = client.post('/api/v1' + endpoint, headers=headers, json={'name': ' run-1 '})
+    assert response.status_code == 409
+    detail = response.json()['detail']
+    assert detail['code'] == 'sample_session_number_exists'
+    assert detail['details']['task_id'] == original['id']
+    assert len(call('/acquisitions/tasks')) == 1
+
+    accepted = call(endpoint, {'name': 'Run-1', 'confirmed_existing_task_id': original['id']})
+    assert accepted['id'] != original['id']
+    stale = client.post('/api/v1' + endpoint, headers=headers, json={
+        'name': 'Run-1', 'confirmed_existing_task_id': original['id'],
+    })
+    assert stale.status_code == 409
+    assert stale.json()['detail']['details']['task_id'] == accepted['id']
+    assert call(f"/acquisitions/tasks/{original['id']}")['status'] == 'draft'
+    assert len(call('/acquisitions/tasks')) == 2
+
+
 def test_failed_selected_serial_connection_creates_no_draft(client_state, monkeypatch):
     client, runtime, headers, call, _ = client_state
     _, queue = select_context(call)

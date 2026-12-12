@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
+import type { CapturePointSource } from '../api/acquisition'
 import type { PointDetailsAnalysis, SpectrumPointDetails as Details, SpectrumPointFrames } from '../api/spectrumViewer'
 import { copyText } from '../platform/clipboard'
 import { saveFile } from '../platform/files'
 import { ContextMenu, useContextMenu } from './ContextMenu'
 
 export type PointDetailsTarget = { token: string; recordId: string; ccd: number; onToast: (message: string) => void;
-  canOutput?: boolean; analysis?: PointDetailsAnalysis; sampleName?: string; bandName?: string }
+  canOutput?: boolean; analysis?: PointDetailsAnalysis; sampleName?: string; bandName?: string
+  referenceOffsetPoints?: number; capture?: CapturePointSource; frameRevision?: string }
 
 type DisplayDetails = Omit<Details, 'sha256'>
 type PointFrames = Omit<SpectrumPointFrames, 'frames_base64'> & { data: DataView }
@@ -23,7 +25,7 @@ function detailsAt(frames: PointFrames | null, point: number | null): DisplayDet
 }
 
 export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, canOutput = true,
-  analysis, sampleName, bandName, autoLoad = false, compact = false, onMenuPresence }: PointDetailsTarget & {
+  analysis, referenceOffsetPoints, sampleName, bandName, capture, frameRevision, autoLoad = false, compact = false, onMenuPresence }: PointDetailsTarget & {
     point: number | null; autoLoad?: boolean; compact?: boolean; onMenuPresence?: (open: boolean) => void
   }) {
   const [singlePoint, setSinglePoint] = useState<Details | null>(null)
@@ -33,6 +35,10 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
   const [busy, setBusy] = useState(false)
   const generation = useRef(0)
   const menu = useContextMenu<number>()
+  const pointVisible = point !== null
+  const captureTask = capture?.taskId
+  const captureTurn = capture?.turn_index ?? 0
+  const captureRepeat = capture?.repeat_index ?? 0
   useEffect(() => {
     if (!compact) {
       setSinglePoint(null)
@@ -40,22 +46,26 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
       setBusy(false)
     }
     return () => { generation.current++ }
-  }, [token, recordId, ccd, compact ? null : point, analysis?.runId, analysis?.samplePosition, analysis?.bandPosition, compact])
+  }, [token, recordId, ccd, compact ? null : point, analysis?.runId, analysis?.samplePosition, analysis?.bandPosition, referenceOffsetPoints, compact])
   useEffect(() => {
-    if (!compact) return
+    if (!compact || !pointVisible) return
     const controller = new AbortController()
-    void api.spectrumPointFrames(token, recordId, ccd, analysis, controller.signal).then(({ frames_base64, ...metadata }) => {
+    const request = captureTask === undefined ? api.spectrumPointFrames(token, recordId, ccd, analysis, controller.signal, referenceOffsetPoints)
+      : api.acquisitionPointFrames(token, { taskId: captureTask, turn_index: captureTurn, repeat_index: captureRepeat }, ccd, controller.signal)
+    void request.then(({ frames_base64, ...metadata }) => {
       if (controller.signal.aborted) return
       const bytes = Uint8Array.from(atob(frames_base64), character => character.charCodeAt(0))
       if (bytes.length !== metadata.point_count * (metadata.burn_count + metadata.dark_count) * 2) {
         throw new Error('分时帧与 CCD 布局不符')
       }
+      setError('')
       setFrames({ ...metadata, data: new DataView(bytes.buffer) })
     }).catch(failure => {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '读取明细失败')
     })
     return () => controller.abort()
-  }, [compact, token, recordId, ccd, analysis?.runId, analysis?.samplePosition, analysis?.bandPosition])
+  }, [compact, pointVisible, token, recordId, ccd, analysis?.runId, analysis?.samplePosition, analysis?.bandPosition,
+    captureTask, captureTurn, captureRepeat, frameRevision, referenceOffsetPoints])
   const load = async (automatic = false) => {
     if (point == null || (!automatic && busy)) return
     const current = ++generation.current
@@ -63,20 +73,20 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
     setSinglePoint(null)
     setError('')
     try {
-      const result = await api.spectrumPointDetails(token, recordId, ccd, point, analysis)
+      const result = await api.spectrumPointDetails(token, recordId, ccd, point, analysis, referenceOffsetPoints)
       if (current === generation.current) setSinglePoint(result)
     } catch (failure) { if (current === generation.current) setError(failure instanceof Error ? failure.message : '读取明细失败') }
     finally { if (current === generation.current) setBusy(false) }
   }
   useEffect(() => {
     if (autoLoad && !compact && point !== null) void load(true)
-  }, [autoLoad, compact, token, recordId, ccd, point, analysis?.runId, analysis?.samplePosition, analysis?.bandPosition])
-  const unavailable = !canOutput || busy || !details || details.point_index !== point
+  }, [autoLoad, compact, token, recordId, ccd, point, analysis?.runId, analysis?.samplePosition, analysis?.bandPosition, referenceOffsetPoints])
+  const unavailable = !canOutput || busy || Boolean(error) || !details || details.point_index !== point
   const copy = async (vertical: boolean) => {
     if (unavailable || point == null) return
     const current = generation.current; setBusy(true)
     try {
-      const result = await api.copySpectrumPointDetails(token, recordId, ccd, point, vertical, analysis)
+      const result = await api.copySpectrumPointDetails(token, recordId, ccd, point, vertical, analysis, referenceOffsetPoints)
       if (current !== generation.current) return
       await copyText(result.text); onToast(vertical ? '积分明细已纵向复制' : '积分明细已横向复制')
     } catch (failure) { if (current === generation.current) onToast(failure instanceof Error ? failure.message : '复制失败') }
@@ -86,7 +96,7 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
     if (unavailable || point == null) return
     const current = generation.current; setBusy(true)
     try {
-      const blob = await api.printSpectrumPointDetails(token, recordId, ccd, point, analysis)
+      const blob = await api.printSpectrumPointDetails(token, recordId, ccd, point, analysis, referenceOffsetPoints)
       if (current === generation.current) await saveFile(blob, `point-${recordId.replace(':', '-')}-${point + 1}.pdf`)
     } catch (failure) { if (current === generation.current) onToast(failure instanceof Error ? failure.message : '打印失败') }
     finally { if (current === generation.current) setBusy(false) }

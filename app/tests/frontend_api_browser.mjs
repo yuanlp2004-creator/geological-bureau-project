@@ -69,15 +69,17 @@ async function logIn(page, username, password) {
 try {
   let analysisFixture
   const testAnalysisOptions = process.argv.includes('--analysis-options')
-  const adminName = testAnalysisOptions ? 'spec-gap-operator' : 'r4-admin'
-  const adminPassword = testAnalysisOptions ? 'correct-horse' : 'r4-test-password'
+  const testWorkbenches = process.argv.includes('--workbench-toolbars')
+  const seededOperator = testAnalysisOptions || testWorkbenches
+  const adminName = seededOperator ? 'spec-gap-operator' : 'r4-admin'
+  const adminPassword = seededOperator ? 'correct-horse' : 'r4-test-password'
   if (process.argv.includes('--analysis-units')) {
-    assert.ok(!testAnalysisOptions, 'Run the two analysis fixtures in separate browser runs')
+    assert.ok(!seededOperator, 'Run the two analysis fixtures in separate browser runs')
     const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python', [path.join(app, 'tests/seed_analysis_units.py'), data],
       { cwd: app, windowsHide: true, encoding: 'utf8' })
     assert.equal(seeded.status, 0, seeded.stderr)
   }
-  if (testAnalysisOptions) {
+  if (seededOperator) {
     const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python', [path.join(app, 'tests/seed_analysis_options.py'), data],
       { cwd: app, windowsHide: true, encoding: 'utf8' })
     assert.equal(seeded.status, 0, seeded.stderr)
@@ -118,8 +120,8 @@ try {
   activePage = page
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.goto(url)
-  if (!testAnalysisOptions) {
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90_000 })
+  if (!seededOperator) {
     await page.getByRole('heading', { name: '初始化本地管理员' }).waitFor()
     await page.getByLabel('用户名', { exact: true }).fill(adminName)
     await page.getByLabel('密码', { exact: true }).fill(adminPassword)
@@ -132,8 +134,13 @@ try {
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByText('用户名或密码错误', { exact: true }).waitFor()
   await logIn(page, adminName, adminPassword)
-  checks.push(testAnalysisOptions ? 'invalid password and successful login using the seeded operator' : 'real UI bootstrap, invalid password and successful login')
-  if (analysisFixture) {
+  checks.push(seededOperator ? 'invalid password and successful login using the seeded operator' : 'real UI bootstrap, invalid password and successful login')
+  if (testWorkbenches) {
+    const { checkWorkbenchToolbars } = await import('./workbench_toolbar_parity.mjs')
+    await checkWorkbenchToolbars(page, analysisFixture, data, output)
+    checks.push('seven workbenches match the ordered controls for their file type and mode')
+  }
+  if (testAnalysisOptions) {
     await page.getByTestId('workspace').waitFor()
     const { checkAnalysisOptions } = await import('./analysis_options_workflow.mjs')
     await checkAnalysisOptions(page, checks, analysisFixture)
@@ -203,6 +210,10 @@ try {
     else assert.equal(bytes.toString('utf8'), '样品,数值\nA,1\n')
   }
   checks.push('real browser PDF and UTF-8 CSV downloads with byte verification')
+  if (process.argv.includes('--form-feedback')) {
+    const { checkFormFeedback } = await import('./form_feedback_workflow.mjs')
+    await checkFormFeedback(page, checks)
+  }
   if (process.argv.includes('--legacy-exposure')) {
     const { checkLegacyExposure } = await import('./legacy_exposure_workflow.mjs')
     await checkLegacyExposure(page, checks, output)
@@ -211,9 +222,44 @@ try {
     const { checkSpectrumFileWorkflows } = await import('./spectrum_file_workflow.mjs')
     await checkSpectrumFileWorkflows(page, data, checks, logIn)
   }
+  if (process.argv.includes('--disclosure-cleanup')) {
+    const { checkDisclosureCleanup } = await import('./disclosure_cleanup_workflow.mjs')
+    await checkDisclosureCleanup(page, data, output, checks, logIn)
+  }
   if (process.argv.includes('--analysis-units')) {
     const { checkAnalysisUnits } = await import('./analysis_units_workflow.mjs')
     await checkAnalysisUnits(page, checks, output)
+  }
+  if (process.argv.includes('--method-confirmation')) {
+    const { checkMethodConfirmation } = await import('./method_confirmation_workflow.mjs')
+    await checkMethodConfirmation(page, checks)
+  }
+  if (process.argv.includes('--standard-points-grid')) {
+    const { checkStandardPointsGrid } = await import('./standard_points_workflow.mjs')
+    const { removeImportMarker } = await checkStandardPointsGrid(page, checks)
+    await removeImportMarker()
+    const diagnosticsUrl = /\/api\/v1\/devices\/diagnostics$/
+    const activeCapture = async route => {
+      const response = await route.fetch()
+      const diagnostics = await response.json()
+      diagnostics.ownership = { owner: 'sample-acquisition', profile_id: 1, task_id: 1, transport: 'simulator', state: 'running' }
+      await route.fulfill({ response, json: diagnostics })
+    }
+    await page.route(diagnosticsUrl, activeCapture)
+    try {
+      const diagnostics = page.waitForResponse(response => diagnosticsUrl.test(response.url()))
+      await page.reload()
+      assert.ok((await diagnostics).ok())
+      const currentDocument = await page.evaluate(() => performance.timeOrigin)
+      await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+      await page.getByText('摄谱尚未结束，请完成或停止摄谱后再试。', { exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => performance.timeOrigin), currentDocument)
+    } finally {
+      await page.unroute(diagnosticsUrl, activeCapture)
+      await page.reload()
+      await page.getByTestId('workspace').waitFor()
+    }
+    checks.push('page reload respects an active capture reported by device diagnostics')
   }
   if (process.argv.includes('--acquisition-split')) {
     const { checkAcquisitionSplit } = await import('./acquisition_split_workflow.mjs')
@@ -226,6 +272,19 @@ try {
     await writeFile(path.join(output, 'device-debug.json'), JSON.stringify(result, null, 2))
     await page.getByRole('button', { name: '退出登录', exact: true }).click()
     await logIn(page, adminName, adminPassword)
+  }
+  if (process.argv.includes('--ccd-parameters')) {
+    const { checkCcdParameters } = await import('./device_debug_workflow.mjs')
+    await checkCcdParameters(page, output)
+    checks.push('CCD disabled focus and appearance in both themes, shortcut, profile save, and locked readback')
+  }
+  if (process.argv.includes('--serial-device')) {
+    const { checkSerialProfiles } = await import('./serial_device_workflow.mjs')
+    await checkSerialProfiles(page, { checks }, output)
+  }
+  if (process.argv.includes('--settings-cleanup')) {
+    const { checkSettingsCleanup } = await import('./settings_cleanup_workflow.mjs')
+    await checkSettingsCleanup(page, { checks, layouts: [] }, output)
   }
   if (process.argv.includes('--continuous-capture') || process.argv.includes('--mercury-positioning')) {
     const { checkPreliminaryContinuousCapture } = await import('./continuous_capture_workflow.mjs')
@@ -295,17 +354,76 @@ try {
   checks.push('plain HTTP error, no browser retry, 204 logout, 401 rejection and UI session recovery')
   assert.deepEqual(errors, [])
 
+  const startupPage = await context.newPage()
+  activePage = startupPage
+  let accountChecks = 0
+  const accountStatus = '**/api/v1/auth/status'
+  await startupPage.route(accountStatus, (route) => {
+    if (++accountChecks <= 3) return route.fulfill({ status: 503, json: { detail: 'test unavailable' } })
+    return route.continue()
+  })
+  await startupPage.goto(url)
+  await startupPage.getByText('正在启动软件…', { exact: true }).waitFor()
+  await startupPage.getByText('本机服务启动失败', { exact: true }).waitFor()
+  assert.equal(accountChecks, 3)
+  assert.equal(await startupPage.getByRole('heading', { name: '登录工作台' }).count(), 0)
+  await startupPage.getByRole('button', { name: '重试', exact: true }).click()
+  await startupPage.getByRole('heading', { name: '登录工作台' }).waitFor()
+  assert.equal(accountChecks, 4)
+
+  let healthChecks = 0
+  let manifestReads = 0
+  let allowManifest = false
+  const capabilityRoute = '**/api/v1/capabilities'
+  await startupPage.route('**/health', (route) => ++healthChecks === 1 ? route.abort('failed') : route.continue())
+  await startupPage.route(capabilityRoute, (route) => {
+    manifestReads++
+    return allowManifest ? route.continue() : route.fulfill({ status: 503, json: { detail: 'test unavailable' } })
+  })
+  await logIn(startupPage, adminName, adminPassword)
+  await startupPage.getByText('正在启动软件…', { exact: true }).waitFor()
+  assert.equal(await startupPage.getByTestId('app-shell').count(), 0)
+  await startupPage.getByText('工作台加载失败', { exact: true }).waitFor()
+  assert.equal(healthChecks, 2)
+  assert.equal(manifestReads, 3)
+  allowManifest = true
+  await startupPage.getByRole('button', { name: '重试', exact: true }).click()
+  await startupPage.getByTestId('workspace').waitFor()
+  assert.equal(manifestReads, 4)
+  assert.equal(await startupPage.getByText('等待连接', { exact: true }).count(), 0)
+
+  await startupPage.unroute(capabilityRoute)
+  let transientReads = 0
+  await startupPage.route(capabilityRoute, (route) => ++transientReads === 1
+    ? route.fulfill({ status: 503, json: { detail: 'test unavailable' } })
+    : route.continue())
+  await startupPage.reload()
+  await startupPage.getByTestId('workspace').waitFor()
+  assert.equal(transientReads, 2)
+  assert.equal(await startupPage.getByRole('button', { name: '重试', exact: true }).count(), 0)
+  checks.push('account and workspace wait through bounded retries, then recover from transient or persistent read failures')
+  await startupPage.close()
+
   // Controlled bridge tests exercise client/native command mapping, not an actual OS dialog.
   const desktop = await browser.newContext()
   await desktop.addInitScript(() => {
     window.__r4NativeCalls = []
+    const recovered = sessionStorage.getItem('r4.recovered-generation')
+    window.__r4Runtime = { api_base: location.origin, process_key: recovered ?? 'r4-desktop-key',
+      generation: recovered ?? 'first', status: 'running', recovered: recovered !== null }
     window.__TAURI__ = {
       core: {
         invoke: async (command, args) => {
           window.__r4NativeCalls.push({ command, args })
-          if (command === 'runtime_config') return { api_base: location.origin, process_key: 'r4-desktop-key' }
+          if (command === 'runtime_config') return window.__r4Runtime
           if (window.__r4NativeError) throw new Error('native operation failed')
           return window.__r4NativeResult ?? null
+        }
+      },
+      event: {
+        listen: async (_event, listener) => {
+          window.__r4Lifecycle = listener
+          return () => { window.__r4Lifecycle = undefined }
         }
       }
     }
@@ -360,6 +478,104 @@ try {
     bytes: [...Buffer.from('%PDF-test')]
   })
   checks.push('controlled Tauri bridge: shared handshake, key, retry, file bytes, picker/save cancellation and failure')
+  activePage = nativePage
+  await logIn(nativePage, adminName, adminPassword)
+  const draft = nativePage.getByLabel('新方法名称')
+  const newMethod = nativePage.getByRole('navigation', { name: '常用快捷方式' }).getByRole('button', { name: '新建方法' })
+  await newMethod.click()
+  await draft.fill('恢复测试草稿')
+  await draft.evaluate((input) => { input.dataset.beforeRecovery = 'draft' })
+  const retireToken = () => nativePage.evaluate(async () => {
+    const token = sessionStorage.getItem('geospectrum.token')
+    const revoked = await fetch('/api/v1/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
+    if (!revoked.ok) throw new Error(`Could not expire the old session: ${revoked.status}`)
+    return token
+  })
+  const swapBackend = (generation, status) => nativePage.evaluate(({ generation, status }) => {
+    window.__r4Runtime = { api_base: location.origin, process_key: generation, generation, status, recovered: true }
+    window.__r4Lifecycle({ payload: { generation, status, recovered: true } })
+  }, { generation, status })
+  const replaceIdleBackend = async (generation, beforeReady = async () => {}) => {
+    const oldToken = await retireToken()
+    await swapBackend(generation, 'recovering')
+    await nativePage.getByText('正在恢复软件…', { exact: true }).waitFor()
+    assert.equal(await draft.evaluate((input) => input.closest('[inert]') !== null), true)
+    await beforeReady()
+    await swapBackend(generation, 'running')
+    await nativePage.getByText('本地服务已恢复，请重新登录。', { exact: true }).waitFor()
+    assert.equal(await draft.isVisible(), false)
+    assert.equal(await nativePage.evaluate(() => sessionStorage.getItem('geospectrum.token')), null)
+    return oldToken
+  }
+  const retiredToken = await replaceIdleBackend('replacement')
+  await logIn(nativePage, adminName, adminPassword)
+  await nativePage.getByText('本地服务已恢复', { exact: true }).waitFor()
+  assert.notEqual(await nativePage.evaluate(() => sessionStorage.getItem('geospectrum.token')), retiredToken)
+  assert.equal(await draft.inputValue(), '恢复测试草稿')
+  assert.equal(await draft.getAttribute('data-before-recovery'), 'draft')
+  assert.equal(await draft.evaluate((input) => input.closest('[inert]') !== null), false)
+  checks.push('desktop idle recovery reattaches the existing method editor with unsaved input')
+
+  const { call } = await import('./contract_browser_support.mjs')
+  await logIn(page, adminName, adminPassword)
+  const previousMethod = await call(page, '/api/v1/methods/current')
+  const replacementMethod = await call(page, '/api/v1/methods', { name: 'R4-recovery-switch', conditions: {
+    exposure_mode: 'line_interval', frame_count: 2,
+    angle_exposures: [{ angle_deg: 0, storage_mode: 'averaged', start_frame: 1, end_frame: 2 }]
+  } })
+  const line = JSON.parse(await readFile(new URL('./fixtures/station17-line.json', import.meta.url), 'utf8'))
+  await call(page, `/api/v1/methods/${replacementMethod.id}/lines`, line)
+  await call(page, `/api/v1/methods/${replacementMethod.id}/publish`, {})
+  await draft.fill('旧方法私有草稿')
+  await replaceIdleBackend('changed-method', async () => {
+    const selected = await call(page, '/api/v1/methods/current', { method_id: replacementMethod.id })
+    assert.equal(selected.method_id, replacementMethod.id)
+    assert.notEqual(selected.method_id, previousMethod.method_id)
+  })
+  await logIn(nativePage, adminName, adminPassword)
+  await nativePage.getByTestId('workspace').waitFor()
+  await nativePage.locator('.workspace-method').getByText(replacementMethod.name, { exact: true }).waitFor()
+  assert.equal(await nativePage.getByTestId('methods-page').count(), 0)
+  assert.equal(await draft.count(), 0)
+  await newMethod.click()
+  await draft.waitFor()
+  assert.equal(await draft.inputValue(), '')
+  checks.push('desktop idle recovery discards the old page and draft when the current method changes before the same user logs in')
+
+  const secondAccount = { username: 'r4-other-admin', password: 'r4-other-password' }
+  const roles = await call(page, '/api/v1/roles')
+  const adminRole = roles.find(role => role.name === 'system_administrator')
+  assert.ok(adminRole)
+  const secondUser = await call(page, '/api/v1/users', { ...secondAccount, role_ids: [adminRole.id] })
+  const originalUser = await call(nativePage, '/api/v1/auth/me')
+  assert.notEqual(secondUser.id, originalUser.id)
+  await draft.fill('原账号私有草稿')
+  await replaceIdleBackend('different-user')
+  await logIn(nativePage, secondAccount.username, secondAccount.password)
+  await nativePage.getByTestId('workspace').waitFor()
+  const restoredUser = await call(nativePage, '/api/v1/auth/me')
+  assert.equal(restoredUser.id, secondUser.id)
+  assert.deepEqual([...restoredUser.permissions].sort(), [...originalUser.permissions].sort())
+  assert.equal((await call(nativePage, '/api/v1/methods/current')).method_id, replacementMethod.id)
+  assert.equal(await nativePage.getByTestId('methods-page').count(), 0)
+  assert.equal(await draft.count(), 0)
+  await newMethod.click()
+  await draft.waitFor()
+  assert.equal(await draft.inputValue(), '')
+  checks.push('desktop idle recovery opens a clean workspace for a different account with identical permissions and current method')
+
+  const signedInToken = await nativePage.evaluate(() => {
+    sessionStorage.setItem('r4.recovered-generation', 'different-user')
+    return sessionStorage.getItem('geospectrum.token')
+  })
+  const afterRefresh = nativePage.waitForEvent('domcontentloaded')
+  await nativePage.getByRole('button', { name: '刷新页面', exact: true }).click()
+  await afterRefresh
+  await nativePage.getByTestId('methods-page').waitFor()
+  assert.equal(await nativePage.evaluate(() => sessionStorage.getItem('geospectrum.token')), signedInToken)
+  assert.equal(await draft.count(), 0)
+  checks.push('a document reload retains the signed-in session after an earlier sidecar recovery')
+
   await writeFile(
     path.join(output, 'result.json'),
     JSON.stringify({ status: 'passed', checks, nativeDialogTested: false }, null, 2)

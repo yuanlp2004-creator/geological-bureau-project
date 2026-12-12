@@ -95,6 +95,14 @@ def validate_profile(payload: dict[str, Any], *, partial: bool = False) -> dict[
                 details={"field": "ccd_indices", "volume": volume},
             )
         result["ccd_indices"] = indices
+    if not partial or "allow_ccd_drift_um" in result:
+        field_name = "allow_ccd_drift_um"
+        drift = _finite_number(result.get(field_name, 300), field_name)
+        if not drift.is_integer() or not 200 <= drift <= 500:
+            raise DeviceError(
+                "device_profile_invalid", "允许漂移须为 200–500 μm 之间的整数", details={"field": field_name}
+            )
+        result[field_name] = int(drift)
     for field_name, default, minimum, maximum in (
         ("point_width_um", 14.0, 0.001, 1000.0),
         ("protection_time_ms", 200.0, 0.0, 60_000.0),

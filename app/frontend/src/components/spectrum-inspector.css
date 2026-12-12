@@ -19,6 +19,10 @@
 :root .app-shell .legacy-ccd-picker, :root .app-shell .classic-ccd-picker {
   justify-content: center;
 }
+:root .app-shell :is(.legacy-ccd-picker, .classic-ccd-picker):has(select:focus-visible) {
+  background: color-mix(in srgb, var(--ui-accent, var(--blue)) 16%, transparent);
+  border-radius: 4px;
+}
 :root .app-shell .inspector-icon-tools .inspector-icon-button {
   flex: 0 0 34px;
   width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 6px;
@@ -28,7 +32,6 @@
 }
 :root .app-shell .inspector-icon-button:disabled .spectroscopy-action-icon,
 :root .app-shell .spectroscopy-controls button:disabled .spectroscopy-action-icon { opacity: .4; filter: grayscale(.8); }
-:root .app-shell .inspector-icon-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .inspector-readout {
   display: grid; grid-template-columns: auto minmax(0, 1fr); flex: 0 0 auto;
   margin-top: 8px; font-variant-numeric: tabular-nums;

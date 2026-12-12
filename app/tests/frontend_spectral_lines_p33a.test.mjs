@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  buildBatchPreviewSummary, buildCcdCoverageSummary, defaultSpectralLineFilters, filterSpectralLines, locateSpectralLine
+  buildBatchPreviewSummary, defaultSpectralLineFilters, filterSpectralLines, locateSpectralLine
 } from '../frontend/src/pages/methods/spectralLineFilters.ts'
 
 const detected = (ccd_index, angle_deg) => ({ detectable: true, ccd_index, angle_deg })
@@ -71,40 +71,6 @@ test('batch preview counts only checked IDs, includes hidden selections and perf
   assert.deepEqual([...batchSelectedIds], ['base', 'al-b', 'pos', 'unknown-detection', 'removed'])
   assert.deepEqual(lines, before)
   assert.equal(request.mock.callCount(), 0)
-})
-
-const layout = { ccd_indices: [5, 0, 1], ccd_labels: ['长波 CCD', '中央 CCD', '短波 CCD'] }
-const calibration = { ccd_ranges: [
-  { ccd_index: 0, wavelength_start_nm: 228, wavelength_end_nm: 280, safe_start_nm: 230, safe_end_nm: 278 },
-  { ccd_index: 1, wavelength_start_nm: 240, wavelength_end_nm: 300, safe_start_nm: 242, safe_end_nm: 297 }
-] }
-
-test('single angle coverage uses selected CCD labels, physical/safe bands and explicit missing calibration', () => {
-  const getCoverage = angle_exposures => buildCcdCoverageSummary({
-    lines, conditions: { selected_ccds: [0, 5], angle_exposures }, calibration, ccdLayout: layout
-  })
-  const result = getCoverage([{ angle_deg: 0 }])
-  assert.equal(result.mode, 'single')
-  assert.deepEqual(result.bands.map(band => ({ ...band, lines: ids(band.lines) })), [
-    { ccdIndex: 0, label: '中央 CCD', physicalRange: [228, 280], safeRange: [230, 278], missingCalibration: false, detectedCount: 2, lines: ['base', 'al-a'] },
-    { ccdIndex: 5, label: '长波 CCD', physicalRange: null, safeRange: null, missingCalibration: true, detectedCount: 1, lines: ['unknown-angle'] }
-  ])
-  assert.deepEqual(getCoverage([]), result)
-})
-
-test('multi-angle coverage groups actual angles, keeps unresolved reasons, and never guesses nearby angles', () => {
-  const result = buildCcdCoverageSummary({
-    lines, conditions: { selected_ccds: [0, 1, 5], angle_exposures: [{ angle_deg: 4 }, { angle_deg: 16 }] }, calibration, ccdLayout: layout
-  })
-  assert.equal(result.mode, 'multi')
-  assert.deepEqual(result.angles.map(({ angleDeg, ccds }) => [angleDeg, ccds.map(ccd => [ccd.label, ccd.detectedCount, ids(ccd.lines)])]), [
-    [0, [['中央 CCD', 1, ['base']]]],
-    [4, [['短波 CCD', 2, ['al-b', 'is']]]],
-    [17, [['中央 CCD', 1, ['al-a']]]]
-  ])
-  assert.deepEqual(result.undetermined.map(({ line, reason }) => [line.id, reason]), [
-    ['pos', '角位关联有歧义'], ['far', 'out_of_range'], ['unknown-angle', '暂无角位信息'], ['unknown-detection', '暂无角位信息']
-  ])
 })
 
 test('locates exact ID after sorting and resets only filters that hide that row', () => {

@@ -194,7 +194,16 @@ def test_measurement_matches_formal_algorithms_and_curve_version(tmp_path):
 def test_measurement_concentration_uses_published_curve(method_client):
     import json
     client, runtime, headers = method_client
-    method = _create(client, headers, "即时浓度方法")
+    response = client.post("/api/v1/methods", headers=headers, json={
+        "name": "即时浓度方法",
+        "conditions": {
+            "pre_excitation_seconds": 1, "frame_count": 2, "dark_frame_count": 1,
+            "sample_repeats": 1, "standard_repeats": 1,
+            "angle_exposures": [{"angle_deg": 0, "storage_mode": "averaged", "start_frame": 1, "end_frame": 2}],
+        },
+    })
+    assert response.status_code == 201, response.text
+    method = response.json()
     with runtime.database.read() as db:
         coefficients = json.loads(db.execute("SELECT coefficients_json FROM dispersion_calibrations WHERE name='default'").fetchone()[0])
     response = client.post(f"/api/v1/methods/{method['id']}/lines", headers=headers, json=_line(
@@ -205,9 +214,14 @@ def test_measurement_concentration_uses_published_curve(method_client):
     line_id = response.json()["changed_line_id"]
     method = _publish(client, headers, method["id"])
     acquisition = runtime.acquisition_service()
-    tasks = [complete(acquisition, acquisition.create_task({"sample_name": name, "sample_kind": kind,
-        "method_id": method["id"], "method_version": method["current_version"], "seed": seed,
-        "burn_frame_count": 2, "dark_frame_count": 1, "pre_excitation_seconds": 0, "ccd_indices": [0]}))
+
+    def capture(name, kind, seed, version):
+        task = acquisition.create_task({"sample_name": name, "sample_kind": kind, "seed": seed,
+            "method_id": method["id"], "method_version": version})
+        assert (task["burn_frame_count"], task["dark_frame_count"], task["repeat_count"]) == (2, 1, 1)
+        return complete(acquisition, task)
+
+    tasks = [capture(name, kind, seed, method["current_version"])
         for name, kind, seed in [("S1", "standard", 10), ("S2", "standard", 20), ("S3", "standard", 30),
                                  ("S4", "standard", 40), ("N1", "normal", 50)]]
     analysis = runtime.analysis_service()
@@ -222,7 +236,20 @@ def test_measurement_concentration_uses_published_curve(method_client):
     assert measured["rows"][0]["concentration"] == pytest.approx(expected["calculated_value"])
     assert measured["rows"][0]["curve_snapshot_id"] == curve_id
     assert measured["rows"][0]["unit"] == "ug/g"
-    # 不同方法版本没有对应已发布曲线，不得借用旧版本浓度。
+    # 同一条谱线在新发布的方法版本中仍有强度，但不能借用旧版本曲线。
+    revision = client.patch(f"/api/v1/methods/{method['id']}", headers=headers,
+                            json={"conditions": {"control_repeats": 2}})
+    assert revision.status_code == 200, revision.text
+    newer = _publish(client, headers, method["id"])
+    assert newer["current_version"] != method["current_version"]
+    new_task = capture("N1", "normal", 50, newer["current_version"])
+    new_measurement = analysis.measurement_results(acquisition.measurement_snapshot(new_task["id"]))
+    assert new_measurement["method_version_id"] != measured["method_version_id"]
+    new_row, = new_measurement["rows"]
+    assert new_row["line_id"] == line_id
+    assert new_row["quantitative_signal"] == measured["rows"][0]["quantitative_signal"]
+    assert new_row["concentration"] is None and new_row["curve_snapshot_id"] is None
+
     snapshot = acquisition.measurement_snapshot(tasks[-1]["id"])
     snapshot["method_version_id"] = None
     assert analysis.measurement_results(snapshot)["rows"] == []

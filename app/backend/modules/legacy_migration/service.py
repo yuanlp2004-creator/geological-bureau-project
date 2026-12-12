@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
 from ..methods import MethodService, _json
+from ..methods.legacy_values import restore_imported_exposure
 from .errors import LegacyMigrationError
 from .sources import _sha256_json, _source_snapshot
 from .configuration import _decode_ini
@@ -210,10 +211,16 @@ class LegacyMigrationService:
             if row["status"] == "committed":
                 result = self._run_dict(row)
                 result["already_committed"] = True
-                return result
             staging = json.loads(row["staging_json"])
             sources = json.loads(row["source_files_json"])
             fingerprint = row["fingerprint"]
+        if row['status'] == 'committed':
+            for method_id in result['report']['imported']['methods']:
+                name = self.methods.prepare_legacy_exposure_repair(method_id, sources['mtd']['sha256'], actor_user_id)
+                if name:
+                    result['report']['issues'].append({'level': 'warning', 'code': 'legacy_exposure_draft_repaired',
+                        'field': f'methods.{method_id}', 'message': f'方法「{name}」的分时曝光已补入草稿，请核对后保存。'})
+            return result
         self._assert_sources_current(sources)
 
         now = utc_now()
@@ -339,6 +346,7 @@ class LegacyMigrationService:
                             "evidence_sha256": _sha256_json(method["evidence"]),
                         },
                     }
+                    restore_imported_exposure(payload)
                     canonical, validation_errors = self.methods._validate_payload(payload, db)
                     if validation_errors:
                         raise LegacyMigrationError(

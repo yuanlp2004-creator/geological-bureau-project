@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent } from 'react'
 import type { AuthUser } from '../../api'
+import { PageHeading } from '../../components/PageHeading'
 import { LegacyMigrationPage } from './LegacyMigrationPage'
 import { SpectrumMigrationPage } from './SpectrumMigrationPage'
 import { ResultMigrationPage } from './ResultMigrationPage'
@@ -39,15 +40,18 @@ export function MigrationWorkspace(props: Props) {
     event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
   }
 
-  return <div className="page-content migration-workspace refined-page remaining-page" data-testid="migration-workspace">
-    <div className="migration-workspace-tabs" role="tablist" aria-label="旧数据类型">
-      {tabs.map(({ id, label }, index) => <button key={id} id={`migration-tab-${id}`} type="button" role="tab"
-        aria-controls={`migration-panel-${id}`} aria-selected={active === id} tabIndex={active === id ? 0 : -1}
-        onClick={() => select(id)} onKeyDown={event => handleTabKey(event, index)}>{label}</button>)}
+  const navigation = <nav className="page-heading-switcher" role="tablist" aria-label="旧数据类型">
+    {tabs.map(({ id, label }, index) => <button key={id} id={`migration-tab-${id}`} type="button" role="tab"
+      aria-controls={`migration-panel-${id}`} aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+      onClick={() => select(id)} onKeyDown={event => handleTabKey(event, index)}>{label}</button>)}
+  </nav>
+  return <>
+    <PageHeading title="旧数据迁移" icon="import-methods" navigation={navigation} />
+    <div className="page-content migration-workspace refined-page remaining-page" data-testid="migration-workspace">
+      {tabs.map(({ id, Panel }) => <div key={id} id={`migration-panel-${id}`} role="tabpanel"
+        aria-labelledby={`migration-tab-${id}`} hidden={active !== id}>
+        {(active === id || visited.includes(id)) && <Panel {...props} />}
+      </div>)}
     </div>
-    {tabs.map(({ id, Panel }) => <div key={id} id={`migration-panel-${id}`} role="tabpanel"
-      aria-labelledby={`migration-tab-${id}`} hidden={active !== id}>
-      {(active === id || visited.includes(id)) && <Panel {...props} />}
-    </div>)}
-  </div>
+  </>
 }

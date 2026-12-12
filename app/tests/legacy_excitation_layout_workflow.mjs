@@ -18,7 +18,8 @@ export async function checkExcitationControls(desk, commands) {
       messageTop: document.querySelector('.runtime-message-panel')?.getBoundingClientRect().top ?? innerHeight,
       buttons: [...element.querySelectorAll('.spectroscopy-controls button')].map(button => ({
         ...rectFor(button), command: button.dataset.command,
-        icon: button.querySelector('svg.capture-command-icon')?.getBoundingClientRect().width
+        icon: button.querySelector('.capture-command-icon, img[data-spectroscopy-icon]')?.getBoundingClientRect().width,
+        image: button.querySelector('img')?.dataset.spectroscopyIcon
       })),
       icons: [...element.querySelectorAll('.spectroscopy-action-icon')].map(image => ({ width: image.getBoundingClientRect().width, height: image.getBoundingClientRect().height })),
       tool: rect('.inspector-icon-button'), spectrumTool: rect('.inspector-tools .inspector-icon-button'),
@@ -31,6 +32,8 @@ export async function checkExcitationControls(desk, commands) {
   assert.ok(geometry.lineBar.bottom <= geometry.left.y + 1)
   assert.ok(geometry.sample.bottom < geometry.commands.y + 1)
   assert.deepEqual(geometry.buttons.map(button => button.command), commands)
+  const icons = { start: 'capture', preheat: 'preheat', stop: 'stop', finish: 'finish' }
+  assert.deepEqual(geometry.buttons.map(button => button.image), commands.map(command => icons[command]))
   if (!geometry.compact) {
     for (const column of [geometry.left, geometry.middle, geometry.right]) {
       assert.ok(Math.abs(column.bottom - geometry.commands.bottom) <= 1)

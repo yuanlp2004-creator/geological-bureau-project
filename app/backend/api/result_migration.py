@@ -13,6 +13,7 @@ from ..modules.legacy_sources import discover_sources
 from ..modules.result_migration import ResultMigrationError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -32,10 +33,8 @@ def discover_result_sources(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(LegacyMigrationError, legacy_migration_error):
         return discover_sources("results", root)
-    except LegacyMigrationError as exc:
-        raise legacy_migration_error(exc) from exc
 
 
 @router.get("/api/v1/result-migration/diagnostics", tags=["result-migration"])
@@ -52,10 +51,8 @@ def stage_result_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(ResultMigrationError, result_migration_error):
         return runtime.result_migration_service().stage(payload.path, session.user_id)
-    except ResultMigrationError as exc:
-        raise result_migration_error(exc) from exc
 
 
 @router.get("/api/v1/result-migration/runs", tags=["result-migration"])
@@ -75,10 +72,8 @@ def get_result_migration_run(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(ResultMigrationError, result_migration_error):
         return runtime.result_migration_service().get(run_id)
-    except ResultMigrationError as exc:
-        raise result_migration_error(exc) from exc
 
 
 @router.post("/api/v1/result-migration/commit", tags=["result-migration"])
@@ -88,7 +83,5 @@ def commit_result_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(ResultMigrationError, result_migration_error):
         return runtime.result_migration_service().commit(payload.run_id, session.user_id)
-    except ResultMigrationError as exc:
-        raise result_migration_error(exc) from exc

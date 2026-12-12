@@ -52,6 +52,7 @@ export const navigationEntryIcons: Readonly<Record<string, FunctionIconName>> = 
   'tools.prepared-import': 'import-spectra',
   'data.reports': 'print',
   'tools.devices': 'devices',
+  'tools.alignment': 'mercury',
   'tools.mercury': 'mercury',
   'tools.legacy-migration': 'import-methods',
   'system.maintenance': 'maintenance',

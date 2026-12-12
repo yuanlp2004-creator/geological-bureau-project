@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type DispersionTask, type DispersionCalibrationVersion } from '../../api'
 import { SpectroscopyTaskDialog } from '../acquisition/SpectroscopyTaskDialog'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
+import { minDispersionFitLines } from './dispersionView'
 import './dispersion-curve-dialog.css'
 
 type Props = {
   active: DispersionTask; token: string; canWrite: boolean; busy: boolean; gapLimits: [number, number]
   curves: DispersionCalibrationVersion[]
-  change: (work: (id: number) => Promise<unknown>, message?: string) => Promise<DispersionTask | undefined> | undefined
+  change: (work: (id: number) => Promise<unknown>, message?: string, reportError?: (error: unknown) => void) => Promise<DispersionTask | undefined> | undefined
   onClose: () => void
 }
 
@@ -22,6 +24,8 @@ export function DispersionCurveDialog({ active, token, canWrite, busy, gapLimits
   const [saveOpen, setSaveOpen] = useState(false)
   const [name, setName] = useState(active.name)
   const [error, setError] = useState('')
+  const wavelengthFeedback = useFormFeedback()
+  const saveFeedback = useFormFeedback()
   const previousFocus = useRef<Element | null>(null)
   useEffect(() => {
     previousFocus.current = document.activeElement
@@ -42,14 +46,17 @@ export function DispersionCurveDialog({ active, token, canWrite, busy, gapLimits
   const duplicate = wavelengths.some((value, index) => index > 0 && value - wavelengths[index - 1] <= 0.01)
     || positions.some((value, index) => index > 0 && value - positions[index - 1] <= 1e-7)
   const fitIssue = valid.length !== located.length ? '请填写已定位谱线的有效已知波长。'
-    : valid.length < 4 || valid.length > 8 ? `有效定位点 ${valid.length} 个，拟合需要 4–8 个，通常使用 6 个。`
+    : valid.length < minDispersionFitLines || valid.length > 8 ? `有效定位点 ${valid.length} 个，拟合需要 ${minDispersionFitLines}–8 个，通常使用 6 个。`
     : duplicate ? '有效定位点的波长与测量步数须各不相同。' : ''
   const persist = async () => {
     let task = active
     for (const line of active.lines) {
       if (!located.some(row => row.line_id === line.id)) continue
       const value = Number(drafts[line.id])
-      if (!Number.isFinite(value) || value < 160 || value > 800) { setError('请填写160–800 nm范围内的已知波长'); return }
+      if (!Number.isFinite(value) || value < 160 || value > 800) {
+        wavelengthFeedback.show('波长须在 160–800 nm 内', [`lines.${line.id}.wavelength_nm`])
+        return
+      }
       if (value !== line.wavelength_nm) {
         const updated = await change(id => api.updateDispersionWavelength(token, id, line.id, value, true))
         if (!updated) return
@@ -83,7 +90,9 @@ export function DispersionCurveDialog({ active, token, canWrite, busy, gapLimits
   }
   const save = async () => {
     if (!current || !name.trim() || !await persist()) return
-    const updated = await change(() => api.saveDispersionCurve(token, current.id, name.trim()), '色散曲线已保存，可在方法参数中选用')
+    saveFeedback.clear()
+    const updated = await change(() => api.saveDispersionCurve(token, current.id, name.trim()), '色散曲线已保存，可在方法参数中选用',
+      error => saveFeedback.report(error, '保存色散曲线失败'))
     if (updated) onClose()
   }
   const stepGap = async (direction: number) => {
@@ -110,7 +119,7 @@ export function DispersionCurveDialog({ active, token, canWrite, busy, gapLimits
         </select><span className="dispersion-unit">μm</span></label>
         </div>
         <div className="dispersion-legacy-actions">
-        <button type="button" disabled={!enabled || Boolean(fitIssue)} title={fitIssue || '使用当前有效定位点拟合'} onMouseDown={event => event.preventDefault()} onClick={() => void calculate()}>拟合曲线</button>
+        <button type="button" disabled={!enabled || Boolean(fitIssue)} title="拟合曲线" onMouseDown={event => event.preventDefault()} onClick={() => void calculate()}>拟合曲线</button>
         <button type="button" className="dispersion-save-button" disabled={!enabled || Boolean(fitIssue) || !current?.publishable || !results || active.lines.some(line => located.some(row => row.line_id === line.id) && Number(drafts[line.id]) !== line.wavelength_nm)} onMouseDown={event => event.preventDefault()} onClick={() => setSaveOpen(true)}>保存曲线</button>
         <button type="button" disabled={busy} onClick={onClose}>退出</button>
         </div>
@@ -121,8 +130,8 @@ export function DispersionCurveDialog({ active, token, canWrite, busy, gapLimits
             {['序号','谱线波长','谱线位置','测量步数','校正步数','步数误差'].map(label => <th key={label}>{label}</th>)}
           </tr></thead><tbody>{rows.map((row, index) => {
             const calculated = results?.rows.find(item => item.line_id === row.line_id)
-            return <tr key={row.line_id}><td>{index + 1}</td><td><input aria-label={`谱线${index + 1}波长（nm）`} inputMode="decimal" value={drafts[row.line_id] ?? ''} disabled={!canWrite}
-              onChange={event => {setDrafts(values => ({...values, [row.line_id]: event.target.value})); setError('')}}
+            return <tr key={row.line_id}><td>{index + 1}</td><td><input {...wavelengthFeedback.field(`lines.${row.line_id}.wavelength_nm`)} aria-label={`谱线${index + 1}波长（nm）`} inputMode="decimal" value={drafts[row.line_id] ?? ''} disabled={!canWrite}
+              onChange={event => {setDrafts(values => ({...values, [row.line_id]: event.target.value})); setError(''); wavelengthFeedback.clear()}}
               onBlur={() => void commitOne(row.line_id)} onKeyDown={async event => {if (event.key === 'Enter') {event.preventDefault(); await commitOne(row.line_id); dialog.current?.querySelector<HTMLInputElement>(`input[aria-label="谱线${index + 2}波长（nm）"]`)?.focus()}}} /></td>
               <td>{row.point_index == null ? '' : `(${row.ccd_index + 1},${row.point_index + 1})`}</td><td>{fixed(row.measured_step)}</td>
               <td>{fixed(calculated?.predicted_position)}</td><td>{fixed(calculated?.step_error)}</td></tr>
@@ -140,13 +149,14 @@ export function DispersionCurveDialog({ active, token, canWrite, busy, gapLimits
       {fit && !current && <p className="dispersion-legacy-note" role="status">谱线或CCD间隔已改变，请重新拟合。</p>}
       {fitIssue && <p className="dispersion-legacy-note" role="status">{fitIssue}</p>}
       {error && <p className="dispersion-legacy-error" role="alert">{error}</p>}
+      <FormFeedback feedback={wavelengthFeedback} />
     </dialog>
-    <SpectroscopyTaskDialog open={saveOpen} title="保存色散曲线" busy={busy} onCancel={() => setSaveOpen(false)}
+    <SpectroscopyTaskDialog open={saveOpen} title="保存色散曲线" busy={busy} feedback={saveFeedback} onCancel={() => { saveFeedback.clear(); setSaveOpen(false) }}
       actions={<button type="button" disabled={!enabled || !name.trim()} onMouseDown={event => event.preventDefault()} onClick={() => void save()}>保存</button>}>
       <label className="field"><span>已有色散曲线</span><select aria-label="选择已有色散曲线" size={Math.max(2,Math.min(5,names.length+1))} value={names.includes(name)?name:''} disabled={busy} onChange={event=>setName(event.target.value)}>
         <option value="">新建曲线</option>{names.map(value=><option key={value} value={value}>{value}</option>)}
       </select></label>
-      <label className="field"><span>曲线名称</span><input aria-label="色散曲线名称" maxLength={120} value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+      <label className="field"><span>曲线名称</span><input {...saveFeedback.field('name')} aria-label="色散曲线名称" maxLength={120} value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
       <p className="field-help">同名曲线保留原版本，本次保存为新版本。</p>
     </SpectroscopyTaskDialog>
   </>

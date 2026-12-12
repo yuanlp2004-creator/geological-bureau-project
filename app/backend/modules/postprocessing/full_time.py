@@ -1,4 +1,4 @@
-"""Export a whole CMT file or acquisition task at fixed measured peak positions."""
+"""Export a CMT batch or acquisition task at fixed measured peak positions."""
 from collections import defaultdict
 from functools import cache
 import hashlib
@@ -8,12 +8,16 @@ from pathlib import Path
 
 from ...db import utc_now
 from ..acquisition import AcquisitionError, AcquisitionService
+from ..analysis import calculation_profile
 from ..legacy_migration import LegacyMigrationError
 from ..methods import MethodDomainError
 from ..spectrum_calibration import acquired_locations, legacy_location, locate_peaks
 from ..spectrum_migration import SpectrumMigrationService
 from ..spectrum_observation import acquired_exposure_frames, legacy_exposure_source, LegacyObservationError
 from .errors import PostProcessingError
+from .legacy_full_time import (
+    LegacyCmtMeasurement, legacy_average, legacy_background_offset, legacy_decimal, legacy_sample_label,
+)
 from .serialization import _json
 
 
@@ -58,28 +62,43 @@ class FullTimeExport:
         records = self._batches().get(source)
         if not records:
             raise PostProcessingError('full_time_source_missing', '未找到可导出的全时批次', status_code=404)
-        if not 1 <= start <= end <= min(row['burn_count'] for row in records):
+        common_frames = min(row['burn_count'] for row in records)
+        if not 1 <= start <= end <= common_frames:
             raise PostProcessingError('full_time_interval_invalid', '曝光区间超出整批记录共同保存的燃烧帧')
-        legacy = source.startswith('raw:')
-        current = self.methods.current() if legacy else {}
+        is_cmt = source.startswith('raw:')
+        current = self.methods.current() if is_cmt else {}
         version = current.get('referenced_version')
-        if legacy and (version is None or version['id'] != payload.get('method_version_id')):
+        if is_cmt and (version is None or version['id'] != payload.get('method_version_id')):
             raise PostProcessingError('full_time_method_required', '请打开当前方法并刷新后再导出 CMT', status_code=409)
 
+        legacy = is_cmt and calculation_profile(version['conditions']) == 'legacy_2_0_2'
+        measurement = None
+        if legacy:
+            measurement_end = int(version['conditions'].get('frame_count') or common_frames)
+            if not 1 <= measurement_end <= common_frames:
+                raise PostProcessingError(
+                    'full_time_method_frames_mismatch', 'CMT 保存的燃烧帧少于当前方法要求的采样次数', status_code=409,
+                )
         workbook = Workbook(write_only=True)
+        legacy_matrix = workbook.create_sheet('Sheet1') if legacy else None
         information = workbook.create_sheet('批次信息')
-        frames = workbook.create_sheet('逐帧强度')
+        frames = None if legacy else workbook.create_sheet('逐帧强度')
         peaks = workbook.create_sheet('谱线峰位')
-        frames.freeze_panes = 'D2'
+        if frames is not None:
+            frames.freeze_panes = 'D2'
+        if legacy_matrix is not None:
+            legacy_matrix.freeze_panes = 'B3'
         peaks.freeze_panes = 'D2'
 
-        def append(sheet, values):
+        def append(sheet, values, intensity_format=False):
             # A sample name or filename may begin with '='. Keep all labels as text.
             cells = []
-            for value in values:
+            for index, value in enumerate(values):
                 cell = WriteOnlyCell(sheet, value=value)
                 if isinstance(value, str):
                     cell.data_type = 's'
+                if intensity_format and index > 0 and value is not None:
+                    cell.number_format = '0.0'
                 cells.append(cell)
             sheet.append(cells)
 
@@ -92,7 +111,7 @@ class FullTimeExport:
         digests = hashlib.sha256()
         try:
             for number, record in enumerate(records, 1):
-                if legacy:
+                if is_cmt:
                     with self.database.read() as db:
                         row = SpectrumMigrationService.source_record(db, record['id'])
                     if row['format'] != 'cmt' or source != 'raw:' + row['source_sha256']:
@@ -100,7 +119,7 @@ class FullTimeExport:
                     sample_name = row['sample_name'] or row['band_name']
                     layout = json.loads(row['layout_json'])
                     indices = layout.get('ccd_indices') or list(range(row['ccd_count']))
-                    layout.update(ccd_count=row['ccd_count'], points_per_ccd=row['points_per_ccd'])
+                    layout.update(ccd_count=row['ccd_count'], points_per_ccd=row['points_per_ccd'], ccd_indices=indices)
                     locate = lambda line: legacy_location(layout, line.get('actual_wavelength_nm') or line['wavelength_nm'])
                     decode = legacy_exposure_source(row)
                     band_label = lambda slot: (None, indices[slot])
@@ -125,9 +144,30 @@ class FullTimeExport:
                     output_lines = [line for line in lines if not line.get('reference_baseline')]
                     if not output_lines:
                         raise PostProcessingError('full_time_lines_missing', '方法中没有可导出的有效谱线')
-                    frames.append(['记录', '样品编号', '燃烧帧', '燃烧时间 (s)',
-                                   *[f"{line['element']} {line['wavelength_nm']:g} nm" for line in output_lines]])
+                    if frames is not None:
+                        append(frames, ['记录', '样品编号', '燃烧帧', '燃烧时间 (s)',
+                                        *[f"{line['element']} {line['wavelength_nm']:g} nm" for line in output_lines]])
                 read_frames = cache(decode)
+                if legacy:
+                    mean = cache(lambda slot, interval: read_frames(slot).mean(*interval))
+                    if measurement is None:
+                        measurement = LegacyCmtMeasurement(lines, layout, (1, measurement_end))
+                        measurement.calibrate(mean)
+                        self._legacy_headers(legacy_matrix, measurement.lines, start, end, append)
+                    measured = measurement.measure(mean)
+                    for line in measurement.lines:
+                        slot, peak, background, status = measured[line['id']]
+                        if peak is None:
+                            missed += 1
+                        elif not line.get('reference_baseline'):
+                            found += 1
+                        append(peaks, [label, sample_name, line['element'], line['wavelength_nm'], None,
+                                       indices[slot] + 1 if slot is not None else None,
+                                       peak + 1 if peak is not None else None,
+                                       legacy_decimal(background) if background is not None else None, status])
+                    self._legacy_rows(legacy_matrix, measurement.lines, measured, read_frames,
+                                      sample_name, start, end, append)
+                    continue
                 mean = cache(lambda slot, _: read_frames(slot).mean(start, end))
                 columns = {}
                 cycle = None
@@ -163,6 +203,9 @@ class FullTimeExport:
                 ['未检出或越界的谱线数', missed], ['来源标识', source],
             ]:
                 append(information, row)
+            if legacy:
+                append(information, ['计算档案', 'legacy_2_0_2'])
+                append(information, ['校线及背景计算帧范围', f'[1-{measurement_end}]'])
             output = BytesIO()
             workbook.save(output)
         except (AcquisitionError, LegacyMigrationError, MethodDomainError, LegacyObservationError) as exc:
@@ -183,6 +226,38 @@ class FullTimeExport:
                        (actor, _json(payload | {'record_count': len(records), 'method_version_id': method_id,
                                                'source_digest': digests.hexdigest(), 'sha256': hashlib.sha256(content).hexdigest()}), utc_now()))
         return content
+
+    @staticmethod
+    def _legacy_headers(sheet, lines, start, end, append):
+        labels, ranges = ['强度编号'], [' ' * 10]
+        for line in lines:
+            labels.append(line['element'])
+            ranges.append(f'[{start:2d}-{end:2d}]')
+            if legacy_background_offset(line):
+                labels.append(None)
+                ranges.append(None)
+        append(sheet, labels)
+        append(sheet, ranges)
+
+    @staticmethod
+    def _legacy_rows(sheet, lines, measured, read_frames, sample_name, start, end, append):
+        rows = [[legacy_sample_label(sample_name)]] + [[None] for _ in range(end - start + 1)]
+        for line in lines:
+            slot, peak, background, _ = measured[line['id']]
+            has_background = legacy_background_offset(line) != 0
+            first_background = legacy_decimal(background) if background is not None else None
+            if peak is None:
+                values = [None] * len(rows)
+            else:
+                intensities = read_frames(slot).intensities(peak, start, end)
+                values = [legacy_decimal(value) for value in intensities]
+                values.append(legacy_average(intensities))
+            for index, (row, value) in enumerate(zip(rows, values)):
+                row.append(value)
+                if has_background:
+                    row.append(first_background if index == 0 else None)
+        for row in rows:
+            append(sheet, row, intensity_format=True)
 
     def _sample_method(self, snapshot, expected_id, version, name):
         version_id = snapshot['sample'].get('method_version_id')

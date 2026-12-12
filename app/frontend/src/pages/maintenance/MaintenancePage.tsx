@@ -1,8 +1,10 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { useEffect, useRef, useState } from 'react'
 import { DatabaseBackup, FolderOpen, RefreshCw } from 'lucide-react'
 import { api, type MaintenanceStatus } from '../../api'
 import { formatTime } from '../../components/dateFormat'
 import { selectBackupDirectory } from '../../platform/files'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 
 export function MaintenancePage({ token, canWrite, onToast }: {
   token: string
@@ -14,6 +16,7 @@ export function MaintenancePage({ token, canWrite, onToast }: {
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
   const [choosingDirectory, setChoosingDirectory] = useState(false)
+  const backupFeedback = useFormFeedback()
   const running = useRef(false)
   const directoryEdited = useRef(false)
   const load = async () => {
@@ -37,21 +40,16 @@ export function MaintenancePage({ token, canWrite, onToast }: {
     return () => { current = false }
   }, [token])
   const updateDirectory = (path: string) => {
+    backupFeedback.clear()
     directoryEdited.current = true
     setDirectory(path)
   }
-  const chooseDirectory = async () => {
-    setChoosingDirectory(true)
-    try {
-      const path = await selectBackupDirectory(directory)
+  const chooseDirectory = () => {
+    return runPageAction(onToast, '无法打开目录选择', () => selectBackupDirectory(directory), path => {
       if (path !== null) updateDirectory(path)
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '无法打开目录选择')
-    } finally {
-      setChoosingDirectory(false)
-    }
+    }, { setBusy: setChoosingDirectory })
   }
-  const run = async (action: () => Promise<unknown>, message: string) => {
+  const run = async (action: () => Promise<unknown>, message: string, reportError?: (error: unknown) => void) => {
     if (!canWrite || running.current) return
     running.current = true
     setBusy(true)
@@ -60,11 +58,18 @@ export function MaintenancePage({ token, canWrite, onToast }: {
       onToast(message)
       await load()
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '维护操作失败')
+      if (reportError) reportError(error)
+      else onToast(error instanceof Error ? error.message : '维护操作失败')
     } finally {
       running.current = false
       setBusy(false)
     }
+  }
+  const backup = () => {
+    backupFeedback.clear()
+    if (!directory.trim()) return backupFeedback.show('请选择备份目录', ['output_directory'])
+    return run(() => api.createBackup(token, { output_directory: directory, retention_days: 30 }), '数据库备份及校验已完成',
+      error => backupFeedback.report(error, '数据库备份失败'))
   }
   const healthy = status?.integrity === 'ok' && status.foreign_key_errors === 0
   const unchecked = status?.integrity === 'unchecked'
@@ -90,15 +95,16 @@ export function MaintenancePage({ token, canWrite, onToast }: {
             <div className="maintenance-backup-directory">
               <label className="field">
                 <span>备份目录</span>
-                <input value={directory} disabled={!canWrite || busy || choosingDirectory}
+                <input {...backupFeedback.field('output_directory')} value={directory} disabled={!canWrite || busy || choosingDirectory}
                   onChange={event => updateDirectory(event.target.value)} placeholder="例如 C:\GeoSpectrum\backups" />
               </label>
               <button className="icon-button" type="button" title="选择目录" aria-label="选择目录"
                 disabled={!canWrite || busy || choosingDirectory} onClick={() => void chooseDirectory()}><FolderOpen size={16} /></button>
             </div>
+            <FormFeedback feedback={backupFeedback} />
           </div>
           <button className="primary-button" disabled={!canWrite || busy || refreshing || choosingDirectory}
-            onClick={() => void run(() => api.createBackup(token, { output_directory: directory, retention_days: 30 }), '数据库备份及校验已完成')}>
+            onClick={() => void backup()}>
             <DatabaseBackup size={15} />创建备份
           </button>
         </div>

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, expandMigrationSource } from './contract_browser_support.mjs'
 
 assert.equal(process.env.QA_ISOLATED, '1')
 assert.ok(process.env.QA_SOURCE_DIR)
@@ -17,7 +17,6 @@ try {
   const page = await browser.newPage({ viewport: { width: 1060, height: 760 } })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  page.on('dialog', dialog => dialog.accept())
   await page.goto(process.env.QA_URL)
   const account = { username: 'migration_qa', password: 'Migration-QA-2026!' }
   await page.getByLabel('用户名', { exact: true }).waitFor()
@@ -29,9 +28,15 @@ try {
   await navigate(page, 'tools', '旧数据迁移', '[data-testid="migration-workspace"]')
 
   const workspace = page.getByTestId('migration-workspace')
-  const tabs = workspace.getByRole('tab')
+  const heading = page.getByTestId('page-heading')
+  const switcher = heading.getByRole('tablist', { name: '旧数据类型' })
+  const tabs = switcher.getByRole('tab')
   assert.deepEqual(await tabs.allTextContents(), ['方法与配置', '谱图数据', '分析结果'])
-  const methodTab = workspace.getByRole('tab', { name: '方法与配置', exact: true })
+  assert.equal(await workspace.getByRole('tablist').count(), 0)
+  const title = await heading.getByRole('heading', { name: '旧数据迁移', exact: true }).boundingBox()
+  const group = await switcher.boundingBox()
+  assert.ok(group.x > title.x + title.width && Math.abs(group.y + group.height / 2 - title.y - title.height / 2) < 1)
+  const methodTab = switcher.getByRole('tab', { name: '方法与配置', exact: true })
   const paths = [
     ['方法库 · DIRECT.MTD', 'DIRECT.MTD'],
     ['设备配置 · DIRECT.CFG', 'DIRECT.CFG'],
@@ -43,7 +48,7 @@ try {
   for (const [label, file] of paths)
     await methodPanel.getByLabel(label, { exact: true }).fill(path.join(source, file))
   await methodTab.press('ArrowRight')
-  await workspace.getByRole('tab', { name: '谱图数据', exact: true }).press('Home')
+  await switcher.getByRole('tab', { name: '谱图数据', exact: true, selected: true }).press('Home')
   for (const [label, file] of paths)
     assert.equal(await methodPanel.getByLabel(label, { exact: true }).inputValue(), path.join(source, file))
   await methodPanel.locator('.migration-paths').scrollIntoViewIfNeeded()
@@ -67,7 +72,7 @@ try {
     { label: '分析结果', testId: 'result-migration-page', endpoint: 'result-migration', submitLabel: '暂存解析', input: '文件路径', file: 'result.dat' }
   ]
   for (const item of cases) {
-    await workspace.getByRole('tab', { name: item.label, exact: true }).click()
+    await switcher.getByRole('tab', { name: item.label, exact: true }).click()
     const panel = page.getByTestId(item.testId)
     await panel.getByRole('button', { name: '选择旧版目录', exact: true }).waitFor()
     assert.equal(await panel.getByText('指定其他目录', { exact: true }).count(), 0)
@@ -76,10 +81,14 @@ try {
     const staged = await stage(item.endpoint, panel.getByRole('button', { name: item.submitLabel, exact: true }))
     assert.ok(staged.ok(), await staged.text())
     assert.equal((await staged.json()).status, 'staged')
-    const [committed] = await Promise.all([
-      page.waitForResponse(response => response.url().endsWith(`/${item.endpoint}/commit`)),
-      panel.getByRole('button', { name: '原子提交', exact: true }).click()
-    ])
+    const response = page.waitForResponse(reply => reply.url().endsWith(`/${item.endpoint}/commit`))
+    await panel.getByRole('button', { name: '原子提交', exact: true }).click()
+    if (item.endpoint !== 'result-migration') {
+      const dialog = page.getByRole('alertdialog')
+      assert.match(await dialog.textContent(), /确认把本次/)
+      await dialog.getByRole('button', { name: '提交', exact: true }).click()
+    }
+    const committed = await response
     assert.ok(committed.ok(), await committed.text())
     assert.equal((await committed.json()).status, 'committed')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -96,8 +105,11 @@ try {
     await page.evaluate(token => sessionStorage.setItem('geospectrum.token', token), login.access_token)
     await page.reload()
     await navigate(page, 'tools', '旧数据迁移', '[data-testid="migration-workspace"]')
-    assert.deepEqual(await workspace.getByRole('tab').allTextContents(), [label])
-    assert.ok(await workspace.getByRole('button', { name: /^(只读暂存并校验|暂存解析)$/ }).isDisabled())
+    assert.deepEqual(await tabs.allTextContents(), [label])
+    const panel = workspace.getByRole('tabpanel', { name: label, exact: true })
+    if (label === '分析结果') await panel.getByTestId('result-migration-report').waitFor()
+    await expandMigrationSource(panel)
+    assert.ok(await panel.getByRole('button', { name: /^(只读暂存并校验|暂存解析)$/ }).isDisabled())
     await page.evaluate(token => sessionStorage.setItem('geospectrum.token', token), admin)
     await page.reload()
     await page.getByTestId('workspace').waitFor()

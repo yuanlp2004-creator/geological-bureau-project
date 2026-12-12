@@ -3,8 +3,11 @@ import { groupedCaptureTasks, updateCaptureTask } from './CaptureTurnPages'
 import { RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, type AcquisitionOptions, type AcquisitionTask } from '../../api'
+import { ApiError } from '../../api/client'
 import type { AcquisitionIntervention, AcquisitionMonitoringOptions } from '../../api/acquisition'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
+import { useFormFeedback } from '../../components/FormFeedback'
+import { useConfirmation } from '../../components/ActionConfirmation'
 import { PageFileActions } from '../../components/PageFileActions'
 import { EMPTY_POINTS, Props } from './acquisitionView'
 import { SampleAcquisitionForm } from './SampleAcquisitionForm'
@@ -30,6 +33,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
   active?: boolean
 }) {
   const isSample = taskKind === 'sample'
+  const confirm = useConfirmation()
   const owner = isSample ? 'sample-acquisition' : 'evaporation-acquisition'
   const recovery = useMemo(() => ({ owner, read: async () =>
     captureActivity(activeCaptureTask(await api.acquisitionTasks(token, taskKind, false))) }), [owner, token, taskKind])
@@ -55,7 +59,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     onCaptureChange?.(isSample ? 'sample-acquisition' : 'evaporation-acquisition', screen === 'capture')
   }, [isSample, screen, onCaptureChange])
 
-  const [createError, setCreateError] = useState<string | null>(null)
+  const createFeedback = useFormFeedback()
 
   const [loading, setLoading] = useState(false)
 
@@ -93,6 +97,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
   }, [selected?.id, token])
 
   const [taskName, setTaskName] = useState('')
+  const [bandDrafts, setBandDrafts] = useState<Record<number, string>>({})
 
 
 
@@ -118,9 +123,8 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
   const defaultsLoaded = useRef(false)
   const [saveExcitation, setSaveExcitation] = useState(false)
   const advancingTask = useRef<number | null>(null)
-  const [queueProgressMessage, setQueueProgressMessage] = useState('')
 
-  // Only a task observed running in this workspace may advance the next sample.
+  // Refresh available samples after a queued task completes in this workspace.
   useEffect(() => {
     if (!isSample || !selected?.queue_id || !selected.queue_item_id) return
     if (['countdown', 'pre_excitation', 'burn', 'dark', 'between_repeats', 'paused'].includes(selected.status)) {
@@ -133,13 +137,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       if (!live) return
       advancingTask.current = null
       setOptions(fresh)
-      const currentQueue = fresh.queues.find((item) => item.id === selected.queue_id)
-      const currentItem = currentQueue?.items.find((item) => item.id === selected.queue_item_id)
-      const next = currentQueue?.items.find((item) => item.position > (currentItem?.position ?? -1) && !item.spectrum_hash)
-      if (next) {
-        setQueueProgressMessage(`已带出下一样号：${(next.post_name ?? next.pre_name) || '空样'}，可选择下一样品后激发。`)
-      } else setQueueProgressMessage('已到样品编号表尾部')
-    }).catch((error) => { if (live) onToast(error instanceof Error ? error.message : '读取下一样号失败') })
+    }).catch((error) => { if (live) onToast(error instanceof Error ? error.message : '刷新待测样品失败') })
     return () => { live = false }
   }, [selected?.id, selected?.status, selected?.queue_id, selected?.queue_item_id, isSample, token, onToast])
 
@@ -364,7 +362,6 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       if (generation !== selectionGeneration.current) return
       setTasks(current => [next, ...current]); setSelected(next)
       setInputCleared(false)
-      setQueueProgressMessage('')
       onToast('样号已选择，请点击试样摄谱开始本次激发')
     } catch (error) {
       hardwareLockStore.failOperation(operation, error, recovery)
@@ -412,8 +409,9 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       }
 
       const continuous = !singleTurn && Boolean(target.turns?.multiple || target.capture_turn?.multiple)
+      const bandName = !isSample && canWrite && target.status === 'draft' ? bandDrafts[target.id] ?? '' : undefined
       const next = intervention ? await api.interveneAcquisitionTask(token, target.id, intervention)
-        : action === 'start' ? await api.startAcquisitionTask(token, target.id, turnIndex, singleTurn, continuous)
+        : action === 'start' ? await api.startAcquisitionTask(token, target.id, turnIndex, singleTurn, continuous, bandName)
           : await methods[action](token, target.id, turnIndex)
       if (action === 'pause' || action === 'stop') checkCaptureShutdown(next)
 
@@ -441,19 +439,36 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     if (runningTask) return onToast('当前任务尚未结束，请先完成或停止摄谱')
     if (!canWrite) return onToast('当前账户没有采集写入权限')
     if (!reportInvalidNumericInput(pageRef.current?.querySelector('.acquisition-form') ?? null)) return
-    const operation = acquireHardwareOperation({ owner, kind: 'capture_create' }, onToast)
+    let operation = acquireHardwareOperation({ owner, kind: 'capture_create' }, onToast)
     if (!operation) return
-    setCreateError(null)
+    createFeedback.clear()
     setBusy(true)
     try {
       const fields = new FormData(event.currentTarget as HTMLFormElement)
-      const next = isSample ? await api.createSampleSession(token, taskName, {
+      const monitoring = {
         anomaly_policy: fields.get('anomaly_policy') as AcquisitionMonitoringOptions['anomaly_policy'],
         retry_limit: Number(fields.get('retry_limit')),
-      })
-        : await api.createEvaporationSession(token, { name: taskName, pre_excitation_seconds: preExcitation,
+      }
+      let next: AcquisitionTask
+      if (isSample) {
+        try {
+          next = await api.createSampleSession(token, taskName, monitoring)
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.code !== 'sample_session_number_exists') throw error
+          const existingId = (error.details as { task_id?: unknown } | undefined)?.task_id
+          if (typeof existingId !== 'number') throw error
+          hardwareLockStore.completeOperation(operation)
+          if (!await confirm({ title: '摄谱编号已存在', message: '使用该编号创建独立任务？原任务和已保存的谱带会保留。',
+            confirmLabel: '创建独立任务', cancelLabel: '返回' })) return
+          operation = acquireHardwareOperation({ owner, kind: 'capture_create' }, onToast)
+          if (!operation) return
+          next = await api.createSampleSession(token, taskName, monitoring, existingId)
+        }
+      } else {
+        next = await api.createEvaporationSession(token, { name: taskName, pre_excitation_seconds: preExcitation,
           sampling_period_seconds: samplingPeriod, frame_count: burnCount, dark_frame_count: darkCount,
           save_conditions: saveExcitation })
+      }
       if (!hardwareLockStore.completeOperation(operation)) return
       if (!isSample) { defaultsLoaded.current = false; setSaveExcitation(false); setTaskName('') }
       setTasks((current) => [next, ...current])
@@ -464,15 +479,14 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       setCreateOpen(false)
       setScreen('capture')
     } catch (error) {
-      hardwareLockStore.failOperation(operation, error, recovery)
-      setCreateError(error instanceof Error ? error.message : '创建采集任务失败')
-      onToast(error instanceof Error ? error.message : '创建采集任务失败')
+      if (operation) hardwareLockStore.failOperation(operation, error, recovery)
+      createFeedback.report(error, '创建采集任务失败')
     } finally {
       setBusy(false)
     }
   }
 
-  const form = { create, canWrite, busy: busy || loading || Boolean(runningTask), taskName, setTaskName }
+  const form = { create, canWrite, busy: busy || loading || Boolean(runningTask), taskName, setTaskName, errorField: createFeedback.field }
   const openCreate = async () => {
     if (!isSample && !defaultsLoaded.current) {
       setBusy(true)
@@ -491,7 +505,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       const stamp = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}`
       setTaskName(`${methodName.replace(/[\\/:*?<>|" ]/g,'_')}_${stamp}`.slice(0,120))
     }
-    setCreateError(null); setCreateOpen(true)
+    createFeedback.clear(); setCreateOpen(true)
   }
   return (
     <div
@@ -504,6 +518,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
           {formalTask?.status === 'completed' && canWrite && <button type="button" className="secondary-button"
             disabled={busy || loading || Boolean(runningTask)} onClick={() => { if (isSample) { const next = pendingSamples[0]; if (next) void chooseCaptureSample(`queue:${next.id}`); else onToast('已到样品编号表尾部') } else openCreate() }}>{isSample ? '下一样品' : '新一轮摄谱'}</button>}
           <button type="button" className="secondary-button" disabled={busy || loading || Boolean(runningTask)}
+            title={runningTask ? '请完成或停止摄谱后返回任务列表' : undefined}
             onClick={() => { if (!runningTask && !busy) setScreen('tasks') }}>返回任务列表</button>
         </> : <>
           <button type="button" className="secondary-button" onClick={() => void load()} disabled={loading || busy}>
@@ -514,9 +529,9 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
         </>}
       </PageFileActions>
       <SpectroscopyTaskDialog open={createOpen} title={isSample ? '样品摄谱' : '蒸发曲线摄谱'} busy={busy || loading}
-        error={createError} onCancel={() => setCreateOpen(false)} actions={<button type="submit" form={createFormId} className="primary-button"
+        feedback={createFeedback} onCancel={() => setCreateOpen(false)} actions={<button type="submit" form={createFormId} className="primary-button"
           disabled={!canWrite || form.busy || !taskName.trim()}>确定</button>}>
-        {isSample ? <SampleAcquisitionForm {...form} formId={createFormId} hideSubmit /> : <EvaporationAcquisitionForm formId={createFormId} create={create} disabled={form.busy || !canWrite}
+        {isSample ? <SampleAcquisitionForm {...form} formId={createFormId} hideSubmit /> : <EvaporationAcquisitionForm formId={createFormId} create={create} errorField={createFeedback.field} disabled={form.busy || !canWrite}
           name={taskName} onName={setTaskName} saveConditions={saveExcitation} onSaveConditions={setSaveExcitation}
           conditions={{ pre_excitation_seconds: preExcitation, sampling_period_seconds: samplingPeriod, frame_count: burnCount, dark_frame_count: darkCount }}
           onCondition={(key, value) => { if (key === 'pre_excitation_seconds') setPreExcitation(value); else if (key === 'sampling_period_seconds') setSamplingPeriod(value); else if (key === 'frame_count') setBurnCount(value); else setDarkCount(value) }} />}
@@ -570,13 +585,16 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
           }
         }} />}
       <main className="sample-acquisition-main spectroscopy-capture-page" data-capture-screen hidden={screen !== 'capture'}>
-          {queueProgressMessage && <p role="status" className="acquisition-management-note">{queueProgressMessage}</p>}
           <SampleAcquisitionMonitor
+            active={active && screen === 'capture'} sampleMode={isSample} canWriteSamples={canWriteSamples}
             token={token} canExport={canExport} canReadSpectra={canReadSpectra} canReadMethods={canReadMethods} onToast={onToast} finish={() => setScreen('tasks')}
             formalTask={formalTask} onChooseTurnTask={id => void chooseEvaporationTurn(id)} onShowFormalTask={() => { if (formalTask) void chooseCaptureSample(`task:${formalTask.id}`) }}
             sampleInput={<>
               <label><span>{isSample ? '样品编号:' : '蒸发谱带名:'}</span>
-                {!isSample ? <input aria-label="蒸发谱带名" readOnly title="本次摄谱的谱带名称" value={inputTask?.sample_name || inputTask?.name || ''} />
+                {!isSample ? <input aria-label="蒸发谱带名" maxLength={100} title="本次摄谱的谱带名称，可留空"
+                  readOnly={!formalTask || formalTask.status !== 'draft' || !canWrite || !canExecute || busy || loading || Boolean(runningTask)}
+                  value={formalTask?.status === 'draft' && canWrite ? bandDrafts[formalTask.id] ?? '' : formalTask?.sample_name ?? ''}
+                  onChange={event => { if (formalTask) setBandDrafts({ ...bandDrafts, [formalTask.id]: event.currentTarget.value }) }} />
                   : <select aria-label="样品编号" value={!inputCleared && inputTask ? `task:${inputTask.id}` : ''}
                   disabled={busy || loading || Boolean(runningTask)} onChange={event => void chooseCaptureSample(event.target.value)}>
                   <option value="" />
@@ -589,11 +607,12 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
             </>}
             canFinish={!busy && !loading && !runningTask}
             inputToolbar={<>
-              <SampleInputToolButton icon="input-samples" label="录入样品编号" description="打开预录样号窗口"
+              <SampleInputToolButton icon="input-samples" label="录入样品编号"
                 disabled={!isSample || !onOpenSamples || !canWriteSamples || busy || Boolean(runningTask)} onClick={() => {setInsertTarget(undefined);setSampleEditorOpen(true)}} />
-              <SampleInputToolButton icon="insert-sample" label="插入样品" description="打开样号表，在当前样品之前插入样号"
-                disabled={!isSample || !canWriteSamples || !inputQueue || !inputTask?.queue_item_id || busy || Boolean(runningTask)} onClick={() => {if(inputQueue&&inputTask?.queue_item_id){setInsertTarget({queueId:inputQueue.id,itemId:inputTask.queue_item_id});setSampleEditorOpen(true)}}} />
-              <SampleInputToolButton icon="clear-samples" label="清除待测样号" description="清除本次待测样号列表和选择，保留已保存队列、任务和谱带"
+              <SampleInputToolButton icon="insert-sample" label="插入样品"
+                disabled={!isSample || !canWriteSamples || !inputQueue || !inputTask?.queue_item_id || inputTask.completed_repeats > 0 || busy || Boolean(runningTask)}
+                onClick={() => {if(inputQueue&&inputTask?.queue_item_id){setInsertTarget({queueId:inputQueue.id,itemId:inputTask.queue_item_id});setSampleEditorOpen(true)}}} />
+              <SampleInputToolButton icon="clear-samples" label="清除待测样号"
                 disabled={!isSample || busy || Boolean(runningTask)} onClick={() => {setInputCleared(true);setClearedQueueId(inputQueue?.id??null)}} />
             </>}
             selected={selected}

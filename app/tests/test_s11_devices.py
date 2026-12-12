@@ -147,6 +147,26 @@ def test_s11_api_debug_is_audited_and_does_not_create_records(device_client) -> 
     assert stopped.json()["spectrum_records_created"] == 0
 
 
+def test_ccd_drift_is_saved_with_slots_and_rejects_invalid_updates(device_client):
+    client, runtime, headers = device_client
+    profile = client.get("/api/v1/devices/profiles", headers=headers).json()[0]
+    url = f"/api/v1/devices/profiles/{profile['id']}"
+    assert profile["allow_ccd_drift_um"] == 300
+    assert client.patch(url, json={"allow_ccd_drift_um": 350}).status_code == 401
+    for invalid in (199, 501, 300.5):
+        assert client.patch(url, headers=headers, json={"allow_ccd_drift_um": invalid}).status_code == 422
+    saved = client.patch(url, headers=headers, json={"ccd_indices": [0, 1, 2, 3, 4, 5], "allow_ccd_drift_um": 350})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["ccd_indices"] == [0, 1, 2, 3, 4, 5]
+    assert client.patch(url, headers=headers, json={"port": 4}).status_code == 200
+    assert client.get(url, headers=headers).json()["allow_ccd_drift_um"] == 350
+    other = client.post("/api/v1/devices/profiles", headers=headers, json={"name": "Other device"})
+    assert other.status_code == 201, other.text
+    assert other.json()["allow_ccd_drift_um"] == 300
+    with runtime.database.read() as db:
+        assert db.execute("SELECT DISTINCT allow_drift_um FROM ccd_layouts").fetchone()[0] == 300
+
+
 def test_debug_angle_switch_before_and_during_observation(device_client, monkeypatch):
     client, runtime, headers = device_client
     from backend.modules.methods import MethodService

@@ -16,7 +16,10 @@ export async function checkTaskActionGeometry(host, taskId, canDelete) {
     const deleteButton = actions.querySelector('.task-delete')
     const anchor = rect(actions)
     const columns = getComputedStyle(actions).gridTemplateColumns.split(' ').map(parseFloat)
+    const nameStyle = getComputedStyle(node.cells[0])
     return {
+      nameTextWidth: rect(node.cells[0]).width - parseFloat(nameStyle.paddingLeft) - parseFloat(nameStyle.paddingRight),
+      nameFontSize: parseFloat(nameStyle.fontSize),
       heading: center(node.closest('table').querySelector('th .spectroscopy-task-actions > span')),
       open: center(actions.querySelector('.task-open')),
       delete: deleteButton ? center(deleteButton) : null,
@@ -24,6 +27,7 @@ export async function checkTaskActionGeometry(host, taskId, canDelete) {
     }
   })
   const geometry = await read()
+  assert.ok(geometry.nameTextWidth <= 16 * geometry.nameFontSize + 1, '任务名称列随窗口过度扩张')
   assert.ok(Math.abs(geometry.heading - geometry.open) <= 1, JSON.stringify(geometry))
   assert.equal(await remove.count(), Number(canDelete))
   if (canDelete) {
@@ -118,19 +122,15 @@ export async function checkCaptureTaskPages(page, result, output) {
 
   // Select non-first sources in their owning pages, then reload to verify persistence.
   const device = await call(page, '/api/v1/devices/profiles', { name: `当前设备${Date.now().toString(36)}` })
-  await navigate(page, 'tools', '设备调试', '.device-debug-page')
-  await page.getByRole('tab', { name: '设备参数', exact: true }).click()
-  const profileSelect = page.locator('.device-profile-select select')
-  await profileSelect.locator(`option[value="${device.id}"]`).waitFor({ state: 'attached' })
-  let selectedResponse = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/devices/current'))
-  await profileSelect.selectOption(String(device.id)); assert.equal((await selectedResponse).status(), 200)
+  // The UI selects a transport/port. An explicit profile ID lets this fixture keep all capture commands simulated.
+  await call(page, '/api/v1/devices/current', { profile_id: device.id }, 'PUT')
   await call(page, '/api/v1/sample-queues', { name: '其他样号表', items: [{ pre_name: 'OTHER', repeats: 1 }] })
   const queue = await call(page, '/api/v1/sample-queues', { name: '当前预录样号表', name_length: 20,
     items: [{ pre_name: 'A1234567890123456789', repeats: 1 }, { pre_name: 'S1', repeats: 2 }] })
   await navigate(page, 'analysis-tests', '样号与样品队列', '.sample-queue-page')
   const queueSelect = page.locator('.sample-queue-page label.field').filter({ has: page.getByText('选择样品队列', { exact: true }) }).locator('select')
   await queueSelect.locator(`option[value="${queue.id}"]`).waitFor({ state: 'attached' })
-  selectedResponse = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/sample-queues/current'))
+  const selectedResponse = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/sample-queues/current'))
   await queueSelect.selectOption(String(queue.id)); assert.equal((await selectedResponse).status(), 200)
   await page.reload(); await page.getByTestId('workspace').waitFor()
   assert.equal((await call(page, '/api/v1/devices/current')).id, device.id)

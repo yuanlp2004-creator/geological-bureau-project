@@ -18,7 +18,7 @@ from backend.main import create_app
 from backend.modules.activation import ActivationClaims, encode_signed_activation
 from backend.modules.support_diagnostics import SupportSession
 from backend.schemas.system import RuntimeEventCreate
-from tests.test_s16_analysis import _seed as seed_analysis
+from tests.test_s16_analysis import _seed as seed_analysis, operator_calibration
 
 PASSWORD = "Isolation-Test-Only!"
 ACTIVATION = "/api/v1/activation"
@@ -85,7 +85,10 @@ def test_four_builtin_roles_and_custom_operator_enforce_real_routes(tmp_path):
             run = expect(client.post(ANALYSIS, headers=admin, json={
                 "name": role, "method_version_id": version_id, "acquisition_sample_ids": sample_ids[:1],
             }), 201)
-            expect(client.post(f"{ANALYSIS}/{run['id']}/start", headers=actor), 200 if measurement else 403)
+            run_path = f"{ANALYSIS}/{run['id']}"
+            calibration = operator_calibration(client, run_path, headers=actor) if measurement else None
+            expect(client.post(f"{run_path}/start", headers=actor, json={"calibration": calibration}),
+                   200 if measurement else 403)
             task = create_acquisition(client, admin, role)
             expect(client.post(f"{ACQUISITION}/{task['id']}/start", headers=actor), 200 if capture else 403)
             if capture:

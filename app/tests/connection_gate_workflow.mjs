@@ -77,8 +77,7 @@ export async function checkCaptureConnectionGate(page, serial, result, output) {
 }
 
 export async function checkAlignmentRecovery(page, result) {
-  await navigate(page,'tools','设备调试','.device-debug-page')
-  await page.getByRole('tab',{name:'调试对中',exact:true}).click()
+  await navigate(page,'tools','调试对中','#device-panel-alignment')
   const host=page.getByTestId('acquisition-page')
   await page.waitForFunction(()=>Boolean(document.querySelector('[data-testid="acquisition-page"] .alignment-connection-bar select')?.value))
   const profile=await host.locator('label').filter({hasText:'设备档案'}).locator('select').inputValue()

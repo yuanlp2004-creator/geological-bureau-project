@@ -1,7 +1,9 @@
 import { api, type AnalysisCurveSnapshot, type AnalysisRun } from '../../api'
 import type { AnalysisCurveLine } from '../../api/analysis'
+import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
+import { ChevronDown } from 'lucide-react'
 import { StandardCurveWorkspace, standardCurveLineLabel, type StandardCurveAdjustment } from './StandardCurveWorkspace'
-import { findPreviousCurveSnapshot } from './standardCurveModel'
+import { currentCurveFit, findPreviousCurveSnapshot } from './standardCurveModel'
 
 type PanelProps = {
   curveLine: AnalysisCurveLine
@@ -16,17 +18,18 @@ type PanelProps = {
   canPrint: boolean
   printCurve: (snapshot: AnalysisCurveSnapshot, mode: 'image' | 'text') => Promise<void>
   selectLine: (lineId: string) => void
-  next: { label: string; disabled: boolean; action: () => void }
+  onEditStandards: () => void
+  repeatability?: { pending: number }
+  next: { disabled: boolean; action: () => void }
 }
 
 export function AnalysisCurves({
-  curveLine, canCurve, curveAction, busy, selected, mutate, token, shownSnapshot, showPreview, canPrint, printCurve, selectLine, next,
+  curveLine, canCurve, curveAction, busy, selected, mutate, token, shownSnapshot, showPreview, canPrint, printCurve, selectLine, onEditStandards, repeatability, next,
 }: PanelProps) {
   const { workspace, line_id: lineId } = curveLine
   const legacy = selected.calculation_profile === 'legacy_2_0_2'
-  const currentFit = Boolean(shownSnapshot && shownSnapshot.qc_snapshot_id === selected.quality.latest_snapshot?.id
-    && shownSnapshot.adjustment_set_id === workspace.adjustment_set_id
-    && shownSnapshot.fit_mode === workspace.fit_mode && shownSnapshot.coordinate_type === workspace.coordinate_type)
+  const currentFit = Boolean(currentCurveFit(curveLine, selected.quality.latest_snapshot?.id))
+  const outputMenu = useContextMenu<null>()
   const canEdit = !busy && canCurve && selected.status === 'completed' && Boolean(selected.quality.latest_snapshot)
   const previousSnapshot = findPreviousCurveSnapshot(curveLine.snapshots, shownSnapshot)
   const samplePreview = shownSnapshot?.diagnostics?.sample_preview ?? selected.curves.results
@@ -41,23 +44,23 @@ export function AnalysisCurves({
 
   return <StandardCurveWorkspace key={`${selected.id}/${lineId}`} line={curveLine} workspace={workspace}
     profile={selected.calculation_profile} shownSnapshot={shownSnapshot} previousSnapshot={previousSnapshot} currentFit={currentFit}
-    canEdit={canEdit} fit={fit} adjust={adjust} samplePreview={currentFit ? samplePreview : []}
+    canEdit={canEdit} fit={fit} adjust={adjust} samplePreview={currentFit ? samplePreview : []} onEditStandards={onEditStandards}
     toolbar={<>
-      <button type="button" disabled={next.disabled} onClick={next.action}>{next.label}</button>
+      <button type="button" disabled={next.disabled} onClick={next.action}>下一谱线</button>
       <select aria-label="分析谱线" value={lineId} disabled={busy} onChange={(event) => selectLine(event.target.value)}>
         {selected.curves.lines.map((line) => <option key={line.line_id} value={line.line_id}>{standardCurveLineLabel(line)}</option>)}
       </select>
-      <button type="button" disabled={!shownSnapshot || !canOutput || !canPrint}
-        onClick={() => shownSnapshot && void printCurve(shownSnapshot, 'text')}>打印标准</button>
-      <button type="button" disabled={!shownSnapshot || !canOutput || !canPrint}
-        onClick={() => shownSnapshot && void printCurve(shownSnapshot, 'image')}>打印曲线</button>
+      {repeatability && <button type="button" disabled={busy} onClick={onEditStandards}>
+        重复性检查{repeatability.pending > 0 ? `（${repeatability.pending} 组待复核）` : ''}
+      </button>}
+      <button type="button" className="curve-output-button" disabled={!canOutput} aria-haspopup="menu" aria-expanded={Boolean(outputMenu.target)}
+        onClick={event => outputMenu.open(event, null)}>打印与预览<ChevronDown size={12} /></button>
+      {outputMenu.target && shownSnapshot && <ContextMenu target={outputMenu.target} close={outputMenu.close} label="打印与预览" groups={[
+        [{ label: '打印标准', disabled: !canPrint, run: () => void printCurve(shownSnapshot, 'text') },
+          { label: '打印曲线', disabled: !canPrint, run: () => void printCurve(shownSnapshot, 'image') }],
+        [{ label: '文本预览', run: () => void showPreview(shownSnapshot, 'text') },
+          { label: '图像预览', run: () => void showPreview(shownSnapshot, 'image') }],
+      ]} />}
     </>}
-    footer={shownSnapshot && <>
-      <button type="button" disabled={!canOutput} onClick={() => void showPreview(shownSnapshot, 'text')}>文本预览</button>
-      <button type="button" disabled={!canOutput} onClick={() => void showPreview(shownSnapshot, 'image')}>图像预览</button>
-      <button type="button" className="primary-button" disabled={!canOutput || !canCurve || !shownSnapshot.publishable || shownSnapshot.id === curveLine.active_curve_snapshot_id}
-        onClick={() => void mutate(() => api.publishAnalysisCurve(token, selected.id, lineId, shownSnapshot.id, '曲线复核通过并发布'), '曲线快照已发布')}>保存曲线</button>
-    </>}
-    status={currentFit ? (curveLine.active_curve_snapshot_id === shownSnapshot?.id ? '曲线已保存' : '待保存曲线') : undefined}
   />
 }

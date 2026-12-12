@@ -1,4 +1,5 @@
 import math
+from ctypes import c_float
 
 import pytest
 
@@ -17,8 +18,9 @@ def old_fit(waves, steps):
     d,e = x[0]/count,x[1]/count
     xx,xy,yy = x[1]-x[0]*d,x[2]-x[0]*e,x[3]-x[1]*e
     determinant=xx*yy-xy*xy
-    a=(xx*y2-xy*y1)/determinant;b=(yy*y1-xy*y2)/determinant
-    return [a,b,y0-b*d-a*e]
+    a = c_float((xx*y2-xy*y1)/determinant).value
+    b = c_float((yy*y1-xy*y2)/determinant).value
+    return [a, b, c_float(y0-b*d-a*e).value]
 
 
 def prepare(database):
@@ -37,7 +39,7 @@ def test_six_columns_and_six_results_match_old_scalar_algorithm(tmp_path):
     measured=[100,601,2900,3100];waves=[250,255,278,280]
     assert [line['measured_step'] for line in task['legacy_lines']]==measured
     coefficients=old_fit(waves,measured)
-    assert fit['coefficients']==pytest.approx(coefficients,abs=1e-6)
+    assert fit['coefficients'] == coefficients
     assert view['intercept']==pytest.approx(coefficients[2],abs=1e-6)
     assert view['linear_coefficient']==pytest.approx(coefficients[1],abs=1e-7)
     assert view['quadratic_coefficient']==pytest.approx(coefficients[0],abs=1e-9)

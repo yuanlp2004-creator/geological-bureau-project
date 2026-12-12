@@ -23,32 +23,27 @@
 :root .app-shell .help-page .help-manual ul { padding-left: 1.7em; margin: 12px 0; }
 :root .app-shell .help-page .help-manual li { margin: 0 0 10px; padding-left: 4px; }
 :root .app-shell .help-page .help-manual code { font-size: .92em; overflow-wrap: anywhere; }
-:root .app-shell .help-page .help-contents {
-  display: flex;
-  gap: 6px 18px;
-  flex-wrap: wrap;
-  margin: 18px 0 22px;
-  padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font-size: 13px;
+.help-index > h2 { margin: 0 0 12px; font-size: 16px; }
+.help-chapter h3 { margin: 0; padding: 6px 12px; color: var(--muted); font-size: 13px; }
+.help-chapter h3 button {
+  display: flex; align-items: center; gap: 5px; width: 100%; padding: 4px 0;
+  border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer;
 }
-:root .app-shell .help-page .help-contents strong { flex-basis: 100%; }
-:root .app-shell .help-page .help-contents a { color: var(--blue); text-underline-offset: 3px; }
+:root .app-shell .help-page .help-topic-row { padding: 7px 18px; }
+:root .app-shell .help-chapter .help-topic-row { padding-left: 32px; }
+.help-inline-icon { vertical-align: middle; margin-right: 3px; }
 :root .app-shell .help-page .help-table-scroll { overflow-x: auto; margin: 14px 0; }
 :root .app-shell .help-page .help-manual table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.8; }
 :root .app-shell .help-page .help-manual th,
 :root .app-shell .help-page .help-manual td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; vertical-align: top; }
 :root .app-shell .help-page .help-manual th { font-weight: 600; }
 :root .app-shell .help-page .help-manual td:first-child { min-width: 95px; }
-:root .app-shell .help-page .help-related { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); }
-:root .app-shell .help-page .help-related > strong { flex-basis: 100%; font-size: 13px; }
 :root .app-shell .help-page .help-illustration { margin: 18px 0; }
 :root .app-shell .help-page .help-image-button {
-  display: block; width: 100%; padding: 0; border: 1px solid var(--line);
+  display: block; width: fit-content; max-width: 100%; padding: 0; border: 1px solid var(--line);
   border-radius: 6px; overflow: hidden; background: white; cursor: zoom-in;
 }
-:root .app-shell .help-page .help-illustration img { display: block; width: 100%; height: auto; }
+:root .app-shell .help-page .help-illustration img { display: block; max-width: 100%; height: auto; }
 :root .app-shell .help-page .help-illustration figcaption {
   display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
   margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.7;

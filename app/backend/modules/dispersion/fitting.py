@@ -1,5 +1,6 @@
 from __future__ import annotations
 import math
+from ..spectrum_observation import single
 from .values import DispersionError
 
 MIN_CALIBRATION_POINTS = 4
@@ -77,6 +78,29 @@ def _evaluate(coefficients: list[float], value: float) -> float:
     for coefficient in coefficients:
         result = result * value + coefficient
     return result
+
+
+def legacy_quadratic_fit(wavelengths: list[float], positions: list[float]) -> list[float]:
+    """SpecDirect stores the landmark inputs and fitted A/B/C as Delphi Single."""
+    waves = [single(value) for value in wavelengths]
+    steps = [single(value) for value in positions]
+    validate_calibration_points(waves, steps)
+    count = len(waves)
+    squares = [x * x for x in waves]
+    mean_x, mean_x2, mean_y = sum(waves) / count, sum(squares) / count, sum(steps) / count
+    # Use the legacy order of accumulation before storing the coefficients as Single.
+    xx = sum(squares) - sum(waves) * mean_x
+    xx2 = sum(x2 * x for x2, x in zip(squares, waves)) - sum(waves) * mean_x2
+    x2x2 = sum(x2 * x * x for x2, x in zip(squares, waves)) - sum(squares) * mean_x2
+    xy = sum(x * y for x, y in zip(waves, steps)) - sum(waves) * mean_y
+    x2y = sum(x2 * y for x2, y in zip(squares, steps)) - sum(squares) * mean_y
+    determinant = xx * x2x2 - xx2 * xx2
+    if determinant <= 0:
+        raise DispersionError('calibration_fit_singular', '定位点不能确定唯一的色散曲线')
+    a = single((xx * x2y - xx2 * xy) / determinant)
+    b = single((x2x2 * xy - xx2 * x2y) / determinant)
+    c = mean_y - b * mean_x - a * mean_x2
+    return [a, b, single(c)]
 
 
 def _calibration_position(wavelength: float, coefficients: list[float]) -> float:

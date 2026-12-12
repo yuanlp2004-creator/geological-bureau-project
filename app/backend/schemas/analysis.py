@@ -1,7 +1,7 @@
 """Analysis models, moved without validation changes."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .system import SettingsIntensityOutput
 
@@ -11,11 +11,30 @@ class AnalysisIntensityOutputRequest(SettingsIntensityOutput):
     printer_name: str | None = Field(default=None, max_length=255)
 
 
+ManualAnalysisPoints = dict[str, Annotated[int, Field(strict=True, ge=0)]]
+
+
 class AnalysisCalibrationRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     mode: Literal['measured', 'theoretical', 'stored'] = 'measured'
     scope: Literal['reference', 'all'] = 'all'
     measured_line_ids: list[str] | None = None
+    measurement_passes: int | None = Field(default=None, ge=1, le=64)
+    manual_points: ManualAnalysisPoints | None = None
+
+
+class AnalysisMeasurementCalibration(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    sample_position: int = Field(ge=0)
+    reference_source_key: str = Field(pattern=r'^[0-9a-f]{64}$')
+    lines_source_key: str = Field(pattern=r'^[0-9a-f]{64}$')
+    passes: int = Field(ge=1, le=64)
+    manual_points: ManualAnalysisPoints | None = None
+
+
+class AnalysisStartRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    calibration: AnalysisMeasurementCalibration | None = None
 
 
 class AnalysisTimeSeriesRequest(BaseModel):
@@ -73,6 +92,7 @@ class AnalysisQcDecision(BaseModel):
 
     acquisition_task_id: int = Field(ge=1)
     sample_group_position: int | None = Field(default=None, ge=0)
+    qc_snapshot_id: int | None = Field(default=None, ge=1)
     line_id: str = Field(min_length=1, max_length=100)
     action: Literal["accept", "exclude", "restore"]
     line_result_id: int | None = Field(default=None, ge=1)

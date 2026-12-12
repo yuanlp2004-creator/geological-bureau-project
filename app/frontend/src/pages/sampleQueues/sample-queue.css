@@ -185,7 +185,6 @@
 .sample-fill-handle { position: absolute; right: 0; bottom: 0; z-index: 1; width: 10px; height: 10px; padding: 0;
   border: 1px solid var(--surface); border-radius: 0; background: var(--ui-accent); cursor: crosshair; touch-action: none; }
 .sample-number-cell[data-sample-active="true"] { box-shadow: inset 2px 0 var(--sample-role-mark, transparent), inset 0 0 0 1px var(--ui-accent); }
-.sample-number-cell:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
 :root .app-shell .sample-queue-page .sample-number-table .sample-number-cell strong { display: block; width: 100%; min-width: 0; font: 12px/13px Consolas, 'Microsoft YaHei UI', monospace; white-space: normal; word-break: break-all; }
 .sample-number-empty { display: block; height: 28px; }
 :root .app-shell .sample-queue-page .sample-number-table .sample-number-edit { display: block; width: 100%; min-width: 0; min-height: 0; height: 28px; padding: 0 4px; border: 1px solid var(--ui-accent); border-radius: 0; font: 12px/13px Consolas, 'Microsoft YaHei UI', monospace; }
@@ -194,7 +193,6 @@
   border-left: 2px solid var(--sample-role-mark);
   padding-left: 3px;
 }
-:root .app-shell .sample-queue-page .sample-number-table .sample-number-edit:focus-visible { outline-offset: -2px; box-shadow: none; }
 .sample-number-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sample-number-edit-error { color: var(--danger, #c03535); font-size: 12px; }
 .sample-number-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 5px; }
@@ -202,6 +200,162 @@
 .sample-number-detail dt { margin-bottom: 5px; color: var(--muted); font-size: 10px; }
 .sample-number-detail dd { margin: 0; color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
 .sample-number-detail p { margin: 0; color: var(--muted); font-size: 11px; }
+
+/* Use the space between the workspace heading and the message panel. */
+:root .app-shell:has(> .main-area > .page-scroll-region > .sample-queue-workspace) {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+:root .app-shell > .main-area:has(> .page-scroll-region > .sample-queue-workspace) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+:root .app-shell .main-area:has(> .page-scroll-region > .sample-queue-workspace) > :is(.topbar, .quick-access-bar) {
+  flex: 0 0 auto;
+}
+:root .app-shell .page-scroll-region:has(> .sample-queue-workspace) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+:root .app-shell .page-scroll-region:has(> .sample-queue-workspace) > :is(.app-page-heading, .sample-queue-workspace) {
+  width: 100%;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 20rem;
+  padding-bottom: 10px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-queue-grid {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  gap: 8px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace :is(.queue-context, .sample-editor) {
+  padding: 8px 12px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace :is(.queue-context > .surface-heading, .sample-editor > .surface-heading > div:first-child) {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .queue-context-controls {
+  gap: 8px 12px;
+  align-items: center;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .queue-context-controls > .field {
+  display: flex;
+  flex: 0 1 370px;
+  align-items: center;
+  gap: 8px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .queue-context-controls > .field > span {
+  white-space: nowrap;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .queue-context-controls > .field > select {
+  min-width: 0;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .queue-context-controls > .file-actions {
+  margin: 0;
+  gap: 6px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-areas: "entry heading" "feedback feedback" "sheet sheet";
+  column-gap: 12px;
+  min-height: 0;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-editor > .surface-heading {
+  grid-area: heading;
+  align-self: end;
+  justify-self: end;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-feedback {
+  grid-area: feedback;
+  margin: 7px 0 0;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-form {
+  grid-area: entry;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-fields {
+  grid-template-columns: 100px minmax(0, 220px) minmax(0, 260px) 84px;
+  gap: 8px;
+  min-width: 0;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-existing .sample-entry-fields {
+  grid-template-columns: 100px minmax(0, 260px) 84px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-actions {
+  gap: 6px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace :is(.sample-entry-actions, .sample-number-detail-actions, .queue-context-controls > .file-actions) > button {
+  min-height: 32px;
+  height: 32px;
+  padding-block: 4px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-sheet {
+  grid-area: sheet;
+  display: grid;
+  grid-template-rows: auto minmax(96px, 1fr) auto;
+  min-height: 0;
+  margin-top: 7px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-toolbar {
+  margin-bottom: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--ui-border);
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-toolbar .icon-button {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-scroll {
+  scrollbar-gutter: stable;
+  scroll-padding-top: 29px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  box-shadow: 0 1px 0 var(--ui-border);
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-detail {
+  min-width: 0;
+  margin-top: 6px;
+  padding: 6px 10px;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-detail dl {
+  grid-template-columns: minmax(125px, 260px) auto auto minmax(80px, 160px);
+  gap: 5px 14px;
+  flex: 0 1 auto;
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-sheet > :is(.sample-number-edit-error, small) {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
 :root .app-shell .viewer-operation-dialog:has(.sam-encoding-preview) { width: min(560px, calc(100vw - 32px)); }
 .sam-encoding-preview p { overflow-wrap: anywhere; }
 .sam-encoding-differences { max-height: 48dvh; overflow: auto; border: 1px solid var(--line); }

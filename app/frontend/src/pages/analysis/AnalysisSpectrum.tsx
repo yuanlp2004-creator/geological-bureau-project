@@ -34,7 +34,7 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
     const current = generation.current
     setBusy(true)
     try {
-      const next = await previewDailyCalibration(token, run.id, sample)
+      const next = await previewDailyCalibration(token, run.id, sample, scope)
       if (current === generation.current) { setCalibration(next); setError('') }
     } catch (failure) { if (current === generation.current) setError(failure instanceof Error ? failure.message : '校线预览失败') }
     finally { setBusy(false) }
@@ -112,14 +112,14 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
     </div>
     <details className="analysis-observation-options"><summary>校线</summary><div className="analysis-actions">
       <button className="secondary-button" disabled={busy || !data} onClick={() => void previewCalibration()}>日常校线预览</button>
-      <label>校线范围 <select value={scope} onChange={(event) => setScope(event.target.value as typeof scope)}>
+      <label>校线范围 <select disabled={busy} value={scope} onChange={(event) => { setScope(event.target.value as typeof scope); setCalibration(null) }}>
         <option value="all">全部谱线</option><option value="reference">仅参考线</option></select></label>
       <label>位置来源 <select value={positionMode} onChange={(event) => { setPositionMode(event.target.value as typeof positionMode); setFocus(null) }}>
         <option value="measured">本次实测位置</option><option value="stored">还原原方法保存位置</option><option value="theoretical">复位理论位置</option></select></label>
       <button className="secondary-button" disabled={!canSaveMethod || busy || !calibration} onClick={() => void saveCalibration()}>保存位置为方法草稿</button>
     </div>
     {calibration && <div className="table-scroll"><table><thead><tr><th>谱线</th><th>理论 (nm)</th><th>原保存 (nm)</th><th>实测 (nm)</th><th>寻峰</th></tr></thead><tbody>
-      {calibration.positions.filter((row) => scope === 'all' || row.line_type === 'baseline').map((row) => <tr key={row.line_id} onClick={() => {
+      {calibration.positions.map((row) => <tr key={row.line_id} onClick={() => {
         setCcd(row.ccd_index); setTurnIndex(row.turn_index); setFocus({ ccd: row.ccd_index, point: row[`${positionMode}_point`] })
       }}><td>{row.element}</td><td>{row.theoretical_wavelength_nm.toFixed(5)}</td><td>{row.stored_wavelength_nm.toFixed(5)}</td><td>{row.measured_wavelength_nm.toFixed(5)}</td><td>{row.found ? '有效峰' : '未找到有效峰，禁止保存实测位置'}</td></tr>)}
     </tbody></table></div>}
@@ -128,9 +128,8 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
     {observation.error && <p role="alert">{observation.error}</p>}
     {band && <>
       {observation.count > 0 && <AnalysisExposureControls key={`${sample}:${bandPosition}:${selectedLineId}`}
-        count={observation.count} initial={data?.exposure_interval} busy={observation.busy}
-        active={Boolean(observation.interval)} onApply={observation.apply} onReset={observation.reset} />}
-      <p role="status">观察曝光区间：{activeInterval ? `${activeInterval[0]}–${activeInterval[1]} 帧` : '整段均值'}</p>
+        count={observation.count} interval={activeInterval} busy={observation.busy}
+        onApply={observation.apply} onReset={observation.reset} />}
       <div className="analysis-actions">
         {data?.lines.map(/* 定位方法谱线并放大周边窗口。 */ line => <button className="secondary-button" key={line.id} onClick={/* 切换谱线 CCD 和窗口。 */ () => {
           const result = run.line_results.find(/* 优先定位本次样品的实测峰位。 */ item => item.sample_position === sample && item.line_id === line.id)

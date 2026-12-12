@@ -1,3 +1,4 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { useMemo, useState } from 'react'
 import {
   Activity,
@@ -94,15 +95,12 @@ export function Workspace({
     const content = filteredEvents
       .map((event) => `${event.created_at}\t${categoryLabel[event.category] ?? event.category}\t${event.message}`)
       .join('\n')
-    try {
-      const path = await saveFile(
-        new Blob([content], { type: 'text/plain;charset=utf-8' }),
-        `geospectrum-events-${new Date().toISOString().slice(0, 10)}.log`
-      )
+    return runPageAction(onToast, '消息日志保存失败', () => saveFile(
+      new Blob([content], { type: 'text/plain;charset=utf-8' }),
+      `geospectrum-events-${new Date().toISOString().slice(0, 10)}.log`
+    ), path => {
       onToast(path ? `消息日志已保存：${path}` : '已取消保存')
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '消息日志保存失败')
-    }
+    })
   }
   return (
     <div className="page-content workspace-page refined-page" data-testid="workspace">

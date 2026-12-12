@@ -4,6 +4,7 @@ import { Check, LogOut, RefreshCw, ShieldCheck, UserCog, UserPlus } from 'lucide
 import { api, type AuthUser, type Capability, type ManagedRole, type ManagedUser } from '../../api'
 import { PermissionPicker, permissionGroupLabel, permissionLabel } from './PermissionPicker'
 import { isAvailablePermission } from './permissionChoices'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 
 const builtinLabels: Record<string, { name: string; purpose: string }> = {
   system_administrator: { name: '系统管理员', purpose: '管理账户、系统设置、设备与全部业务功能。' },
@@ -25,6 +26,8 @@ export function UsersPage({
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [roles, setRoles] = useState<ManagedRole[]>([])
   const [loading, setLoading] = useState(false)
+  const userFeedback = useFormFeedback()
+  const roleFeedback = useFormFeedback()
   const [creatingUser, setCreatingUser] = useState(false)
   const [creatingRole, setCreatingRole] = useState(false)
   const [showUserForm, setShowUserForm] = useState(false)
@@ -66,6 +69,7 @@ export function UsersPage({
   const createUser = async (event: FormEvent) => {
     event.preventDefault()
     if (creatingUser) return
+    userFeedback.clear()
     setCreatingUser(true)
     try {
       await api.createUser(token, { username, password, role_ids: roleId ? [Number(roleId)] : [] })
@@ -74,7 +78,10 @@ export function UsersPage({
       await load()
       onToast('用户已创建并写入审计记录')
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '创建用户失败')
+      userFeedback.report(error, '创建用户失败', {
+        'username is required': 'username', 'username already exists': 'username',
+        'password must be at least 8 characters': 'password', 'duplicate role': 'role_ids', 'unknown role': 'role_ids',
+      })
     } finally {
       setCreatingUser(false)
     }
@@ -105,6 +112,7 @@ export function UsersPage({
   const createRole = async (event: FormEvent) => {
     event.preventDefault()
     if (creatingRole) return
+    roleFeedback.clear()
     setCreatingRole(true)
     try {
       const template = roles.find((role) => String(role.id) === templateId)
@@ -121,7 +129,7 @@ export function UsersPage({
       await load()
       onToast('角色已创建，可在创建用户时选择此角色')
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '创建角色失败')
+      roleFeedback.report(error, '创建角色失败', { 'role name is required': 'name', 'role already exists': 'name' })
     } finally {
       setCreatingRole(false)
     }
@@ -143,14 +151,16 @@ export function UsersPage({
             </button>}</div>
           </div>
           {canWriteUsers && <div id={userFormId} hidden={!showUserForm}>
-              <form className="inline-form user-create-form" onSubmit={createUser}>
+              <form className="inline-form user-create-form" onChangeCapture={userFeedback.clear} onSubmit={createUser}>
+                <FormFeedback feedback={userFeedback} />
                 <label className="field">
                   <span>用户名</span>
-                  <input value={username} onChange={(event) => setUsername(event.target.value)} required disabled={creatingUser} />
+                  <input {...userFeedback.field('username')} value={username} onChange={(event) => setUsername(event.target.value)} required disabled={creatingUser} />
                 </label>
                 <label className="field">
                   <span>初始密码</span>
                   <input
+                    {...userFeedback.field('password')}
                     type="password"
                     minLength={8}
                     value={password}
@@ -161,7 +171,7 @@ export function UsersPage({
                 </label>
                 <label className="field">
                   <span>角色</span>
-                  <select aria-label="新用户角色" disabled={creatingUser} value={roleId} onChange={(event) => setRoleId(event.target.value)}>
+                  <select {...userFeedback.field('role_ids')} aria-label="新用户角色" disabled={creatingUser} value={roleId} onChange={(event) => setRoleId(event.target.value)}>
                     <option value="">无角色</option>
                     {roles.map((role) => (
                       <option value={role.id} key={role.id}>
@@ -254,7 +264,8 @@ export function UsersPage({
             })}
           </div>
           {canWriteRoles && <div id={roleFormId} hidden={!showRoleForm}>
-            <form className="inline-form role-create-form" onSubmit={createRole}>
+            <form className="inline-form role-create-form" onChangeCapture={roleFeedback.clear} onSubmit={createRole}>
+              <FormFeedback feedback={roleFeedback} />
               <div className="role-template-fields">
                 <label className="field"><span>权限模板</span>
                   <select aria-label="角色权限模板" value={templateId} onChange={(event) => chooseTemplate(event.target.value)} disabled={creatingRole}>
@@ -263,13 +274,15 @@ export function UsersPage({
                   </select>
                 </label>
                 <label className="field"><span>新角色名称</span>
-                  <input value={roleName} onChange={(event) => setRoleName(event.target.value)} required disabled={creatingRole} />
+                  <input {...roleFeedback.field('name')} value={roleName} onChange={(event) => setRoleName(event.target.value)} required disabled={creatingRole} />
                 </label>
               </div>
               <p className="field-hint">模板复制当前权限。更换模板会替换下方选择；收起表单会保留草稿。</p>
-              <PermissionPicker keys={permissionKeys} selected={rolePermissions} onChange={setRolePermissions}
+              <div {...roleFeedback.field('permission_keys')}>
+                <PermissionPicker keys={permissionKeys} selected={rolePermissions} onChange={setRolePermissions}
                 retainedKeys={selectedTemplate?.built_in === false ? selectedTemplate.permission_keys : undefined}
                 capabilities={capabilities} disabled={loading || creatingRole} />
+              </div>
               <button className="primary-button" type="submit" disabled={loading || creatingRole}>
                 <ShieldCheck size={15} />{creatingRole ? '创建中…' : '创建角色'}
               </button>

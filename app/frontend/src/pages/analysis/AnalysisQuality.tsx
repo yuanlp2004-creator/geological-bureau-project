@@ -2,6 +2,7 @@ import { CheckCircle2, Clock3, RefreshCw, ShieldAlert } from 'lucide-react'
 import { api, type AnalysisRun } from '../../api'
 import type { AnalysisQcGroup } from '../../api/analysis'
 import { useState } from 'react'
+import { qcGroupBlocksPublishing } from './standardCurveModel'
 
 // 父页面统一持有草稿、选中项和请求状态。
 type PanelProps = {
@@ -26,8 +27,9 @@ export function AnalysisQuality({
   const [groupByLine, setGroupByLine] = useState<Record<string, number>>({})
   const context = `${selected.id}-${qcGroups[0]?.line_id ?? ''}`
   const groupKey = (group: AnalysisQcGroup) => group.sample_group_position ?? group.acquisition_task_id
+  const pendingGroups = qcGroups.filter(qcGroupBlocksPublishing)
   const currentGroup = qcGroups.find((group) => groupKey(group) === groupByLine[context])
-    ?? qcGroups.find((group) => group.warnings.length && !group.warning_accepted)
+    ?? pendingGroups[0]
     ?? qcGroups[0]
   return (
     <div className="analysis-workspace analysis-quality-panel" aria-label="重复测量质控">
@@ -37,11 +39,11 @@ export function AnalysisQuality({
         </div>
         <div className="analysis-actions">
           <span
-            className={`snapshot-state ${!selected.quality.latest_snapshot ? 'pending' : selected.quality.latest_snapshot.publishable ? 'ready' : 'blocked'}`}
+            className={`snapshot-state ${!selected.quality.latest_snapshot ? 'pending' : pendingGroups.length ? 'blocked' : 'ready'}`}
           >
-            {!selected.quality.latest_snapshot ? <Clock3 size={14} /> : selected.quality.latest_snapshot.publishable ? <CheckCircle2 size={14} /> : <ShieldAlert size={14} />}
+            {!selected.quality.latest_snapshot ? <Clock3 size={14} /> : pendingGroups.length ? <ShieldAlert size={14} /> : <CheckCircle2 size={14} />}
             {selected.quality.latest_snapshot
-              ? `${selected.quality.latest_snapshot.publishable ? '可用于拟合' : '存在待复核项'}`
+              ? (pendingGroups.length ? '确认本线各组后可发布' : '本线复核通过')
               : '尚未计算'}
           </span>
           <button
@@ -65,7 +67,7 @@ export function AnalysisQuality({
         </div>
       )}
       {qcGroups.length > 0 && <label className="field qc-sample-picker">
-        <span>检查样品 · {qcGroups.filter((group) => group.warnings.length && !group.warning_accepted).length} 项待复核</span>
+        <span>检查样品 · {pendingGroups.length} 组待复核</span>
         <select aria-label="重复性检查样品" value={currentGroup ? groupKey(currentGroup) : ''} disabled={busy}
           onChange={(event) => setGroupByLine((current) => ({ ...current, [context]: Number(event.target.value) }))}>
           {qcGroups.map((group) => <option key={groupKey(group)} value={groupKey(group)}>
@@ -91,7 +93,7 @@ export function AnalysisQuality({
                   {group.warnings.length && !group.warning_accepted ? <ShieldAlert size={14} /> : <CheckCircle2 size={14} />}
                   {group.warning_accepted ? '已人工接受' : group.warnings.length ? '待复核' : '统计正常'}
                 </span>
-                {group.warnings.length > 0 && !group.warning_accepted && (
+                {group.statistics.effective_count > 0 && qcGroupBlocksPublishing(group) && (
                   <button
                     className="secondary-button"
                     disabled={busy || !canQuality}

@@ -4,7 +4,7 @@ from backend.db import Database
 from backend.runtime import Runtime
 from backend.modules.analysis import AnalysisError
 from backend.modules.reports import ReportError
-from tests.test_s17_quality_curves import _seed_completed_run
+from tests.test_s17_quality_curves import _seed_completed_run, review_pending
 
 
 def test_qc_changes_block_new_outputs_but_preserve_history(tmp_path):
@@ -15,6 +15,7 @@ def test_qc_changes_block_new_outputs_but_preserve_history(tmp_path):
     analysis.build_quality(run_id)
 
     def publish():
+        review_pending(analysis, analysis.run(run_id))
         run = analysis.fit_standard_curve(run_id, "L1", {})
         snapshot = run["curves"]["lines"][0]["snapshots"][-1]
         return analysis.publish_standard_curve(run_id, "L1", snapshot["id"], "test")

@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
@@ -18,6 +20,16 @@ from .api import register_api
 from .api.middleware import register_middleware
 
 
+async def refresh_recovery_state(recovery):
+    while True:
+        await asyncio.sleep(0.4)
+        try:
+            await asyncio.to_thread(recovery.refresh)
+        except Exception:
+            logging.getLogger(__name__).warning("Could not confirm sidecar idle state", exc_info=True)
+            await asyncio.sleep(2)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     runtime = application.state.runtime
@@ -25,10 +37,17 @@ async def lifespan(application: FastAPI):
     runtime.config.ensure_directories()
     runtime.database.initialize()
     runtime.auth_service.synchronize_builtin_permissions()
+    runtime.start_sidecar_recovery()
+    recovery = runtime.sidecar_recovery
+    monitor = asyncio.create_task(refresh_recovery_state(recovery)) if recovery is not None else None
     runtime.service.append_event(RuntimeEventCreate(category="system", severity="success", message="本地服务已启动"))
     try:
         yield
     finally:
+        if monitor is not None:
+            monitor.cancel()
+            with suppress(asyncio.CancelledError):
+                await monitor
         runtime.shutdown()
         runtime.service.append_event(RuntimeEventCreate(category="system", severity="info", message="本地服务已停止"))
 

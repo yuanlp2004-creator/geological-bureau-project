@@ -114,7 +114,7 @@ export function AnalysisStandards({
           {curveLine.workspace.points.map((point) => {
             const key = `${selected.id}-${curveLine.line_id}-${point.point_index}`
             const diagnostic = currentFit && (adjustments[key] === undefined || adjustments[key] === point.adjusted_intensity)
-              ? snapshot?.diagnostics.points.find((item) => item.point_index === point.point_index) : undefined
+              ? snapshot?.diagnostics.points?.find((item) => item.point_index === point.point_index) : undefined
 
             const clearAdjustment = () =>
               setAdjustments((current) => {

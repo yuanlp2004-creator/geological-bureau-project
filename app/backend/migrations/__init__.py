@@ -25,8 +25,11 @@ from .v30_sample_turn_bands import _migrate_v30
 from .v31_analysis_numbering import _migrate_v31
 from .v32_capture_disposals import _migrate_v32
 from .v33_acquisition_monitoring import _migrate_v33
+from .v34_device_ccd_drift import _migrate_v34
+from .v35_analysis_calibration import _migrate_v35
+from .v36_spectrum_sample_numbers import _migrate_v36
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 36
 SCHEMA_BASELINE_VERSION = 10
 
 MIGRATIONS = (
@@ -53,4 +56,7 @@ MIGRATIONS = (
     (31, "analysis", _migrate_v31),
     (32, "capture_context", _migrate_v32),
     (33, "acquisition", _migrate_v33),
+    (34, "devices", _migrate_v34),
+    (35, "analysis", _migrate_v35),
+    (36, "spectrum-viewer", _migrate_v36),
 )

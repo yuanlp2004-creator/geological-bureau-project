@@ -47,6 +47,7 @@ export type MethodValidationIssue = {
   field: string
   code: string
   message: string
+  related_field?: string
 }
 
 export type AngleExposure = {

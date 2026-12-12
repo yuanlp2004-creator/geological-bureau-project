@@ -1,3 +1,4 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { SectionHeading } from '../../components/SectionHeading'
 import { PageFileActions } from '../../components/PageFileActions'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
@@ -29,16 +30,12 @@ export function AnalysisIntensityOutput({ actionsTarget, token, hidden, canPrint
   useEffect(() => { loaded.current = false; generation.current++; return () => { generation.current++ } }, [token])
   const load = async () => {
     const current = ++generation.current
-    try {
-      const next = await api.analysisRuns(token)
-      if (current !== generation.current) return
+    return runPageAction(setError, '无法读取分析批次', () => api.analysisRuns(token), next => {
       const completed = next.filter(item => item.status === 'completed')
       setRuns(completed)
       setRunId(value => completed.some(item => item.id === value) ? value : undefined)
       setError('')
-    } catch (failure) {
-      if (current === generation.current) setError(failure instanceof Error ? failure.message : '无法读取分析批次')
-    }
+    }, { isCurrent: () => current === generation.current })
   }
   useEffect(() => {
     if (hidden || loaded.current) return

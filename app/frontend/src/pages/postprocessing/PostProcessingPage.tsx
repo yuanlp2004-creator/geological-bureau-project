@@ -1,8 +1,9 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { SectionHeading } from '../../components/SectionHeading'
 import { PageFileActions } from '../../components/PageFileActions'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { calculationProfileLabel } from '../../components/calculationProfile'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Database, Download, RefreshCw, Search } from 'lucide-react'
 import {
   api,
@@ -17,6 +18,7 @@ import { ViewerDialog } from '../spectra/ViewerDialog'
 import { useWorkbenchVisit, type WorkbenchIdentity } from '../../stores/workbenchStore'
 import { restorePostProcessingSelection } from '../../stores/workbenchRestore'
 import { recalculationIsDirty, type RegisterDirtyGuard } from '../../layout/navigationGuard'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 
 type CurveWorkspace = Pick<AnalysisCurveSnapshot, 'points' | 'fit_mode' | 'coordinate_type'>
 type WorkingCurve = {
@@ -80,6 +82,10 @@ export function PostProcessingPage({
   const [runs, setRuns] = useState<PostProcessingRun[]>([])
   const [busy, setBusy] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
+  const setupButton = useRef<HTMLButtonElement>(null)
+  const wasSetupOpen = useRef(false)
+  const recalculateFeedback = useFormFeedback()
+  const exportFeedback = useFormFeedback()
   const [viewedId, setViewedId] = useState<number>()
   const [curveDetails, setCurveDetails] = useState<RecalculationCurveDetail>()
   const [curveError, setCurveError] = useState('')
@@ -87,6 +93,11 @@ export function PostProcessingPage({
   const [lastBatch, setLastBatch] = useState<PostProcessingRun>()
   const visit = useWorkbenchVisit('postprocessing', { userId, permissionsKey, methodVersionId: scopedMethodVersionId }, token)
   const [loadedVisit, setLoadedVisit] = useState<typeof visit | null>(null)
+
+  useLayoutEffect(() => {
+    if (!setupOpen && wasSetupOpen.current) setupButton.current?.focus()
+    wasSetupOpen.current = setupOpen
+  }, [setupOpen])
 
   const filteredSources = useMemo(() => {
     const query = sourceQuery.trim().toLocaleLowerCase()
@@ -125,37 +136,35 @@ export function PostProcessingPage({
   }, [active, loadedVisit, visit, methodVersionId, profile, selectedSources, sourceQuery, selectedCurves, curveId,
     allowOlderMethod, format, filename, setupOpen])
 
-  const load = useCallback(async () => {
+  const load = useCallback(() => {
     const request = visit.beginLoad()
-    if (!request.valid()) return
-    try {
-      const [nextRecalculations, nextOptions] = await Promise.all([
+    if (!request.valid()) return Promise.resolve()
+    return runPageAction(onToast, '无法加载 S18 数据',
+      () => Promise.all([
         api.postprocessingRecalculations(token),
         api.postprocessingRecalculationOptions(token)
-      ])
-      if (!request.valid()) return
-      const snapshot = request.consume()
-      const next = snapshot && restorePostProcessingSelection(snapshot, nextOptions)
-      setRuns(nextRecalculations.runs)
-      setOptions(nextOptions)
-      if (next) {
-        setMethodVersionId(next.methodVersionId)
-        setProfile(next.profile)
-        setSelectedSources(next.selectedSources)
-        setSourceQuery(next.sourceQuery)
-        setSelectedCurves(next.selectedCurves)
-        setViewedId(next.viewedCurveId)
-        setAllowOlderMethod(next.allowOlderMethod)
-        setFormat(next.format)
-        setFilename(next.filename)
-        setSetupOpen(next.setupOpen)
-      } else {
-        setMethodVersionId(current => current ?? nextOptions.methods[0]?.method_version_id)
-      }
-      setLoadedVisit(visit)
-    } catch (error) {
-      if (request.valid()) onToast(error instanceof Error ? error.message : '无法加载 S18 数据')
-    }
+      ]),
+      ([nextRecalculations, nextOptions]) => {
+        const snapshot = request.consume()
+        const next = snapshot && restorePostProcessingSelection(snapshot, nextOptions)
+        setRuns(nextRecalculations.runs)
+        setOptions(nextOptions)
+        if (next) {
+          setMethodVersionId(next.methodVersionId)
+          setProfile(next.profile)
+          setSelectedSources(next.selectedSources)
+          setSourceQuery(next.sourceQuery)
+          setSelectedCurves(next.selectedCurves)
+          setViewedId(next.viewedCurveId)
+          setAllowOlderMethod(next.allowOlderMethod)
+          setFormat(next.format)
+          setFilename(next.filename)
+          setSetupOpen(next.setupOpen)
+        } else {
+          setMethodVersionId(current => current ?? nextOptions.methods[0]?.method_version_id)
+        }
+        setLoadedVisit(visit)
+      }, { isCurrent: request.valid })
   }, [token, visit, onToast])
 
   useEffect(() => {
@@ -212,26 +221,19 @@ export function PostProcessingPage({
       fit_mode: value.fit_mode, coordinate_type: value.coordinate_type,
       points: value.points.map(({ point_index, active, adjusted_intensity }) => ({ point_index, active, adjusted_intensity })),
     }
-    setBusy(true)
-    try {
-      const { snapshot } = await api.fitPostprocessingRecalculationCurve(token, id, request)
+    return runPageAction(onToast, '拟合失败', () => api.fitPostprocessingRecalculationCurve(token, id, request), ({ snapshot }) => {
       setDrafts((current) => ({
         ...current,
         [id]: { workspace: snapshot, snapshot, previousSnapshot: current[id]?.snapshot ?? details?.snapshot, fittedRequest: request },
       }))
       onToast('重算草稿已拟合')
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '拟合失败')
-    } finally {
-      setBusy(false)
-    }
+    }, { setBusy })
   }
 
   const adjustDraft = (action: StandardCurveAdjustment, _message: string, refit?: boolean) => {
     if (curveId == null || !workspace || busy || !canExecute) return
     let value = { ...workspace }
     if (action.action === 'set_fit') value.fit_mode = action.fit_mode
-    else if (action.action === 'set_coordinate') value.coordinate_type = action.coordinate_type
     else {
       value = { ...value, points: workspace.points.map((point) => {
         if (action.action === 'restore_all') return { ...point, adjusted_intensity: point.original_intensity }
@@ -248,9 +250,16 @@ export function PostProcessingPage({
   }
 
   const recalculate = async () => {
-    if (busy || !canExecute || !selectedSources.length || !methodVersionId || !selectedCurves.length)
-      return onToast('请选择源记录、确切方法版本和曲线快照')
+    if (busy || !canExecute) return
+    const missing = [!selectedSources.length && 'source_record_ids', !methodVersionId && 'method_version_id',
+      !selectedCurves.length && 'curve_snapshot_ids'].filter((value): value is string => typeof value === 'string')
+    if (missing.length) {
+      recalculateFeedback.show('请选齐源记录、方法版本和曲线', missing)
+      return
+    }
+    if (!methodVersionId) return
     if (draftPending) return onToast('请先重新拟合所选曲线的草稿')
+    recalculateFeedback.clear()
     setBusy(true)
     try {
       const curveDrafts = selectedCurves.flatMap((id) => {
@@ -272,18 +281,22 @@ export function PostProcessingPage({
       onToast(batch.status === 'completed' ? '重算已完成，导出来源已选中本批次' : '重算已阻断，请查看批次诊断')
       await load()
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '重算失败')
+      recalculateFeedback.report(error, '重算失败', {
+        postprocessing_selection_empty: 'source_record_ids', postprocessing_method_not_found: 'method_version_id',
+        postprocessing_curve_draft_unselected: 'curve_snapshot_ids', postprocessing_source_kind_invalid: 'source_record_ids',
+      })
     } finally {
       setBusy(false)
     }
   }
 
   const exportMatrix = async () => {
-    if (!canExport || !directory.trim()) return onToast('请输入输出目录')
+    if (!canExport) return
+    exportFeedback.clear()
+    if (!directory.trim()) return exportFeedback.show('请输入输出目录', ['output_directory'])
     const recordIds = exportBatch ? [exportBatch] : selectedSources
     if (!recordIds.length) return onToast('请选择要导出的记录')
-    setBusy(true)
-    try {
+    return runPageAction(onToast, '导出失败', async () => {
       await api.exportPostprocessing(token, {
         record_ids: recordIds,
         kind: 'result_matrix',
@@ -294,11 +307,9 @@ export function PostProcessingPage({
       })
       onToast('矩阵已原子导出')
       await load()
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : '导出失败')
-    } finally {
-      setBusy(false)
-    }
+    }, undefined, { setBusy, reportError: (error, fallback) => exportFeedback.report(error, fallback, {
+      postprocessing_output_directory_required: 'output_directory',
+    }) })
   }
 
   const [recalculateActionsTarget, setRecalculateActionsTarget] = useState<HTMLDivElement | null>(null)
@@ -334,10 +345,11 @@ export function PostProcessingPage({
         <section style={view === 'recalculate' || view === 'intensity' ? undefined : { display: 'none' }} className="surface postprocessing-surface postprocessing-recalculation-surface">
             <div className="surface-heading">
               <SectionHeading title={<>{view === 'recalculate' ? '确切版本重算' : '结果来源'}</>} />
-              {view === 'recalculate' && <button type="button" className="secondary-button" disabled={busy || loadedVisit !== visit}
+              {view === 'recalculate' && <button ref={setupButton} type="button" className="secondary-button" disabled={busy || loadedVisit !== visit}
                 onClick={() => setSetupOpen(true)}>重算设置 · {selectedSources.length} 源 / {selectedCurves.length} 曲线</button>}
               <div ref={setRecalculateActionsTarget} className="page-file-actions-slot" />
             </div>
+            {!setupOpen && <FormFeedback feedback={recalculateFeedback} />}
 
             {view === 'recalculate' && <div className="recalculation-curve-surface">
               {details && workspace && viewedCurve ? <StandardCurveWorkspace key={viewedCurve.id} line={details} workspace={workspace}
@@ -348,7 +360,7 @@ export function PostProcessingPage({
                 status={lastBatch?.status === 'completed' ? '重算已完成，请查看数据预览'
                   : lastBatch?.status === 'blocked' ? '重算已阻断，请查看批次诊断' : draft ? '本次重算草稿已拟合' : `曲线快照 #${viewedCurve.id}`}
                 toolbar={<>
-                  <button type="button" disabled={busy || !nextCurve} onClick={() => nextCurve && setViewedId(nextCurve.id)}>下一条谱线</button>
+                  <button type="button" disabled={busy || !nextCurve} onClick={() => nextCurve && setViewedId(nextCurve.id)}>下一谱线</button>
                   <select aria-label="重算谱线和曲线版本" disabled={busy} value={viewedCurve.id} onChange={(event) => setViewedId(Number(event.target.value))}>
                     {availableCurves.map((curve) => <option key={curve.id} value={curve.id}>
                       {curve.element && curve.wavelength_nm != null ? standardCurveLineLabel({element: curve.element, wavelength_nm: curve.wavelength_nm}) : curve.line_id} · #{curve.id}
@@ -356,8 +368,6 @@ export function PostProcessingPage({
                   </select>
                   <label><input type="checkbox" checked={selectedCurves.includes(viewedCurve.id)} disabled={busy}
                     onChange={() => toggleCurve(viewedCurve.id)} />用于重算</label>
-                </>}
-                footer={<>
                   {draft && <button type="button" disabled={busy} onClick={() => setDrafts((current) => {
                     const next = { ...current }; delete next[viewedCurve.id]; return next
                   })}>恢复曲线快照</button>}
@@ -366,141 +376,147 @@ export function PostProcessingPage({
               /> : <div className="postprocessing-empty">{curveError || (viewedCurve ? '正在读取标准曲线…' : '请选择有可用曲线的目标方法和计算模式')}</div>}
             </div>}
 
-            {setupOpen && <ViewerDialog title="重算设置" onClose={() => setSetupOpen(false)}>
-            <div className="postprocessing-version-grid" style={view === 'recalculate' ? undefined : { display: 'none' }}>
-              <label className="field">
-                <span>方法版本</span>
-                <select
-                  aria-label="方法版本"
-                  value={methodVersionId ?? ''}
-                  onChange={(event) => {
-                    setMethodVersionId(event.target.value ? Number(event.target.value) : undefined)
-                    setSelectedCurves([])
-                  }}
-                >
-                  <option value="">请选择</option>
-                  {options.methods.map((method) => (
-                    <option key={method.method_version_id} value={method.method_version_id}>
-                      {method.name} · v{method.version}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>计算模式</span>
-                <select
-                  aria-label="计算模式"
-                  value={profile}
-                  onChange={(event) => {
-                    setProfile(event.target.value as typeof profile)
-                    setSelectedCurves([])
-                  }}
-                >
-                  <option value="legacy_2_0_2">{calculationProfileLabel('legacy_2_0_2')}</option>
-                  <option value="modern_v1">{calculationProfileLabel('modern_v1')}</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="postprocessing-list-section">
-              <div className="postprocessing-list-heading">
-                <div>
-                  <strong>源记录</strong>
-                  <span>
-                    {selectedSources.length} / {options.sources.length}
-                  </span>
-                </div>
-                <div>
-                  <button type="button" onClick={selectVisibleSources}>
-                    全选
-                  </button>
-                  <button type="button" onClick={invertVisibleSources}>
-                    反选
-                  </button>
-                </div>
-              </div>
-              <label className="postprocessing-search compact">
-                <Search size={13} />
-                <input
-                  value={sourceQuery}
-                  onChange={(event) => setSourceQuery(event.target.value)}
-                  placeholder="筛选重算源记录"
-                  aria-label="筛选重算源记录"
-                />
-              </label>
-              <div className="postprocessing-choice-list sources">
-                {filteredSources.length === 0 && <div className="postprocessing-empty">没有可选的重算源记录</div>}
-                {filteredSources.map((source) => (
-                  <label
-                    className={`postprocessing-choice ${selectedSources.includes(source.id) ? 'selected' : ''}`}
-                    key={source.id}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedSources.includes(source.id)}
-                      onChange={() => toggleSource(source.id)}
-                    />
-                    <span>
-                      <strong title={source.label}>{source.label}</strong>
-                      <small title={source.id}>
-                        {source.kind === 'result' ? '结果' : '样品'} · {formatMeasureTime(source.measure_time)}
-                      </small>
-                    </span>
-                    <code title={source.source_sha256 || source.id}>{shortHash(source.source_sha256, 9)}</code>
+            {view === 'recalculate' && setupOpen && <ViewerDialog title="重算设置"
+              onClose={() => setSetupOpen(false)} onChangeCapture={recalculateFeedback.clear}>
+              <div className="recalculation-settings-body" role="region" aria-label="重算设置内容" tabIndex={0}>
+                <FormFeedback feedback={recalculateFeedback} />
+                <div className="postprocessing-version-grid">
+                  <label className="field">
+                    <span>方法版本</span>
+                    <select
+                      {...recalculateFeedback.field('method_version_id')}
+                      aria-label="方法版本"
+                      value={methodVersionId ?? ''}
+                      onChange={(event) => {
+                        setMethodVersionId(event.target.value ? Number(event.target.value) : undefined)
+                        setSelectedCurves([])
+                      }}
+                    >
+                      <option value="">请选择</option>
+                      {options.methods.map((method) => (
+                        <option key={method.method_version_id} value={method.method_version_id}>
+                          {method.name} · v{method.version}
+                        </option>
+                      ))}
+                    </select>
                   </label>
-                ))}
-              </div>
-            </div>
-
-            <div style={view === 'recalculate' ? undefined : { display: 'none' }}>
-            <div className="postprocessing-list-section">
-              <div className="postprocessing-list-heading">
-                <div>
-                  <strong>曲线快照</strong>
-                  <span>
-                    {selectedCurves.length} / {availableCurves.length}
-                  </span>
-                </div>
-                <div>
-                  <button type="button" onClick={selectAllCurves}>
-                    全选
-                  </button>
-                  <button type="button" onClick={invertCurves}>
-                    反选
-                  </button>
-                </div>
-              </div>
-              <div className="postprocessing-choice-list curves">
-                {availableCurves.length === 0 && (
-                  <div className="postprocessing-empty">当前方法与计算模式没有可发布曲线</div>
-                )}
-                {availableCurves.map((curve) => (
-                  <label
-                    className={`postprocessing-choice ${selectedCurves.includes(curve.id) ? 'selected' : ''}`}
-                    key={curve.id}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedCurves.includes(curve.id)}
-                      onChange={() => toggleCurve(curve.id)}
-                    />
-                    <span>
-                      <strong>{curve.line_id}</strong>
-                      <small>
-                        {curve.fit_mode} · {curve.coordinate_type}
-                      </small>
-                    </span>
-                    <code>#{curve.id}</code>
+                  <label className="field">
+                    <span>计算模式</span>
+                    <select
+                      {...recalculateFeedback.field('calculation_profile')}
+                      aria-label="计算模式"
+                      value={profile}
+                      onChange={(event) => {
+                        setProfile(event.target.value as typeof profile)
+                        setSelectedCurves([])
+                      }}
+                    >
+                      <option value="legacy_2_0_2">{calculationProfileLabel('legacy_2_0_2')}</option>
+                      <option value="modern_v1">{calculationProfileLabel('modern_v1')}</option>
+                    </select>
                   </label>
-                ))}
+                </div>
+
+                <div className="recalculation-settings-lists">
+                  <div {...recalculateFeedback.field('source_record_ids')} className="postprocessing-list-section">
+                    <div className="postprocessing-list-heading">
+                      <div>
+                        <strong>源记录</strong>
+                        <span>
+                          {selectedSources.length} / {options.sources.length}
+                        </span>
+                      </div>
+                      <div>
+                        <button type="button" onClick={selectVisibleSources}>
+                          全选
+                        </button>
+                        <button type="button" onClick={invertVisibleSources}>
+                          反选
+                        </button>
+                      </div>
+                    </div>
+                    <label className="postprocessing-search compact">
+                      <Search size={13} />
+                      <input
+                        value={sourceQuery}
+                        onChange={(event) => setSourceQuery(event.target.value)}
+                        placeholder="筛选重算源记录"
+                        aria-label="筛选重算源记录"
+                      />
+                    </label>
+                    <div className="postprocessing-choice-list sources">
+                      {filteredSources.length === 0 && <div className="postprocessing-empty">没有可选的重算源记录</div>}
+                      {filteredSources.map((source) => (
+                        <label
+                          className={`postprocessing-choice ${selectedSources.includes(source.id) ? 'selected' : ''}`}
+                          key={source.id}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedSources.includes(source.id)}
+                            onChange={() => toggleSource(source.id)}
+                          />
+                          <span>
+                            <strong title={source.label}>{source.label}</strong>
+                            <small title={source.id}>
+                              {source.kind === 'result' ? '结果' : '样品'} · {formatMeasureTime(source.measure_time)}
+                            </small>
+                          </span>
+                          <code title={source.source_sha256 || source.id}>{shortHash(source.source_sha256, 9)}</code>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div {...recalculateFeedback.field('curve_snapshot_ids')} className="postprocessing-list-section">
+                    <div className="postprocessing-list-heading">
+                      <div>
+                        <strong>曲线快照</strong>
+                        <span>
+                          {selectedCurves.length} / {availableCurves.length}
+                        </span>
+                      </div>
+                      <div>
+                        <button type="button" onClick={selectAllCurves}>
+                          全选
+                        </button>
+                        <button type="button" onClick={invertCurves}>
+                          反选
+                        </button>
+                      </div>
+                    </div>
+                    <div className="postprocessing-choice-list curves">
+                      {availableCurves.length === 0 && (
+                        <div className="postprocessing-empty">当前方法与计算模式没有可发布曲线</div>
+                      )}
+                      {availableCurves.map((curve) => (
+                        <label
+                          className={`postprocessing-choice ${selectedCurves.includes(curve.id) ? 'selected' : ''}`}
+                          key={curve.id}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedCurves.includes(curve.id)}
+                            onChange={() => toggleCurve(curve.id)}
+                          />
+                          <span>
+                            <strong>{curve.line_id}</strong>
+                            <small>
+                              {curve.fit_mode} · {curve.coordinate_type}
+                            </small>
+                          </span>
+                          <code>#{curve.id}</code>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-
-            <label className="checkbox-row"><input type="checkbox" checked={allowOlderMethod} onChange={(event) => setAllowOlderMethod(event.target.checked)}/>
-              已核对方法修改，允许重算较旧 PDT（记录此确认）</label>
-            <button type="button" className="primary-button" onClick={() => setSetupOpen(false)}>确定</button>
-
-            </div>
+              <footer className="recalculation-settings-footer">
+                <label className="checkbox-row"><input {...recalculateFeedback.field('allow_older_method')} type="checkbox" checked={allowOlderMethod} onChange={(event) => setAllowOlderMethod(event.target.checked)}/>
+                  已核对方法修改，允许重算较旧 PDT（记录此确认）</label>
+                <button type="button" className="primary-button" onClick={() => setSetupOpen(false)}>确定</button>
+              </footer>
             </ViewerDialog>}
             <div className="postprocessing-run-section">
               <div className="postprocessing-list-heading">
@@ -527,17 +543,18 @@ export function PostProcessingPage({
           </section>
       </div>
 
-      <section style={view === 'intensity' ? undefined : { display: 'none' }} className="surface postprocessing-surface postprocessing-export-surface">
+      <section style={view === 'intensity' ? undefined : { display: 'none' }} className="surface postprocessing-surface postprocessing-export-surface" onChangeCapture={exportFeedback.clear}>
           <div className="surface-heading">
             <div>
               <h2>重算结果与已导入结果导出</h2>
             </div>
             <Download size={18} />
           </div>
+          <FormFeedback feedback={exportFeedback} />
           <div className="postprocessing-export-grid">
             <label className="field">
               <span>文件格式</span>
-              <select value={format} onChange={(event) => setFormat(event.target.value as typeof format)}>
+              <select {...exportFeedback.field('format')} value={format} onChange={(event) => setFormat(event.target.value as typeof format)}>
                 <option value="txt">文本（TXT）</option>
                 <option value="csv">CSV</option>
                 <option value="excel">Excel（XLS）</option>
@@ -546,6 +563,7 @@ export function PostProcessingPage({
             <label className="field postprocessing-directory-field">
               <span>输出目录</span>
               <input
+                {...exportFeedback.field('output_directory')}
                 value={directory}
                 onChange={(event) => setDirectory(event.target.value)}
                 placeholder="例如 C:\\Exports"
@@ -553,13 +571,13 @@ export function PostProcessingPage({
             </label>
             <label className="field">
               <span>文件名</span>
-              <input value={filename} onChange={(event) => setFilename(event.target.value)} />
+              <input {...exportFeedback.field('filename')} value={filename} onChange={(event) => setFilename(event.target.value)} />
             </label>
           </div>
           <div className="postprocessing-export-footer">
               <label className="field">
                 <span>矩阵输出来源</span>
-                <select value={exportBatch} onChange={(event) => setExportBatch(event.target.value)}>
+                <select {...exportFeedback.field('record_ids')} value={exportBatch} onChange={(event) => setExportBatch(event.target.value)}>
                   <option value="">所选原始结果（DAT 数值 / PDT 峰值与背景）</option>
                   {runs
                     .filter((run) => run.status === 'completed' && run.result)

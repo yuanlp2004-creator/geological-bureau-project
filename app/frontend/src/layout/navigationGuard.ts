@@ -24,15 +24,11 @@ export function createNavigationGuard(confirm: (reason: string) => Promise<boole
   }
 }
 
-type MethodForm = { name: string; description: string; work_type: string; conditions: unknown }
-
 export function methodFormIsDirty(
-  draft: MethodForm | null, baseline: MethodForm | null, composer: string | null, composerName: string
+  draftConditions: object | null, savedConditions: object | null, composer: string | null, composerName: string
 ) {
-  return Boolean((composer && composerName.trim()) || (draft && baseline && (
-    draft.name !== baseline.name || draft.description !== baseline.description || draft.work_type !== baseline.work_type ||
-    JSON.stringify(draft.conditions) !== JSON.stringify(baseline.conditions)
-  )))
+  return Boolean((composer && composerName.trim()) ||
+    (draftConditions && savedConditions && JSON.stringify(draftConditions) !== JSON.stringify(savedConditions)))
 }
 
 export function lineFormIsDirty(draft: unknown, baseline: unknown) {

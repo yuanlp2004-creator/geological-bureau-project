@@ -1,5 +1,6 @@
 """Physical sample plans, per-repeat completion and immutable angle-specific data."""
 import copy
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -8,13 +9,16 @@ import sqlite3
 import sys
 
 import pytest
+from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.db import Database, utc_now
+from backend.config import AppConfig
 from backend.modules.acquisition import AcquisitionService, AcquisitionError
 from backend.modules.analysis import AnalysisService
 from backend.modules.methods import MethodService
 from backend.modules.devices import AcqSimulatorAdapter, DeviceError, confirm_simulated_turn
+from backend.runtime import Runtime
 
 
 def seed(tmp_path, *, multiple=True, mapping=True):
@@ -55,6 +59,101 @@ def finish_repeat(service, task_id):
             return current
         current = service.step(task_id, single_repeat=True)
     raise AssertionError('repeat did not finish')
+
+
+def test_intensity_csv_exports_complete_samples_and_distinguishes_turns(tmp_path):
+    from backend.main import create_app
+
+    database, method = seed(tmp_path)
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    acquisition = runtime.acquisition_service()
+    tasks = [acquisition.create_task({'ccd_indices': [0], 'burn_frame_count': 2, 'dark_frame_count': 0,
+                                      'pre_excitation_seconds': 0, 'sampling_period_seconds': .01,
+                                      'sample_kind': kind}) for kind in ('test', 'preheat')]
+    ordinary, empty, turned = [finish_repeat(acquisition, task['id'])['samples'][0] for task in (
+        *tasks, acquisition.create_task({'method_id': method, 'method_version': 2, 'repeat_count': 1}),
+    )]
+    sample_id = lambda sample: f"sample:{sample['id']}"
+    ordinary_id, empty_id, turned_id = map(sample_id, (ordinary, empty, turned))
+    output = tmp_path / 'intensity'
+    standard_columns = ['source_id', 'source_sha256', 'measure_time', 'ccd', 'frame_index', 'point_index', 'value']
+    receipts = []
+    with TestClient(create_app(runtime=runtime)) as client:
+        credentials = {'username': 'operator', 'password': 'correct-horse'}
+        assert client.post('/api/v1/auth/bootstrap', json=credentials).status_code == 201
+        token = client.post('/api/v1/auth/login', json=credentials).json()['access_token']
+        client.headers['Authorization'] = f'Bearer {token}'
+
+        def export(records, *, kind='processed_intensity', filename='intensity', strategy='suffix'):
+            return client.post('/api/v1/postprocessing/exports', json={
+                'record_ids': records, 'kind': kind, 'format': 'csv', 'output_directory': str(output),
+                'filename': filename, 'same_name_strategy': strategy,
+            })
+
+        def saved_csv(response):
+            assert response.status_code == 200, response.text
+            receipt = response.json()
+            receipts.append(receipt)
+            path = Path(receipt['path'])
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == receipt['content_sha256']
+            with path.open(encoding='utf-8-sig', newline='') as stream:
+                header, *rows = csv.reader(stream)
+            assert receipt['report']['row_count'] == len(rows)
+            assert receipt['report']['column_count'] == len(header)
+            return header, rows
+
+        ordinary_expected = [[ordinary_id, ordinary['result_sha256'], '', '0', 'mean', str(i), str(point)]
+                             for i, point in enumerate(acquisition.band(ordinary['id'], include_points=True)[0]['mean_points'])]
+        turned_expected = [[turned_id, turned['result_sha256'], '', '0', 'mean', str(i), str(point), str(band['angle_deg'])]
+                           for band in acquisition.band(turned['id'], include_points=True)
+                           for i, point in enumerate(band['mean_points'])]
+        assert len(ordinary_expected) == 2048
+        assert len(turned_expected) == 4096
+        assert [row[-1] for row in turned_expected[::2048]] == ['17.0', '4.0']
+        assert [row[6] for row in turned_expected[:2048]] != [row[6] for row in turned_expected[2048:]]
+        angled_columns = standard_columns + ['angle_deg']
+        assert saved_csv(export([ordinary_id])) == (standard_columns, ordinary_expected)
+        assert saved_csv(export([turned_id])) == (angled_columns, turned_expected)
+        assert saved_csv(export([ordinary_id, turned_id])) == (
+            angled_columns, [row + [''] for row in ordinary_expected] + turned_expected,
+        )
+
+        header, rows = saved_csv(export([ordinary_id, turned_id], kind='raw_intensity'))
+        assert header == angled_columns
+        assert len(rows) == 12288
+        assert {tuple(row[i] for i in (0, 3, 4, 7)) for row in rows} == {
+            (ordinary_id, '0', frame, '') for frame in ('0', '1')
+        } | {(turned_id, '0', frame, angle) for frame in ('0', '1') for angle in ('17.0', '4.0')}
+        by_position = {(row[7], row[4], row[5]): int(row[6]) for row in rows if row[0] == turned_id}
+        for frame in acquisition.spectrum_snapshot(turned['id'], include_frames=True)['frames']:
+            if frame['phase'] == 'burn':
+                assert [by_position[str(float(frame['angle_deg'])), str(frame['frame_index']), str(i)]
+                        for i in range(2048)] == frame['points']
+
+        original = output / 'intensity.csv'
+        before = {path.name: path.read_bytes() for path in output.iterdir()}
+        missing = export([ordinary_id, empty_id], strategy='overwrite')
+        assert missing.status_code == 422, missing.text
+        assert missing.json()['detail']['code'] == 'postprocessing_export_empty'
+        assert missing.json()['detail']['details']['source_id'] == empty_id
+        with database.write() as db:
+            db.execute('DROP TRIGGER acquisition_turn_bands_no_delete')
+            db.execute('DELETE FROM acquisition_turn_bands WHERE sample_id=? AND turn_index=1', (turned['id'],))
+        corrupt = export([ordinary_id, turned_id], strategy='overwrite')
+        assert corrupt.status_code == 409, corrupt.text
+        assert corrupt.json()['detail']['code'] == 'postprocessing_mean_integrity_failed'
+        assert corrupt.json()['detail']['details']['source_id'] == turned_id
+        assert original.is_file()
+        assert {path.name: path.read_bytes() for path in output.iterdir()} == before
+
+    with database.read() as db:
+        assert db.execute('SELECT count(*) FROM postprocessing_exports').fetchone()[0] == len(receipts)
+        audit = [json.loads(row['details_json']) for row in db.execute(
+            "SELECT details_json FROM audit_events WHERE action='postprocessing.export' ORDER BY id"
+        )]
+    assert [(item['export_id'], item['sha256'], item['row_count']) for item in audit] == [
+        (receipt['id'], receipt['content_sha256'], receipt['report']['row_count']) for receipt in receipts
+    ]
 
 
 def test_sample_angle_controls_keep_a_partial_repeat_unpublished(tmp_path):

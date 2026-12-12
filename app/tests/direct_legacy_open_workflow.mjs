@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, expandMigrationSource } from './contract_browser_support.mjs'
 
 export async function checkDirectOpen(page, fixture, result, output) {
   const paths = fixture.open_paths
@@ -64,12 +64,13 @@ export async function checkDirectOpen(page, fixture, result, output) {
   assert.ok((await call(page,'/api/v1/methods')).some(item => item.id === methods.method_ids[0]))
   await page.screenshot({path:`${output}/methods.png`})
   mark('方法页直接打开真实方法库，自动读取同目录配置并保存方法')
-  const description = page.locator('.method-identity textarea')
-  const originalDescription = await description.inputValue()
-  await description.fill('direct-open-unsaved-draft')
+  const preExcitation = page.getByLabel('预激时间 (s)', { exact: true })
+  const original = await preExcitation.inputValue()
+  const draft = original === '4' ? '5' : '4'
+  await preExcitation.fill(draft)
   await open('methods',paths.mtd,'打开方法')
-  assert.equal(await description.inputValue(),'direct-open-unsaved-draft')
-  await description.fill(originalDescription)
+  assert.equal(await preExcitation.inputValue(),draft)
+  await preExcitation.fill(original)
   mark('打开方法保留当前未保存的方法编辑内容')
 
   await navigate(page,'analysis-tests','谱图查看','[data-testid="spectrum-viewer-page"]')
@@ -121,6 +122,9 @@ export async function checkDirectOpen(page, fixture, result, output) {
 
   await navigate(page,'tools','旧数据迁移','[data-testid="migration-workspace"]')
   await page.getByRole('tab',{name:'分析结果',exact:true}).click()
+  const migrationPanel = page.getByRole('tabpanel',{name:'分析结果',exact:true})
+  await migrationPanel.getByTestId('result-migration-report').waitFor()
+  await expandMigrationSource(migrationPanel)
   await open('batch-results',[paths.pdt,paths.dat],'批量迁移结果文件')
   await page.locator('[data-purpose="batch-results"] [role="status"]').filter({hasText:'2 个文件'}).waitFor()
   mark('迁移页面支持PDT和DAT多文件顺序批量迁移')

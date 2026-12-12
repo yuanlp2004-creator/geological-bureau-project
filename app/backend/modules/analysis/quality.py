@@ -11,6 +11,7 @@ from .errors import AnalysisError
 from .serialization import _json, _sha
 from .algorithms import repeat_statistics
 from .repository import AnalysisRepository
+from .rules import _qc_group_publishable
 from ..acquisition import AcquisitionService
 
 
@@ -32,15 +33,15 @@ class QualityService:
         frozen = json.loads(db.execute("SELECT input_snapshot_json FROM analysis_runs WHERE id=?", (run_id,)).fetchone()[0])
         numbered = frozen["samples"] if frozen.get("sample_numbering") else None
         latest: dict[int, sqlite3.Row] = {}
-        accepted: set[tuple[int, str]] = set()
-        # 按决定发生顺序回放；单次重复以最后决定为准，组级接受另行保存。
+        accepted: dict[tuple[int, str], int] = {}
+        # 只保留最后一次接受，与组内最后一次剔除或恢复比较。
         for decision in db.execute(
             "SELECT * FROM analysis_qc_decisions WHERE run_id=? ORDER BY id", (run_id,)
         ).fetchall():
             if decision["line_result_id"] is None:
                 if decision["action"] == "accept":
                     group = decision["sample_group_position"] if numbered is not None else decision["acquisition_task_id"]
-                    accepted.add((group, str(decision["line_id"])))
+                    accepted[(group, str(decision["line_id"]))] = int(decision['id'])
             else:
                 latest[int(decision["line_result_id"])] = decision
         rows = db.execute(
@@ -133,7 +134,9 @@ class QualityService:
                     "members": member_payload,
                     "statistics": stats,
                     "warnings": warnings,
-                    "warning_accepted": (group_id, line_id) in accepted,
+                    "warning_accepted": accepted.get((group_id, line_id), 0) > max(
+                        member['last_decision_id'] or 0 for member in member_payload
+                    ),
                 }
             )
         return groups
@@ -147,7 +150,7 @@ class QualityService:
                 "SELECT COALESCE(MAX(sequence),0)+1 FROM analysis_qc_snapshots WHERE run_id=?", (run_id,)
             ).fetchone()[0]
         )
-        publishable = bool(groups) and all(group["statistics"]["effective_count"] > 0 for group in groups)
+        publishable = bool(groups) and all(_qc_group_publishable(group) for group in groups)
         snapshot = {"sequence": sequence, "groups": groups, "publishable": publishable}
         cursor = db.execute(
             (
@@ -205,6 +208,18 @@ class QualityService:
                     raise AnalysisError(
                         "analysis_qc_accept_scope_invalid", "接受提示是组级操作，不能指定重复记录", status_code=422
                     )
+                if not group['statistics']['effective_count']:
+                    raise AnalysisError('analysis_qc_no_effective_repeat', '请恢复至少一次有效重复后再确认')
+                snapshot_id = request.get('qc_snapshot_id')
+                if snapshot_id is not None:
+                    reviewed = db.execute('SELECT groups_json FROM analysis_qc_snapshots WHERE run_id=? AND id=?',
+                                          (run_id, snapshot_id)).fetchone()
+                    if reviewed is None or not any(
+                        item['acquisition_task_id'] == task_id and item.get('sample_group_position') == group_position
+                        and item['members'] == group['members']
+                        for item in self.repository._line_qc_groups(reviewed, line_id)
+                    ):
+                        raise AnalysisError('analysis_qc_review_changed', '此组重复测量已变化，请重新读取并复核')
             else:
                 member = next((item for item in group["members"] if item["line_result_id"] == line_result_id), None)
                 if member is None:
@@ -245,6 +260,7 @@ class QualityService:
                     "decision_id": int(cursor.lastrowid),
                     "qc_snapshot_id": snapshot_id,
                     "acquisition_task_id": task_id,
+                    "sample_group_position": group_position,
                     "line_id": line_id,
                     "line_result_id": line_result_id,
                     "reason": reason,

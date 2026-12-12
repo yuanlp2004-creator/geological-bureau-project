@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { expandMigrationSource } from './contract_browser_support.mjs'
 assert.equal(process.env.QA_ISOLATED, '1')
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
 const browser = process.env.QA_CDP
@@ -84,10 +85,6 @@ try {
 
   const source = process.env.QA_SOURCE_DIR
   assert.ok(source)
-  page.on('dialog', async (dialog) => {
-    assert.ok(/^确认把本次/.test(dialog.message()))
-    await dialog.accept()
-  })
   await navigate('migration')
   for (const [label, endpoint, file] of [
     ['方法与配置', 'legacy-migration', 'runtime-DIRECT.MTD'],
@@ -96,6 +93,8 @@ try {
   ]) {
     await page.getByRole('tab', { name: label, exact: true }).click()
     const panel = page.getByRole('tabpanel', { name: label, exact: true })
+    await page.waitForLoadState('networkidle')
+    await expandMigrationSource(panel)
     if (endpoint !== 'result-migration') await panel.getByText('Jet 读取器就绪', { exact: true }).waitFor()
     const input =
       endpoint === 'legacy-migration'
@@ -129,10 +128,14 @@ try {
     }
     await page.getByRole('button', { name: '原子提交', exact: true }).waitFor()
     await capture(`${endpoint}-staged`)
-    const [committed] = await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith(`/${endpoint}/commit`) && r.request().method() === 'POST'),
-      page.getByRole('button', { name: '原子提交', exact: true }).click()
-    ])
+    const response = page.waitForResponse((r) => r.url().endsWith(`/${endpoint}/commit`) && r.request().method() === 'POST')
+    await page.getByRole('button', { name: '原子提交', exact: true }).click()
+    if (endpoint !== 'result-migration') {
+      const dialog = page.getByRole('alertdialog')
+      assert.match(await dialog.textContent(), /确认把本次/)
+      await dialog.getByRole('button', { name: '提交', exact: true }).click()
+    }
+    const committed = await response
     assert.ok(committed.ok(), await committed.text())
     await capture(`${endpoint}-committed`)
   }

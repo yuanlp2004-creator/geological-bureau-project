@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { call, navigate } from './contract_browser_support.mjs'
 
-export async function prepareContinuousCaptureMethod(page) {
+export async function prepareContinuousCaptureMethod(page, storageMode = 'averaged') {
   const profiles = await call(page, '/api/v1/devices/profiles')
   await call(page, '/api/v1/devices/current', { profile_id: profiles.find(profile => profile.transport === 'simulator').id }, 'PUT')
   const method = await call(page, '/api/v1/methods', { name: '连续摄谱 QA', conditions: {
     selected_ccds: [0], exposure_mode: 'simple_mean', frame_count: 2, dark_frame_count: 0,
-    angle_exposures: [{ angle_deg: 4, storage_mode: 'averaged', start_frame: 1, end_frame: 2 }],
+    angle_exposures: [{ angle_deg: 4, storage_mode: storageMode, start_frame: 1, end_frame: 2 }],
   } })
   const line = JSON.parse(await readFile(new URL('./fixtures/station17-line.json', import.meta.url), 'utf8'))
   await call(page, `/api/v1/methods/${method.id}/lines`, line)
@@ -15,7 +15,7 @@ export async function prepareContinuousCaptureMethod(page) {
   const ids = draft.version.lines.map(item => item.id)
   assert.equal(ids.length, 2)
   await call(page, `/api/v1/methods/${method.id}`, { conditions: {
-    angle_exposures: [4, 17].map((angle_deg, index) => ({ angle_deg, storage_mode: 'averaged', start_frame: 1, end_frame: 2,
+    angle_exposures: [4, 17].map((angle_deg, index) => ({ angle_deg, storage_mode: storageMode, start_frame: 1, end_frame: 2,
       ccd_indices: [0], dispersion_calibration_id: draft.version.conditions.dispersion_calibration_id, line_ids: [ids[index]] })),
   } }, 'PATCH')
   await call(page, `/api/v1/methods/${method.id}/publish`, {})

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { call, navigate } from './contract_browser_support.mjs'
+import { calibrateOperatorDesk, call, navigate } from './contract_browser_support.mjs'
 import { waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 export async function checkAnalysisOptions(page, checks, fixture) {
@@ -67,8 +67,35 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await action('曲线与分析结果')
     await host.getByRole('heading', { name: '标准曲线', exact: true }).waitFor()
     assert.equal(requests, 0, 'opening existing analysis and curves does not read candidates')
-    await host.getByRole('button', { name: '返回谱图', exact: true }).click()
+    await host.locator('.analysis-inline-review-header').getByRole('button', { name: '关闭', exact: true }).click()
     checks.push('已有分析批次、谱图和标准曲线正常显示，全程无分析候选请求')
+
+    const groupedDetailsUrl = '**/api/v1/analyses/runs/' + fixture.grouped_run_id
+    let releaseDetails
+    const detailsGate = new Promise(resolve => { releaseDetails = resolve })
+    const holdDetails = async route => {
+      await detailsGate
+      await route.continue()
+    }
+    await page.route(groupedDetailsUrl, holdDetails)
+    try {
+      const started = page.waitForRequest(groupedDetailsUrl)
+      await batch.selectOption(String(fixture.grouped_run_id))
+      await started
+      await host.getByRole('button', { name: '关闭样品分析', exact: true }).click()
+      assert.equal(await batch.inputValue(), '')
+      const reply = page.waitForResponse(groupedDetailsUrl)
+      releaseDetails()
+      await (await reply).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.equal(await batch.inputValue(), '', 'late detail cannot reopen a closed analysis run')
+    } finally {
+      releaseDetails()
+      await page.unroute(groupedDetailsUrl, holdDetails)
+    }
+    await batch.selectOption(String(fixture.run_id))
+    await waitForSpectrumInk(plot)
+    checks.push('closing a batch discards its late response and leaves another batch selectable')
 
     const firstRequest = holdOptions()
     await action('建立分析运行')
@@ -108,6 +135,7 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await host.getByRole('button', { name: '开始测量', exact: true }).waitFor()
     if (await batch.inputValue() !== String(created.id)) await batch.selectOption(String(created.id))
     assert.equal(requests, 3, 'opening a previously created draft does not load options')
+    await calibrateOperatorDesk(page, host)
     await host.getByRole('button', { name: '开始测量', exact: true }).click()
     const calculation = page.getByRole('dialog', { name: '分析计算', exact: true })
     await calculation.waitFor()
@@ -121,7 +149,7 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     assert.equal((await call(page, `/api/v1/analyses/runs/${created.id}`)).status, 'completed')
     checks.push('已有草稿独立打开，测量按需读取设置，分析计算显示保存的默认值并确认进入标准曲线')
 
-    await host.getByRole('button', { name: '返回谱图', exact: true }).click()
+    await host.locator('.analysis-inline-review-header').getByRole('button', { name: '关闭', exact: true }).click()
     const leavingRequest = holdOptions()
     await action('建立分析运行')
     await leavingRequest

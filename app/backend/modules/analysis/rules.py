@@ -1,18 +1,69 @@
 from __future__ import annotations
 from typing import Any
 from ..methods.units import unit_scale
-from ..spectral_lines import canonical_lines
+from ..spectral_lines import canonical_lines, exposure_interval
+from .errors import AnalysisError
 
 
-def _operational_lines(payload: dict[str, Any]) -> list[dict[str, Any]]:
+LEGACY_MAX_EXTRA_INTERVALS = 20
+
+
+def _qc_group_publishable(group: dict[str, Any]) -> bool:
+    return group['statistics']['effective_count'] > 0 and (
+        not group['warnings'] or group['warning_accepted']
+    )
+
+
+def _operational_lines(payload: dict[str, Any], *, legacy_line_map: str | None = None) -> list[dict[str, Any]]:
+    conditions = payload.get("conditions", {})
     lines = [
-        line for line in canonical_lines(payload.get("lines"), payload.get("conditions", {})) if line.get("enabled")
+        line for line in canonical_lines(payload.get("lines"), conditions) if line.get("enabled")
     ]
+    if legacy_line_map:
+        lines.sort(key=lambda line: (line["line_type"] != "baseline", line["wavelength_nm"]))
+        if legacy_line_map == "exposure_intervals":
+            lines = _legacy_interval_lines(lines, conditions)
+        else:
+            lines = [{**line, "legacy_map_order": index} for index, line in enumerate(lines)]
     return (
         [line for line in lines if line.get("line_type") == "baseline"]
         + [line for line in lines if line.get("line_type") in {"positioning", "internal_standard"}]
         + [line for line in lines if line.get("line_type") == "analysis"]
     )
+
+
+def _legacy_interval_lines(lines: list[dict[str, Any]], conditions: dict[str, Any]) -> list[dict[str, Any]]:
+    requested = {}
+    for line in lines:
+        if line.get("internal_standard_mode") == "line":
+            interval = exposure_interval(line, conditions)
+            requested.setdefault(str(line["internal_standard_line_id"]), {})[interval] = None
+    mapped = []
+    internal_ids = {}
+    for line in lines:
+        line_id = str(line["id"])
+        if line["line_type"] != "internal_standard":
+            mapped.append({**line, "legacy_map_order": len(mapped)})
+            continue
+        own_interval = exposure_interval(line, conditions)
+        for interval in dict.fromkeys([own_interval, *requested.get(line_id, {})]):
+            start, end = interval
+            mapped_id = line_id if interval == own_interval else f"{line_id}@{start}-{end}"
+            internal_ids[line_id, interval] = mapped_id
+            mapped.append({**line, "id": mapped_id, "source_line_id": line_id,
+                           "exposure_start_frame": start, "exposure_end_frame": end,
+                           "legacy_map_order": len(mapped)})
+    for line in mapped:
+        if line.get("internal_standard_mode") == "line":
+            target = str(line["internal_standard_line_id"]), exposure_interval(line, conditions)
+            if target in internal_ids:
+                line["internal_standard_line_id"] = internal_ids[target]
+                line["legacy_mapped_internal"] = True
+    extra = len(mapped) - len(lines)
+    if extra > LEGACY_MAX_EXTRA_INTERVALS:
+        raise AnalysisError("analysis_legacy_interval_count", "内标谱线的额外曝光区间超过 20 个",
+                            details={"extra_intervals": extra, "maximum": LEGACY_MAX_EXTRA_INTERVALS})
+    return mapped
 
 
 def _analysis_lines(payload: dict[str, Any]) -> list[dict[str, Any]]:

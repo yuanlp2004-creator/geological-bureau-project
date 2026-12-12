@@ -490,7 +490,8 @@
       "audit_actions": [
         "spectrum.view",
         "spectrum.export",
-        "spectrum.print"
+        "spectrum.print",
+        "spectrum.sample_numbers.save"
       ],
       "dependencies": [
         "core",
@@ -498,7 +499,8 @@
         "spectrum-migration",
         "result-migration",
         "acquisition",
-        "methods"
+        "methods",
+        "sample-queues"
       ],
       "capabilities": [
         "published-spectrum-query",
@@ -508,7 +510,8 @@
         "print-visible-range",
         "point-integration-details",
         "view-only-peak-calibration",
-        "ccd-grayscale-physical-print"
+        "ccd-grayscale-physical-print",
+        "view-sample-numbering"
       ],
       "navigation_entries": [
         {
@@ -529,7 +532,8 @@
       ],
       "diagnostic_path": "/api/v1/spectra/records?limit=1",
       "diagnostic_tables": [
-        "spectrum_bands"
+        "spectrum_bands",
+        "spectrum_viewer_sample_numbers"
       ],
       "diagnostic_response": "list",
       "diagnostic_note": ""
@@ -583,33 +587,33 @@
       ],
       "navigation_entries": [
         {
-          "key": "tools.device-connection",
-          "group": "tools",
-          "section_label": "设备与光学校准",
-          "label": "设备连接",
-          "description": "Windows 蓝牙配对、COM口选择与连接状态",
-          "page": "acquisition",
-          "order": 9,
-          "required_any": [
-            "devices.read"
-          ],
-          "view": "connection",
-          "status": "normal",
-          "required_context": "none"
-        },
-        {
           "key": "tools.devices",
           "group": "tools",
           "section_label": "设备与光学校准",
-          "label": "设备调试",
-          "description": "软件参数、设备参数与调试对中",
+          "label": "设备连接",
+          "description": "选择通讯口，测试连接并设置参数",
           "page": "acquisition",
           "order": 10,
           "required_any": [
             "devices.read",
             "settings.read"
           ],
-          "view": null,
+          "view": "device",
+          "status": "normal",
+          "required_context": "none"
+        },
+        {
+          "key": "tools.alignment",
+          "group": "tools",
+          "section_label": "设备与光学校准",
+          "label": "调试对中",
+          "description": "切换转角，观察 CCD 实时谱图",
+          "page": "acquisition",
+          "order": 20,
+          "required_any": [
+            "devices.read"
+          ],
+          "view": "alignment",
           "status": "normal",
           "required_context": "none"
         }
@@ -688,7 +692,7 @@
           "group": "analysis-tests",
           "section_label": "摄谱与校准",
           "label": "色散摄谱",
-          "description": "采集、显示并保存色散谱图",
+          "description": "采集谱图，用于色散校准",
           "page": "dispersion",
           "order": 20,
           "required_any": [
@@ -788,7 +792,7 @@
           "group": "analysis-tests",
           "section_label": "摄谱与校准",
           "label": "蒸发摄谱",
-          "description": "采集、显示并保存蒸发全时数据",
+          "description": "逐帧采集谱图，记录蒸发过程",
           "page": "evaporation-acquisition",
           "order": 29,
           "required_any": [
@@ -803,7 +807,7 @@
           "group": "analysis-tests",
           "section_label": "摄谱与校准",
           "label": "样品摄谱",
-          "description": "按方法采集样品、队列与重复测量",
+          "description": "按样号和重复次数采集样品谱图",
           "page": "sample-acquisition",
           "order": 30,
           "required_any": [

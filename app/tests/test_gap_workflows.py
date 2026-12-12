@@ -49,7 +49,7 @@ def test_report_fixed_precision_preserves_raw_value(tmp_path, places, expected):
     assert report_table(legacy)[1][0] == 1.234567
 
 
-def _source_and_layout(database):
+def _source_and_layout(database, *, analysis_input=False):
     with database.write() as db:
         source = dict(db.execute("SELECT * FROM spectrum_bands WHERE id=1").fetchone())
         geometry = json.loads(source["layout_json"])
@@ -61,6 +61,11 @@ def _source_and_layout(database):
             ccd_indices_json=json.dumps(geometry["ccd_indices"]),
             gap_points_json=json.dumps(geometry["gap_points"]),
         )
+        if analysis_input:
+            # This eight-point test CCD still needs a physically valid legacy drift margin.
+            layout['point_width'] = geometry['point_width'] = 150.0
+            geometry['ws_cof'] = [0.0, 1.0, -250.0, 1.0, 0.0, 100.0]
+            source['layout_json'] = json.dumps(geometry)
         layout_id = db.execute(
             f"INSERT INTO ccd_layouts ({','.join(layout)}) VALUES ({','.join('?' for _ in layout)})",
             list(layout.values()),
@@ -115,7 +120,7 @@ def test_wdt_manual_calibration_catalogue_and_atomic_audit(tmp_path):
 
 def test_legacy_sample_adapter_preserves_means_and_rejects_method_mismatch(tmp_path):
     database = seed_database(tmp_path / "legacy.sqlite3")
-    source, geometry, layout_id = _source_and_layout(database)
+    source, geometry, layout_id = _source_and_layout(database, analysis_input=True)
     now = utc_now()
     with database.write() as db:
         calibration = db.execute(
@@ -178,7 +183,7 @@ def test_legacy_sample_adapter_preserves_means_and_rejects_method_mismatch(tmp_p
 @pytest.mark.parametrize("source_name,expected", [("S0", "S1"), ("S9", "S10")])
 def test_migrated_standard_indices_keep_original_name(tmp_path, source_name, expected):
     database = seed_database(tmp_path / "names.sqlite3")
-    source, geometry, layout_id = _source_and_layout(database)
+    source, geometry, layout_id = _source_and_layout(database, analysis_input=True)
     now = utc_now()
     with database.write() as db:
         calibration = db.execute(

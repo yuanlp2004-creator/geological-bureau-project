@@ -21,6 +21,7 @@ from ..auth import Session
 from ..modules.postprocessing import PostProcessingError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -71,10 +72,8 @@ def full_time_options(_: Session = Depends(require_permission('postprocessing.re
 @router.post('/api/v1/postprocessing/full-time/export', tags=['postprocessing'])
 def export_full_time(payload: FullTimeExportRequest, session: Session = Depends(require_permission('postprocessing.export')),
                      *, runtime: Runtime = Depends(get_runtime)) -> Response:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         content = runtime.postprocessing_service().full_time.export(payload.model_dump(), session.user_id)
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
     return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition': 'attachment; filename="full-time.xlsx"'})
 
@@ -91,23 +90,19 @@ def prepared_import_options(source_sha256: str | None = Query(default=None, max_
 def import_prepared_records(payload: PreparedImportRequest,
                             session: Session = Depends(require_permission('postprocessing.write')),
                             runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         source_field = 'source_sha256' if payload.source_task_id is not None else 'source_task_id'
         return runtime.postprocessing_service().prepared.import_records(
             payload.model_dump(exclude={source_field}), session.user_id)
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
 
 
 @router.post('/api/v1/postprocessing/prepared-dispersion', tags=['postprocessing'])
 def save_prepared_dispersion(payload: PreparedDispersionRequest,
                             session: Session = Depends(require_permission('postprocessing.write')),
                             runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         return runtime.postprocessing_service().prepared.save_dispersion(
             payload.source_sha256, payload.expected_method_version_id, session.user_id)
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
 
 
 @router.get("/api/v1/postprocessing/edt-records", tags=["postprocessing"])
@@ -136,10 +131,8 @@ def get_recalculation_curve(
     _: Session = Depends(require_permission("postprocessing.read")),
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         return runtime.postprocessing_service().recalculation_curve(snapshot_id)
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
 
 
 @router.post("/api/v1/postprocessing/recalculation-curves/{snapshot_id}/fit", tags=["postprocessing"])
@@ -149,10 +142,8 @@ def fit_recalculation_curve(
     _: Session = Depends(require_permission("postprocessing.execute")),
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         return runtime.postprocessing_service().recalculation_curve(snapshot_id, payload.model_dump())
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
 
 
 @router.get("/api/v1/postprocessing/raw/{record_id}/interval", tags=["postprocessing"])
@@ -166,12 +157,10 @@ def get_postprocessing_interval(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         result = runtime.postprocessing_service().interval(
             record_id, ccd=ccd, start_frame=start_frame, end_frame=end_frame, phase=phase
         )
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
     with runtime.database.write() as db:
         db.execute(
             (
@@ -204,10 +193,8 @@ def convert_postprocessing_edt(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         return runtime.postprocessing_service().convert_edt(payload.model_dump(), session.user_id)
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
 
 
 @router.get("/api/v1/postprocessing/conversions", tags=["postprocessing"])
@@ -227,10 +214,8 @@ def recalculate_postprocessing(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         return runtime.postprocessing_service().recalculate(payload.model_dump(), session.user_id)
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
 
 
 @router.get("/api/v1/postprocessing/recalculations", tags=["postprocessing"])
@@ -250,10 +235,8 @@ def export_postprocessing_matrix(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    try:
+    with translate_errors(PostProcessingError, postprocessing_error):
         return runtime.postprocessing_service().export(payload.model_dump(), session.user_id)
-    except PostProcessingError as exc:
-        raise postprocessing_error(exc) from exc
 
 
 @router.get("/api/v1/postprocessing/exports", tags=["postprocessing"])

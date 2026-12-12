@@ -17,6 +17,7 @@ type CommonProps = Omit<
   max?: number | string
   step?: number | string
   stepWithArrows?: boolean
+  commitOnChange?: boolean
 }
 
 type RequiredNumericInputProps = CommonProps & {
@@ -57,11 +58,13 @@ export function NumericInput(props: NumericInputProps) {
     max,
     step,
     stepWithArrows,
+    commitOnChange = true,
     required = true,
     className,
     onBlur,
     onFocus,
     onKeyDown,
+    'aria-invalid': invalid,
     'aria-describedby': describedBy,
     ...inputProps
   } = props
@@ -153,18 +156,22 @@ export function NumericInput(props: NumericInputProps) {
         className={[className, 'numeric-input', errorVisible ? 'numeric-input-invalid' : ''].filter(Boolean).join(' ')}
         value={text}
         required={required}
-        aria-invalid={Boolean(errorVisible)}
+        aria-invalid={errorVisible ? true : invalid ?? false}
         aria-describedby={[describedBy, errorVisible ? errorId : null].filter(Boolean).join(' ') || undefined}
         data-numeric-input="true"
         onFocus={handleFocus}
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
+        onInvalid={event => {
+          setTouched(true)
+          inputProps.onInvalid?.(event)
+        }}
         onChange={(event) => {
           const nextText = event.target.value
           if (!PARTIAL_NUMBER.test(nextText.trim())) return
           setText(nextText)
           const result = applyValidity(nextText, false)
-          if (!result.message && result.value !== null) (onValueChange as (next: number) => void)(result.value)
+          if (commitOnChange && !result.message && result.value !== null) (onValueChange as (next: number) => void)(result.value)
         }}
       />
       {errorVisible && (

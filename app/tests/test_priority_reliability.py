@@ -2,41 +2,36 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
-from types import SimpleNamespace
 import sys
 import tempfile
 
 import pytest
-from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.api.acquisition import create_acquisition_task, rename_acquisition_sample, step_acquisition_task
 from backend.db import Database
 from backend.modules.acquisition import AcquisitionError, AcquisitionService
 from backend.modules.sample_queues import SampleQueueError
 from backend.modules.reports import ReportError, ReportService
 from backend.modules.postprocessing.exporting import ExportService
 from backend.modules.postprocessing.errors import PostProcessingError
-from backend.schemas.acquisition import AcquisitionTaskCreate, AcquisitionRename
+from tests.test_methods import method_client
 
 
-@pytest.mark.parametrize('endpoint', ['create', 'rename', 'step'])
-def test_queue_errors_keep_api_status_and_details(endpoint):
-    def fail(*args):
+@pytest.mark.parametrize(('operation', 'path', 'payload'), [
+    pytest.param('create_task', '/api/v1/acquisitions/tasks', {'task_kind': 'sample', 'name': 'test'}, id='create'),
+    pytest.param('rename', '/api/v1/acquisitions/tasks/1/samples/1/rename', {'post_name': 'test'}, id='rename'),
+    pytest.param('step', '/api/v1/acquisitions/tasks/1/step?single_repeat=true', None, id='step'),
+])
+def test_queue_errors_keep_api_status_and_details(method_client, monkeypatch, operation, path, payload):
+    client, runtime, headers = method_client
+
+    def fail(*args, **kwargs):
         raise SampleQueueError('queue_item_not_found', 'missing', status_code=404, details={'id': 7})
-    service = SimpleNamespace(create_task=fail, rename=fail, step=fail)
-    runtime = SimpleNamespace(acquisition_service=lambda: service)
-    session = SimpleNamespace(user_id=1)
-    with pytest.raises(HTTPException) as caught:
-        if endpoint == 'create':
-            create_acquisition_task(AcquisitionTaskCreate(task_kind='sample', name='test'), session, runtime=runtime)
-        elif endpoint == 'rename':
-            rename_acquisition_sample(1, 1, AcquisitionRename(post_name='test'), session, runtime=runtime)
-        else:
-            step_acquisition_task(1, session, runtime=runtime)
-    assert caught.value.status_code == 404
-    assert caught.value.detail['code'] == 'queue_item_not_found'
-    assert caught.value.detail['details'] == {'id': 7}
+
+    monkeypatch.setattr(runtime.acquisition_service(), operation, fail)
+    response = client.post(path, headers=headers, json=payload)
+    assert response.status_code == 404, response.text
+    assert response.json()['detail'] == {'code': 'queue_item_not_found', 'message': 'missing', 'details': {'id': 7}}
 
 
 @pytest.mark.parametrize('operation', ['start', 'step', 'pause', 'resume', 'stop'])
@@ -44,8 +39,9 @@ def test_acquisition_control_is_exclusive_and_releases_after_error(tmp_path, mon
     database = Database(tmp_path / 'control.sqlite3')
     database.initialize()
     service = AcquisitionService(database)
-    task = service.create_task({'task_kind': 'sample', 'name': 'control', 'burn_frame_count': 3,
-                                'dark_frame_count': 0, 'pre_excitation_seconds': 0})
+    capture = {'task_kind': 'sample', 'name': 'control', 'burn_frame_count': 3,
+               'dark_frame_count': 0, 'pre_excitation_seconds': 0}
+    task = service.create_task(capture)
     service.start(task['id'])
     entered, release = Event(), Event()
     original = service.repository._context
@@ -67,12 +63,27 @@ def test_acquisition_control_is_exclusive_and_releases_after_error(tmp_path, mon
             # A different task must not share the command lock.
             with pytest.raises(AcquisitionError) as missing:
                 service.step(999999)
-            assert missing.value.code != 'acquisition_task_busy'
+            assert missing.value.code == 'acquisition_task_not_found'
+            assert missing.value.status_code == 404
         finally:
             release.set()
         with pytest.raises(AcquisitionError, match='test failure'):
             future.result()
-    assert service.step(task['id'])['status'] == 'burn'
+    failed = service.get_task(task['id'])
+    assert failed['status'] == 'failed' and failed['failure_code'] == 'injected_failure'
+    assert failed['result_sha256'] is None
+    assert failed['samples'][0]['status'] == 'failed' and failed['samples'][0]['bands'] == []
+
+    with pytest.raises(AcquisitionError) as rejected:
+        service.step(task['id'])
+    assert rejected.value.code == 'acquisition_task_not_running'
+    assert rejected.value.status_code == 409
+    assert rejected.value.details == {'status': 'failed'}
+
+    new_task = service.create_task(capture)
+    service.start(new_task['id'])
+    assert service.step(new_task['id'])['status'] == 'burn'
+    assert service.stop(new_task['id'])['status'] == 'stopped'
 
 
 @pytest.mark.parametrize('writer', [ReportService._atomic, ExportService._atomic_write])

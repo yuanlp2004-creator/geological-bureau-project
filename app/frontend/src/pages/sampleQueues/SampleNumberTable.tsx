@@ -12,7 +12,7 @@ import { samplePasteCells, useSampleGrid, type SampleCell } from '../../componen
 const ROW_HEADING_WIDTH = 28
 const CHARACTER_WIDTH = 7.2
 
-export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, onPaste, onEditingChange, busy, initialSelectedId, onSelectionChange, methodStandardNames }: {
+export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, onPaste, onEditingChange, busy, initialSelectedId, onSelectionChange, methodStandardNames, standalone }: {
   items: SampleQueueItem[]
   nameLength: 10 | 12 | 20
   onDelete: (id: number) => Promise<void>
@@ -23,6 +23,7 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
   initialSelectedId?: number
   onSelectionChange?: (id:number|null)=>void
   methodStandardNames: ReadonlySet<string>
+  standalone: boolean
 }) {
   const [pageAnchor, setPageAnchor] = useState(Math.max(0,items.findIndex(item=>item.id===initialSelectedId)))
   const [columns, setColumns] = useState(1)
@@ -74,6 +75,7 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
     canSelect: cell => cell.row >= 0 && cell.row < ROWS && cell.column >= 0 && cell.column < columns && positionFor(cell) < MAX_ITEMS,
     onActivate: cell => {
       const position = positionFor(cell)
+      if (standalone) setPageAnchor(position)
       setSelection({ id: items[position]?.id ?? null, position })
       setEditError('')
     },
@@ -169,6 +171,10 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
     setSelection({ id: null, position: next * pageSize })
     grid.clearRange()
     setEditError('')
+    if (standalone && scrollRef.current) {
+      scrollRef.current.scrollTop = 0
+      scrollRef.current.focus({ preventScroll: true })
+    }
   }
 
   return <div className="sample-number-sheet" data-name-length={nameLength} data-rows={ROWS}

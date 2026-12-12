@@ -1,6 +1,6 @@
 /* Button-opened windows use their own layout, independent of dock/sidebar widths. */
 :root .app-shell dialog:is(.legacy-task-details, .spectrum-observer-dialog, .viewer-operation-dialog,
-  .spectroscopy-task-dialog, .device-debug-evidence, .method-open-dialog, .help-image-dialog) {
+  .spectroscopy-task-dialog, .device-debug-evidence, .method-open-dialog, .help-image-dialog, .action-confirmation) {
   box-sizing: border-box;
   min-width: 0;
   max-width: calc(100vw - 32px);
@@ -14,7 +14,7 @@
   line-height: 1.6;
 }
 :root .app-shell dialog:not([open]) { display: none; }
-:root .app-shell dialog:is(.legacy-task-details, .spectrum-observer-dialog) {
+:root .app-shell dialog:is(.legacy-task-details, .spectrum-observer-dialog, .action-confirmation) {
   width: min(780px, calc(100vw - 32px));
   padding: 20px;
   border: 1px solid var(--line);
@@ -52,6 +52,12 @@
 :root .app-shell dialog :is(p, dd, output, .auth-error, .field-help) { overflow-wrap: anywhere; }
 :root .app-shell dialog :is(.viewer-dialog-actions, .analysis-actions, .line-actions, footer) { flex-wrap: wrap; }
 :root .app-shell dialog :is(.table-scroll, .dispersion-line-table, .viewer-frame-table) { min-width: 0; max-width: 100%; overflow: auto; }
+
+:root .app-shell dialog.action-confirmation { width: 420px; }
+.action-confirmation > header h2 { display: flex; align-items: center; gap: 9px; }
+.action-confirmation > header h2 svg { flex: none; color: var(--ui-warning); }
+.action-confirmation > p { margin: 0; }
+.action-confirmation > footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 
 :root .app-shell dialog.legacy-task-details .spectroscopy-setup { padding: 0; max-height: none; overflow: visible; }
 :root .app-shell dialog.legacy-task-details .spectroscopy-task-summary { display: grid; gap: 10px; margin: 0; }
@@ -134,7 +140,6 @@
 .report-preview-tools .report-format-actions { margin: 0; }
 .report-preview-tools .field { min-width: 0; }
 .report-preview-tools select { max-width: min(300px, 65vw); }
-.report-technical-details { overflow-wrap: anywhere; }
 @media (max-width: 700px) {
   :root .app-shell dialog.legacy-task-details .spectroscopy-task-summary > div { grid-template-columns: 124px minmax(0, 1fr); gap: 8px; }
   :root .app-shell dialog.legacy-task-details .task-details-progress { grid-template-columns: minmax(0, 1fr); }

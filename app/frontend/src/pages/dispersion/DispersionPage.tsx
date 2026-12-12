@@ -2,7 +2,7 @@ import { activeCaptureTask, captureActivity, checkCaptureShutdown, ensureCapture
 import { PageFileActions } from '../../components/PageFileActions'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
-import { confirmAction } from '../../platform/dialogs'
+import { useConfirmation } from '../../components/ActionConfirmation'
 import {
   RefreshCw
 } from 'lucide-react'
@@ -15,16 +15,18 @@ import {
   type MethodRecord
 } from '../../api'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
+import { useFormFeedback } from '../../components/FormFeedback'
 import { ExposureIntervalInput } from '../../components/ExposureIntervalInput'
 import { TaskLayout } from '../../layout/TaskLayout'
 import { DispersionCurveDialog } from './DispersionCurveDialog'
 import { DispersionMonitor } from './DispersionMonitor'
 import { DispersionSetup } from './DispersionSetup'
-import { Props, runningStates, statusLabels } from './dispersionView'
+import { minDispersionFitLines, Props, runningStates, statusLabels } from './dispersionView'
 import { useSpectroscopySession, type SpectroscopyMode } from '../acquisition/spectroscopySession'
 import { SpectroscopyTaskDialog } from '../acquisition/SpectroscopyTaskDialog'
 import { captureTaskPresentation, SpectroscopyTaskList } from '../acquisition/SpectroscopyTaskList'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
+import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { LegacyViewingDesk } from '../../components/LegacyViewingDesk'
 import { CaptureLineBar } from '../acquisition/CaptureLineBar'
 import { captureAngleName, CaptureTurnPages, groupedCaptureTasks, updateCaptureTask } from '../acquisition/CaptureTurnPages'
@@ -48,6 +50,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   view?: 'capture' | 'curve'
   visible?: boolean
 }) {
+  const confirm = useConfirmation()
   const recovery = useMemo(() => ({ owner, read: async () => {
     for (let offset = 0; ; offset += 200) {
       const tasks = await api.dispersionTasks(token, 200, offset)
@@ -62,7 +65,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const [active, setActive] = useState<DispersionTask | null>(null)
   const [screen, setScreen] = useState<'tasks' | 'capture'>('tasks')
   const [createOpen, setCreateOpen] = useState(false)
+  const [bandDrafts, setBandDrafts] = useState<Record<number, string>>({})
   const [processingOpen, setProcessingOpen] = useState(false)
+  const shortcuts = useRef<HTMLDivElement>(null)
+  useButtonShortcuts(shortcuts, visible && (view === 'curve' || screen === 'capture'))
   const [detailDock, setDetailDock] = useState<HTMLElement | null>(null)
   useEffect(() => setProcessingOpen(false), [active?.id])
   const [versionsOpen, setVersionsOpen] = useState(false)
@@ -70,7 +76,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const fileMenu = useContextMenu<null>()
   const lineMenu = useContextMenu<{ taskId: number; lineId: number }>()
   const [prioritizeLine,setPrioritizeLine] = useState(true)
-  const [createError, setCreateError] = useState<string | null>(null)
+  const createFeedback = useFormFeedback()
   useLayoutEffect(() => {
     onCaptureChange?.('dispersion', view === 'capture' && screen === 'capture')
   }, [view, screen, onCaptureChange])
@@ -87,10 +93,12 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const [selectedCcd, setSelectedCcd] = useState(0)
   const [targetPoint,setTargetPoint]=useState<{ccd:number;point:number}|null>(null)
   useEffect(()=>setTargetPoint(null),[active?.id])
-  const [exposure, setExposure] = useState({ start: 1, end: 1 })
+  const [selectedExposure, setSelectedExposure] = useState<{ taskId: number; start: number; end: number } | null>(null)
   const [showCurveLines,setShowCurveLines]=useState(true)
   const availableViewFrames = active?.condition.source_record_id ? active.frame_count : active?.burn_frames_captured ?? 0
-  useEffect(() => { setExposure({ start: 1, end: Math.max(1, availableViewFrames) }) }, [active?.id])
+  const exposure = selectedExposure && selectedExposure.taskId === active?.id && selectedExposure.end <= availableViewFrames
+    ? selectedExposure : { start: 1, end: Math.max(1, availableViewFrames) }
+  useEffect(() => { setSelectedExposure(null) }, [active?.id])
   useEffect(() => {
     setManualLine(current => active?.lines.some(line => line.id === current && line.ccd_index === selectedCcd) ? current : null)
   }, [active?.id, active?.lines, selectedCcd])
@@ -132,7 +140,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     setTasks(items => updateCaptureTask(items, task))
   }
   const perform = async (work: (token: OperationToken | null) => Promise<DispersionTask | undefined>, message = '',
-    command?: Omit<HardwareOperation, 'owner'>) => {
+    command?: Omit<HardwareOperation, 'owner'>, reportError?: (error: unknown) => void) => {
     if (operation.current) {
       onToast('上一操作仍在完成，请稍后重试')
       return
@@ -164,7 +172,8 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       else if (valid()) hardwareLockStore.observeFailure(token, observation, error, recovery)
       if (valid()) {
         setAutoRun(false)
-        onToast(error instanceof Error ? error.message : '色散操作失败')
+        if (reportError) reportError(error)
+        else onToast(error instanceof Error ? error.message : '色散操作失败')
       }
     } finally {
       if (operation.current === pending) operation.current = null
@@ -280,8 +289,6 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     return () => window.clearTimeout(timer)
   }, [active, autoRun, busy, token, view, visible])
 
-  const currentCcd =
-    active?.last_event?.ccds.find((item) => item.ccd_index === selectedCcd) ?? active?.last_event?.ccds[0]
   const latestCalibration = active?.calibrations.find(item => item.state === 'published' && !item.archived) ?? null
 
   const openCreate = async () => {
@@ -300,33 +307,30 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       const now = new Date()
       setCurveName(`${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}`)
     }
-    setCreateError(null); setCreateOpen(true)
+    createFeedback.clear(); setCreateOpen(true)
   }
   const createTask = async () => {
     if (runningTask) return onToast('当前任务尚未结束，请先完成或停止摄谱')
     if (!canWrite || busy || !curveName.trim()) return
-    if (!reportInvalidNumericInput(document.querySelector('.dispersion-setup'))) return onToast('请先修正采集参数')
-    setCreateError(null)
-    const created = await perform(async hardware => {
-      try {
-        if (!hardware) return
-        return await api.createDispersionSession(token, { name: curveName, frame_count: frameCount,
+    if (!reportInvalidNumericInput(document.querySelector('.dispersion-setup'))) return
+    createFeedback.clear()
+    const created = await perform(hardware => hardware ? api.createDispersionSession(token, { name: curveName, frame_count: frameCount,
         dark_frame_count: darkFrameCount, pre_excitation_seconds: preSeconds,
-        sampling_period_seconds: samplingPeriod, save_conditions: saveExcitation })
-      }
-      catch (error) { setCreateError(error instanceof Error ? error.message : '创建色散摄谱失败'); throw error }
-    }, '色散任务已创建', { kind: 'capture_create' })
+        sampling_period_seconds: samplingPeriod, save_conditions: saveExcitation }) : Promise.resolve(undefined),
+      '色散任务已创建', { kind: 'capture_create' }, error => createFeedback.report(error, '创建色散摄谱失败'))
     if (created) { defaultsLoaded.current = false; setSaveExcitation(false); setCurveName(''); setCreateOpen(false); setScreen('capture') }
   }
   const formalTask = active?.condition.preheat
     ? tasks.find((task) => task.id === active.condition.preheat_source_task_id) : active
-  const sourceKey = (task: DispersionTask) => String(task.condition.source_sha256 ?? 'native')
+  const sourceKey = (task: DispersionTask | null) => String(task?.condition.source_sha256 ?? 'native')
   const bandName = (task: DispersionTask) => options?.legacy_sources
-    ?.find(source => source.id === Number(task.condition.source_record_id))?.band_name ?? captureAngleName(task)
+    ?.find(source => source.id === Number(task.condition.source_record_id))?.band_name
+    ?? (typeof task.condition.band_name === 'string' ? task.condition.band_name : captureAngleName(task))
   const savedBands = tasks.filter(task => task.status === 'completed' && !task.condition.preheat
     && sourceKey(task) === (formalTask ? sourceKey(formalTask) : 'native'))
     .sort((a, b) => Number(a.condition.source_record_id ?? a.id) - Number(b.condition.source_record_id ?? b.id))
-    .map(task => ({ id: task.id, name: bandName(task) }))
+    .map(task => ({ id: task.id, name: bandName(task) || '未命名',
+      detail: typeof task.condition.band_name === 'string' && task.capture_turn?.multiple ? `${task.capture_turn.angle_deg}°` : undefined }))
   const turnPages = active?.capture_turn && <CaptureTurnPages current={active.capture_turn.turn_index}
     pages={(active.capture_turns ?? []).map(item => ({ ...item, state: statusLabels[item.status as DispersionTask['status']] ?? item.status }))}
     disabled={busy || Boolean(runningTask)} choose={index => {
@@ -336,7 +340,8 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const start = async (singleTurn = false) => {
     if (!formalTask || formalTask.condition.preheat || formalTask.status !== 'draft' || !canExecute || busy || runningTask) return
     stopIntent.current = false
-    const next = await perform(() => api.startDispersionTask(token, formalTask.id, !singleTurn && formalTask.capture_turn?.multiple),
+    const next = await perform(() => api.startDispersionTask(token, formalTask.id, !singleTurn && formalTask.capture_turn?.multiple,
+      canWrite ? bandDrafts[formalTask.id] ?? '' : undefined),
       singleTurn ? '本转角摄谱已开始' : '试样摄谱已开始',
       { kind: 'capture_start', taskId: formalTask.id, profileId: formalTask.device_profile_id })
     if (next && !stopIntent.current) setAutoRun(true)
@@ -382,16 +387,20 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   }
   const pause = () => halt('pause')
   const stop = () => halt('stop')
-  const change = (work: (id: number) => Promise<unknown>, message = '') => {
+  const change = (work: (id: number) => Promise<unknown>, message = '', reportError?: (error: unknown) => void) => {
     if (!active || !canWrite || busy || runningTask || active.condition.preheat) return
     const id = active.id
     return perform(async () => {
       await work(id)
       return api.dispersionTask(token, id)
-    }, message)
+    }, message, undefined, reportError)
   }
+  const canInspectSaved = Boolean(active && availableViewFrames && (view === 'curve'
+    ? !activeCaptureTask([active])
+    : ['completed', 'stopped', 'failed'].includes(active.status)))
+  const canEditLines = view === 'curve' && Boolean(active && canInspectSaved && !active.condition.preheat && canWrite && !busy && !runningTask)
   const addPoint = () => {
-    if (lockedPoint === null) return
+    if (!canEditLines || lockedPoint === null) return
     return change(async id => {
       const line=await api.addDispersionPoint(token,id,selectedCcd,lockedPoint)
       setManualLine(line.id)
@@ -403,17 +412,18 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     try {
       const parsed=parseCcdCoordinate(value)
       const coordinate=parsed ? {ccd_index:parsed.ccd,point_index:parsed.point}
-        : /^\d+(?:\.\d+)?$/.test(value.trim()) && Number(value)>0
+        : view === 'curve' && /^\d+(?:\.\d+)?$/.test(value.trim()) && Number(value)>0
           ? await api.dispersionCoordinate(token,active.id,Number(value)) : null
       if (!valid()) return
       if (!coordinate || !active.ccd_indices.includes(coordinate.ccd_index) || coordinate.point_index>=active.layout.points_per_ccd)
-        return onToast('请输入有效波长或 CCD,点位（均从1起），且应在当前谱带范围内')
+        return onToast(view === 'capture' ? '请输入当前谱带内的 CCD,点位（均从1起）'
+          : '请输入有效波长或 CCD,点位（均从1起），且应在当前谱带范围内')
       setManualLine(null);setSelectedCcd(coordinate.ccd_index)
       setTargetPoint({ccd:coordinate.ccd_index,point:coordinate.point_index})
     } catch(error) {if(valid())onToast(error instanceof Error?error.message:'谱线定位失败')}
   }
   const updateLine = (line: DispersionLine, action: 'locate' | 'short' | 'long' | 'save' | 'restore') =>
-    change((id) =>
+    canEditLines && change((id) =>
       action === 'locate'
         ? api.locateDispersionLine(token, id, line.id)
         : action === 'short' || action === 'long'
@@ -427,7 +437,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     onToast(result.all_succeeded ? `已定位 ${result.located.length} 条谱线` :
       `定位完成：${result.located.length} 条成功，${result.errors.length} 条失败；失败谱线位置未改变。${result.errors[0]?.message ?? ''}`)
   })
-  const removeLine = (lineId: number) => change(async id => {await api.deleteDispersionLine(token,id,lineId);setManualLine(null)}, '谱线已删除')
+  const removeLine = (lineId: number) => {
+    if (!canEditLines) return
+    return change(async id => {await api.deleteDispersionLine(token,id,lineId);setManualLine(null)}, '谱线已删除')
+  }
   const bind = () => {
     if (!latestCalibration || bindMethodId === null) return
     const method = methods.find((item) => item.id === bindMethodId)
@@ -438,25 +451,50 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     )
   }
 
-  const lineActions = active && <>
-    <SpectroscopyToolButton icon="add-line" label="增加谱线" description="先在谱图上单击选点，再增加该点位的谱线；波长在拟合窗口填写"
-      disabled={Boolean(active.condition.preheat)||!canWrite||busy||Boolean(runningTask)||lockedPoint===null} onClick={()=>void addPoint()}/>
-    <SpectroscopyToolButton icon="delete-line" label="删除谱线" disabled={Boolean(active.condition.preheat)||!canWrite||busy||Boolean(runningTask)||manualLine===null}
+  const lineActions = <>
+    <SpectroscopyToolButton icon="add-line" label="增加谱线"
+      aria-keyshortcuts={view === 'curve' ? 'Control+Alt+A' : undefined}
+      disabled={!canEditLines || lockedPoint === null} onClick={()=>void addPoint()}/>
+    <SpectroscopyToolButton icon="delete-line" label="删除谱线"
+      aria-keyshortcuts={view === 'curve' ? 'Control+Alt+D' : undefined} disabled={!canEditLines || manualLine === null}
       onClick={()=>{if(manualLine!==null)void removeLine(manualLine)}}/>
   </>
-  const curveActions = active && <div className="inspector-workflow-tools" role="group" aria-label="色散谱线操作">
-    <SpectroscopyToolButton icon="line-correction" label="校正谱线" description="在固定搜索范围内寻峰；无有效峰时保留原位置，人工移动后重新确定范围"
-      disabled={Boolean(active.condition.preheat)||!canWrite||busy||Boolean(runningTask)||!active.lines.length||!active.burn_frames_captured} onClick={()=>void locateAll()}/>
-    <SpectroscopyToolButton icon="fit-curve" label="拟合曲线" description="打开波长、CCD间隔及拟合窗口；使用 4–8 个有效定位点，通常使用 6 个"
-      disabled={!canWrite||Boolean(active.condition.preheat)||busy||Boolean(runningTask)||!active.lines.length} onClick={()=>setProcessingOpen(true)} aria-pressed={processingOpen}/>
-
+  const curveActions = <div className="inspector-workflow-tools" role="group" aria-label="色散谱线操作">
+    <SpectroscopyToolButton icon="line-correction" label="校正谱线"
+      aria-keyshortcuts="F6"
+      disabled={!canEditLines || !active?.lines.length || !active.burn_frames_captured} onClick={()=>void locateAll()}/>
+    <SpectroscopyToolButton icon="fit-curve" label="拟合曲线"
+      aria-description={view === 'curve' && (active?.lines.length ?? 0) < minDispersionFitLines ? '至少选取 4 条谱线' : undefined}
+      disabled={!canEditLines || (active?.lines.length ?? 0) < minDispersionFitLines}
+      onClick={()=>setProcessingOpen(true)} aria-pressed={processingOpen}/>
   </div>
-  const focusedLine=active?.lines.find(line=>line.id===manualLine&&line.ccd_index===selectedCcd)
+  const focusedLine=view === 'curve' ? active?.lines.find(line=>line.id===manualLine&&line.ccd_index===selectedCcd) : undefined
   const focusPoint=focusedLine && prioritizeLine ? focusedLine.located_position??focusedLine.expected_position : targetPoint?.ccd===selectedCcd?targetPoint.point:null
-  const monitor = <DispersionMonitor detailDock={view === 'curve' ? detailDock : null} focusPoint={focusPoint} locate={value=>void locateCoordinate(value)} onToast={onToast} recordNumber={options?.legacy_sources?.find(source=>source.id===Number(active?.condition.source_record_id))?.band_id??active?.id} displayName={options?.legacy_sources?.find(source=>source.id===Number(active?.condition.source_record_id))?.band_name||active?.name} view={view} exposure={exposure} active={active} start={start} preheat={preheat}
-            formalTask={formalTask} turnPages={turnPages} savedBands={savedBands}
+  const lineBar = <CaptureLineBar locate={value => void locateCoordinate(value)} coordinateOnly={view === 'capture'}
+    lines={view === 'curve' ? active?.lines.map(line => ({ id: String(line.id), label: `${line.element} ${line.wavelength_nm || '待填波长'}`, wavelength: line.wavelength_nm })) : []}
+    value={view !== 'curve' || manualLine === null ? '' : String(manualLine)} disabled={!canInspectSaved || busy || Boolean(runningTask)}
+    choose={id => {
+      const line = active?.lines.find(line => String(line.id) === id)
+      setManualLine(line?.id ?? null)
+      if (line) setSelectedCcd(line.ccd_index)
+    }}
+    exposureInput={<ExposureIntervalInput key={active?.id}
+      start={exposure.start} end={canInspectSaved ? exposure.end : active?.frame_count ?? exposure.end}
+      max={availableViewFrames} disabled={!canInspectSaved || busy || Boolean(runningTask)}
+      onCommit={(start, end) => { if (active) setSelectedExposure({ taskId: active.id, start, end }) }} />} />
+  const currentSource = sourceKey(active)
+  const curveBands = view === 'curve' ? tasks.filter(task => !task.condition.preheat && sourceKey(task) === currentSource)
+    .sort((a,b) => Number(a.condition.source_record_id ?? a.id) - Number(b.condition.source_record_id ?? b.id)) : []
+  const bandInput = <label><span>色散谱带名</span><input aria-label="色散谱带名" maxLength={100} title="本次摄谱的谱带名称，可留空"
+    readOnly={!formalTask || formalTask.status !== 'draft' || !canWrite || !canExecute || busy || Boolean(runningTask)}
+    value={formalTask?.status === 'draft' && canWrite ? bandDrafts[formalTask.id] ?? '' : formalTask ? bandName(formalTask) : ''}
+    onChange={event => { if (formalTask) setBandDrafts({ ...bandDrafts, [formalTask.id]: event.currentTarget.value }) }} /></label>
+  const monitor = <DispersionMonitor detailDock={view === 'curve' ? detailDock : null} focusPoint={focusPoint} lineBar={lineBar}
+            bandInput={bandInput} onToast={onToast} recordNumber={options?.legacy_sources?.find(source=>source.id===Number(active?.condition.source_record_id))?.band_id??active?.id}
+            displayName={active ? bandName(active) || '未命名' : undefined} view={view} exposure={exposure} showSavedSpectrum={canInspectSaved} active={active} start={start} preheat={preheat}
+            activeWorkspace={visible && view === 'capture' && screen === 'capture'} formalTask={formalTask} turnPages={turnPages} savedBands={savedBands}
             onShowFormalTask={() => { if (formalTask && !busy && !runningTask) void choose(formalTask.id, false) }}
-            recordChoices={tasks.filter(task => view === 'curve' || !task.condition.preheat).map(task => ({ value: String(task.id), name: bandName(task) }))}
+            recordChoices={(view === 'curve' ? curveBands : tasks.filter(task => !task.condition.preheat)).map(task => ({ value: String(task.id), name: bandName(task) }))}
             recordDisabled={busy || Boolean(runningTask)} onRecordChoose={value => {
               if (!busy && !runningTask) { const task = tasks.find(task => String(task.id) === value); if (task) void choose(task.id) }
             }}
@@ -467,7 +505,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
             canPreheat={canWrite && !runningTask && Boolean(formalTask && ['draft', 'completed', 'failed', 'stopped'].includes(formalTask.status))}
             canExecute={canExecute && (!runningTask || active?.id === runningTask.id)} pause={pause} resume={resume}
             busy={busy} stop={stop} selectedCcd={selectedCcd} setSelectedCcd={setSelectedCcd}
-            currentCcd={currentCcd} manualLine={manualLine} setManualLine={setManualLine}
+            manualLine={manualLine} setManualLine={setManualLine}
             token={token} canExport={canExport} setLockedPoint={setLockedPoint}
             />
 
@@ -483,22 +521,21 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     lineMenu.open(event, { taskId: active.id, lineId: line.id })
   }
   const moveKey = (event: React.KeyboardEvent) => {
-    if (!event.ctrlKey || !['ArrowLeft','ArrowRight'].includes(event.key) || processingOpen || (event.target as Element).closest('input,select,textarea,dialog')) return
+    if (!canEditLines || !event.ctrlKey || !['ArrowLeft','ArrowRight'].includes(event.key) || processingOpen || (event.target as Element).closest('input,select,textarea,dialog')) return
     const line = active?.lines.find(line => line.id === manualLine)
     if (line) {event.preventDefault();void updateLine(line,event.key === 'ArrowLeft' ? 'short' : 'long')}
   }
   const orderedLines = active?.legacy_lines?.map(row=>active.lines.find(line=>line.id===row.line_id)!).filter(Boolean) ?? active?.lines ?? []
   const menuLine = orderedLines.find(line => line.id === lineMenu.target?.data.lineId)
-  const lineWriteDisabled = !canWrite || busy || Boolean(runningTask || active?.condition.preheat)
   const positionMenu = lineMenu.target && menuLine && active?.id === lineMenu.target.data.taskId &&
     <ContextMenu target={lineMenu.target} close={lineMenu.close} label="谱线位置菜单"
       groups={spectralLineMenuGroups(orderedLines, menuLine, line => { setManualLine(line.id); setSelectedCcd(line.ccd_index) },
         { label: '优先显示', checked: prioritizeLine, run: () => setPrioritizeLine(value => !value) },
-        [{ label: '删除谱线', disabled: lineWriteDisabled, run: () => void removeLine(menuLine.id) }], [
-          { label: '还原实际位置', disabled: lineWriteDisabled || menuLine.saved_position == null, run: () => void updateLine(menuLine, 'restore') },
+        view === 'curve' ? [{ label: '删除谱线', disabled: !canEditLines, run: () => void removeLine(menuLine.id) }] : [], view === 'curve' ? [
+          { label: '还原实际位置', disabled: !canEditLines || menuLine.saved_position == null, run: () => void updateLine(menuLine, 'restore') },
           ...(['restore', 'save'] as const).map(action => ({ label: action === 'save' ? '保存全部位置' : '还原全部位置',
-            disabled: lineWriteDisabled, run: () => void change(id => api.allDispersionPositions(token, id, action), action === 'save' ? '全部位置已保存' : '全部位置已还原') }))
-        ])} />
+            disabled: !canEditLines, run: () => void change(id => api.allDispersionPositions(token, id, action), action === 'save' ? '全部位置已保存' : '全部位置已还原') }))
+        ] : [])} />
   const fileActions = <PageFileActions target={actionsTarget}>
         {view === 'curve' && <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="dispersion" label="打开色散文件" disabled={busy || Boolean(runningTask)} onOpened={async result => {
         await load()
@@ -510,21 +547,22 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
         </button>
       </PageFileActions>
 
-  if (view === 'capture') return <div className={`${embedded ? 'spectroscopy-mode-content' : 'page-content'} dispersion-page refined-page remaining-page`}
+  if (view === 'capture') return <div ref={shortcuts} className={`${embedded ? 'spectroscopy-mode-content' : 'page-content'} dispersion-page refined-page remaining-page`}
     data-testid="dispersion-page" data-view={view} data-stage={screen} onContextMenuCapture={openLineMenu} onKeyDown={moveKey}>
     {positionMenu}
     <PageFileActions target={actionsTarget}>
-      {screen === 'capture' ? <button type="button" className="secondary-button" disabled={busy || Boolean(runningTask)}
-        onClick={() => { if (!runningTask && !busy) setScreen('tasks') }}>返回任务列表</button> : <>
+      {screen === 'capture' && formalTask?.status === 'completed' && canWrite && <button type="button" className="secondary-button"
+        disabled={busy || Boolean(runningTask)} onClick={openCreate}>新一轮摄谱</button>}
+      {screen === 'tasks' && <>
         <button type="button" className="secondary-button" disabled={busy} onClick={() => void load()}><RefreshCw size={15} />刷新</button>
         <button type="button" className="primary-button" disabled={!canWrite || busy || Boolean(runningTask)}
           onClick={openCreate}>新建任务</button>
       </>}
     </PageFileActions>
-    <SpectroscopyTaskDialog open={createOpen} title="色散曲线摄谱" busy={busy} error={createError} onCancel={() => setCreateOpen(false)}
+    <SpectroscopyTaskDialog open={createOpen} title="色散曲线摄谱" busy={busy} feedback={createFeedback} onCancel={() => setCreateOpen(false)}
       actions={<button type="button" className="primary-button" disabled={!canWrite || busy || !curveName.trim()}
         onClick={() => void createTask()}>确定</button>}>
-      <DispersionSetup name={curveName} onName={setCurveName} disabled={!canWrite || busy || Boolean(runningTask)}
+      <DispersionSetup name={curveName} onName={setCurveName} errorField={createFeedback.field} disabled={!canWrite || busy || Boolean(runningTask)}
         saveConditions={saveExcitation} onSaveConditions={setSaveExcitation}
         conditions={{ pre_excitation_seconds: preSeconds, sampling_period_seconds: samplingPeriod, frame_count: frameCount, dark_frame_count: darkFrameCount }}
         onCondition={(key, value) => { if (key === 'pre_excitation_seconds') setPreSeconds(value); else if (key === 'sampling_period_seconds') setSamplingPeriod(value); else if (key === 'frame_count') setFrameCount(value); else setDarkFrameCount(value) }} />
@@ -549,20 +587,15 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
         const task = tasks.find(item => item.id === id)
         if (task && !busy && (!runningTask || runningTask.id === id)) { void choose(task.id) }
       }} />}
-    <main className="dispersion-main spectroscopy-capture-page" data-capture-screen hidden={screen !== 'capture'}>{monitor}
-      {processingOpen && active && !active.condition.preheat && <DispersionCurveDialog key={active.id} active={active} token={token} busy={busy}
-        canWrite={canWrite && !runningTask} gapLimits={options?.gap_limits_um ?? [9659,9959]} curves={options?.calibration_versions ?? []} change={change} onClose={() => setProcessingOpen(false)} />}
-
-    </main>
+    <main className="dispersion-main spectroscopy-capture-page" data-capture-screen hidden={screen !== 'capture'}>{monitor}</main>
   </div>
 
   if(view === 'curve') {
-    const key=active ? sourceKey(active) : sourceKey(tasks[0] ?? {condition:{}} as DispersionTask)
-    const visible=tasks.filter(task => !task.condition.preheat && sourceKey(task)===key).sort((a,b)=>Number(a.condition.source_record_id??a.id)-Number(b.condition.source_record_id??b.id))
+    const key = currentSource
     const groups=Array.from(new Set(tasks.filter(task=>!task.condition.preheat).map(sourceKey)))
     const fileSelectionDisabled = busy || Boolean(runningTask)
     const openFileMenu = (event: React.MouseEvent) => fileMenu.open(event, null)
-    return <div className="dispersion-page legacy-viewing-page" data-testid="dispersion-page" data-view="curve" onContextMenuCapture={openLineMenu} onKeyDown={moveKey}>
+    return <div ref={shortcuts} className="dispersion-page legacy-viewing-page" data-testid="dispersion-page" data-view="curve" onContextMenuCapture={openLineMenu} onKeyDown={moveKey}>
       {positionMenu}
       {fileActions}
       {fileMenu.target && <ContextMenu target={fileMenu.target} close={fileMenu.close} label="色散文件菜单" groups={[[
@@ -572,18 +605,15 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       ]]} />}
       <LegacyViewingDesk>
         <div className="legacy-view-top" role="toolbar" aria-label="色散谱线操作栏">
-          {lineActions}<CaptureLineBar locate={value=>void locateCoordinate(value)} lines={active?.lines.map(line=>({id:String(line.id),label:`${line.element} ${line.wavelength_nm || "待填波长"}`,wavelength:line.wavelength_nm}))}
-            value={manualLine===null?'':String(manualLine)} disabled={busy} choose={id=>{const line=active?.lines.find(line=>String(line.id)===id);setManualLine(line?.id??null);if(line)setSelectedCcd(line.ccd_index)}}
-            exposureInput={<ExposureIntervalInput key={active?.id} {...exposure} max={availableViewFrames}
-              disabled={busy||Boolean(runningTask)||availableViewFrames===0} onCommit={(start, end) => setExposure({ start, end })}/>}/>
+          {lineActions}{lineBar}
           {curveActions}
           <span className="legacy-toolbar-separator" aria-hidden="true"/>
-          <SpectroscopyToolButton icon="finish" label="关闭色散曲线" disabled={!onCloseCurve||busy||Boolean(runningTask)} onClick={onCloseCurve}/>
+          <SpectroscopyToolButton icon="close" label="关闭色散曲线" disabled={!onCloseCurve||busy||Boolean(runningTask)} onClick={onCloseCurve}/>
         </div>
         <div className={`legacy-view-body${showCurveLines?' has-line-rail':''}`}>
           <aside className="legacy-view-rail dispersion-sidebar" aria-label="色散文件" tabIndex={0} onContextMenu={openFileMenu}><header><h2>色散文件</h2></header>
             <div className="legacy-view-table-wrap dispersion-task-list"><table className="legacy-view-table"><thead><tr><th className="row-indicator"/><th>谱带名称</th></tr></thead><tbody>
-              {visible.map(task=><tr key={task.id} aria-selected={active?.id===task.id}><td className="row-indicator">{active?.id===task.id&&<RowSelectionArrow />}</td><td>
+              {curveBands.map(task=><tr key={task.id} aria-selected={active?.id===task.id}><td className="row-indicator">{active?.id===task.id&&<RowSelectionArrow />}</td><td>
                 <button disabled={busy || Boolean(runningTask && runningTask.id!==task.id)} onClick={()=>void choose(task.id)} title={bandName(task)}>{bandName(task)}</button></td></tr>)}
             </tbody></table></div><div className="legacy-view-footer">{(options?.legacy_sources?.find(source=>source.id===Number(active?.condition.source_record_id))?.measure_time||active?.updated_at)?.replace('T',' ').slice(0,19)??'尚未选择谱带'}</div>
           </aside>
@@ -608,15 +638,16 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       {processingOpen && active && <DispersionCurveDialog key={active.id} active={active} token={token} busy={busy}
         canWrite={canWrite && !runningTask} gapLimits={options?.gap_limits_um ?? [9659,9959]} curves={options?.calibration_versions ?? []} change={change} onClose={() => setProcessingOpen(false)} />}
       {versionsOpen && <ViewerDialog title="色散曲线版本管理" onClose={() => setVersionsOpen(false)}>
-      <details className="surface spectroscopy-calibration-versions observation-details"><summary>色散曲线版本管理</summary>
-        <h2>色散曲线版本管理</h2>
+      {!active?.calibrations.length && <p>当前记录没有色散曲线版本。</p>}
+      <ul className="dispersion-version-list">
         {active?.calibrations.map((calibration) => (
-          <div key={calibration.id}>
+          <li key={calibration.id}>
             <span>
               {calibration.display_name || calibration.name} · v{calibration.version} ·{' '}
-              {calibration.archived ? '已归档' : calibration.state}
+              {calibration.archived ? '已归档' : { draft: '草稿', published: '已发布', superseded: '已被替代' }[calibration.state]}
             </span>
             <button
+              className="secondary-button"
               disabled={!canWrite || busy}
               onClick={() => {
                 const name = window.prompt('色散曲线显示名称', calibration.display_name || calibration.name)
@@ -630,6 +661,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
               重命名
             </button>
             <button
+              className="secondary-button"
               disabled={!canWrite || busy}
               onClick={() =>
                 void change(
@@ -647,18 +679,23 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
             </button>
             {calibration.state === 'draft' && (
               <button
+                className="secondary-button"
                 disabled={!canWrite || busy}
                 onClick={async () => {
-                  if (await confirmAction('删除此未发布色散曲线草稿？'))
+                  if (await confirm({
+                    title: '删除色散曲线草稿',
+                    message: '删除此未发布色散曲线草稿？',
+                    confirmLabel: '删除',
+                  }))
                     void change(() => api.manageDispersionCalibration(token, calibration.id, 'delete'), '草稿已删除')
                 }}
               >
                 删除草稿
               </button>
             )}
-          </div>
+          </li>
         ))}
-      </details>
+      </ul>
       {latestCalibration && <div className="dispersion-bind"><label className="field"><span>绑定已发布方法版本</span>
         <select aria-label="绑定已发布方法版本" value={bindMethodId ?? ''} onChange={event => setBindMethodId(Number(event.target.value))}>
           {methods.map(method => <option key={method.id} value={method.id}>{method.name} · v{method.current_version}</option>)}

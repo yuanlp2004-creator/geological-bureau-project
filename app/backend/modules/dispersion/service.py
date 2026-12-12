@@ -193,7 +193,7 @@ class DispersionService:
         return result
 
     @_task_command
-    def start_task(self, task_id: int, actor_user_id: int | None = None, *, _sequence=False) -> dict[str, Any]:
+    def start_task(self, task_id: int, actor_user_id: int | None = None, *, _sequence=False, band_name: str | None = None) -> dict[str, Any]:
         if not _sequence and self._sequence.current(task_id) is not None:
             raise DispersionError('capture_sequence_busy', '当前任务正在执行连续摄谱', status_code=409)
         if _sequence and self._sequence.cancelled(task_id):
@@ -203,18 +203,18 @@ class DispersionService:
             profile = self.repository._context(task_id).profile
             _, acquired = self._hardware.reserve('dispersion', profile, task_id, actor_user_id)
         try:
-            return self._start_task(task_id, actor_user_id)
+            return self._start_task(task_id, actor_user_id, band_name=band_name)
         except Exception:
             if acquired or _sequence:
                 self._close_adapter(task_id)
             raise
 
-    def start_sequence(self, task_id: int, actor_user_id: int):
+    def start_sequence(self, task_id: int, actor_user_id: int, *, band_name: str | None = None):
         task = self.get_task(task_id)
         turn = task.get('capture_turn')
         members = task.get('capture_turns') if turn and turn.get('multiple') and not task['condition'].get('preheat') else None
         if not members:
-            return self.start_task(task_id, actor_user_id)
+            return self.start_task(task_id, actor_user_id, band_name=band_name)
         if any(item['status'] not in {'draft', 'completed'} for item in members):
             raise DispersionError('capture_sequence_incomplete', '有转角已中止或正在摄谱，请检查状态后新建整组摄谱任务', status_code=409)
         pending = [item['id'] for item in members if item['status'] == 'draft']
@@ -223,12 +223,12 @@ class DispersionService:
         return self._hardware.sequence(self._sequence, pending, owner='dispersion',
                                     profile=self.repository._context(task_id).profile, actor=actor_user_id,
                                     all_members=[item['id'] for item in members],
-                                    start=lambda i: self.start_task(i, actor_user_id, _sequence=True),
+                                    start=lambda i: self.start_task(i, actor_user_id, _sequence=True, band_name=band_name),
                                     step=lambda i: self.step_task(i, actor_user_id), get_task=self.get_task,
                                     stop=lambda i: self._stop_control(i, actor_user_id, retry=False),
                                     fail=lambda i, code, message: self._fail_task(i, code, message, actor_user_id))
 
-    def _start_task(self, task_id: int, actor_user_id: int | None) -> dict[str, Any]:
+    def _start_task(self, task_id: int, actor_user_id: int | None, *, band_name: str | None = None) -> dict[str, Any]:
         context = self.repository._context(task_id)
         if context.task["discarded_at"]:
             raise DispersionError("dispersion_task_discarded", "该色散摄谱任务已删除", status_code=409)
@@ -245,6 +245,8 @@ class DispersionService:
                 "dispersion_task_not_startable", "当前任务状态不能开始采集", details={"status": status}, status_code=409
             )
         condition = json.loads(context.task['condition_json'] or '{}')
+        if band_name is not None:
+            condition['band_name'] = band_name
         turn = condition.get('capture_turn')
         self._hardware.starting(task_id)
         position = None
@@ -263,7 +265,7 @@ class DispersionService:
                 event = adapter.prepare_capture(pre_seconds=float(context.task["pre_excitation_seconds"]),
                     burn_seconds=float(context.task["sampling_period_seconds"]), burn_count=int(context.task["frame_count"]),
                     dark_seconds=float(context.task["sampling_period_seconds"]), dark_count=int(context.task["dark_frame_count"]),
-                    correlation_id=f"dispersion-{task_id}", **({'motor_turn': motor_turn} if motor_turn else {}))
+                    correlation_id=f"dispersion-{task_id}", receive_early=True, motor_turn=motor_turn)
             else:
                 correlation_id = f'dispersion-{task_id}'
                 args = {'sample': condition.get('sample') or '280-288.acq', 'seed': int(condition.get('seed') or 0),
@@ -285,16 +287,17 @@ class DispersionService:
                 (
                     "UPDATE dispersion_tasks SET status='pre_excitation', paused_from=NULL, "
                     "adapter_session_id=?, last_event_json=?, started_at=COALESCE(started_at, ?), "
-                    "updated_at=? WHERE id=?"
+                    "condition_json=?, updated_at=? WHERE id=?"
                 ),
-                (adapter.session_id, _json(event.to_dict()), now, now, task_id),
+                (adapter.session_id, _json(event.to_dict()), now, _json(condition), now, task_id),
             )
             self.repository._audit(
                 db,
                 actor_user_id,
                 "dispersion.task.start",
                 task_id,
-                {"correlation_id": event.correlation_id, "state": "pre_excitation", **({'turn': position} if position else {})},
+                {"correlation_id": event.correlation_id, "state": "pre_excitation",
+                 **({'turn': position} if position else {}), **({'band_name': band_name} if band_name is not None else {})},
             )
         if isinstance(adapter, SerialAcqAdapter):
             try:
@@ -392,6 +395,11 @@ class DispersionService:
         if real and int(event.details["phase_index"]) != phase_index:
             self._fail_task(task_id, "serial_frame_sequence_invalid", "真实CCD帧序异常", actor_user_id)
             return self.repository._task_dict(task_id)
+        if not real and phase == "dark":
+            from ..acquisition import simulate_acquisition_frame
+
+            event = simulate_acquisition_frame(event, repeat_index=0, phase=phase, frame_index=phase_index,
+                                               sample_kind='dispersion')
         with self.database.write() as db:
             virtual_time_ms = (
                 float(context.task["pre_excitation_seconds"])
@@ -506,6 +514,18 @@ class DispersionService:
                 errors.append({"task_id": use.task_id, **detail})
         return errors
 
+    def _pending_capture_ids(self, *, only_one=False) -> list[int]:
+        with self.database.read() as db:
+            return [row[0] for row in db.execute("""SELECT id FROM dispersion_tasks WHERE status IN
+                ('pre_excitation','burn','dark','paused','stopping') LIMIT ?""", (1 if only_one else -1,))]
+
+    def capture_is_active(self) -> bool:
+        return self._sequence.current() is not None or bool(self._pending_capture_ids(only_one=True))
+
+    def fail_interrupted_captures(self) -> None:
+        for task_id in self._pending_capture_ids():
+            self._fail_task(task_id, 'dispersion_interrupted', '本地服务中断，色散摄谱未完成，已收数据保留')
+
     def stop_task(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         current = self._sequence.cancel(task_id)
         if current is not None:
@@ -571,19 +591,21 @@ class DispersionService:
         return self.repository._task_dict(task_id)
 
     def _fail_task(self, task_id: int, code: str, message: str, actor_user_id: int | None = None) -> None:
-        with self.database.write() as db:
+        with self.database.read() as db:
             current = db.execute("SELECT status FROM dispersion_tasks WHERE id=?", (task_id,)).fetchone()
-            if current is None or current["status"] in {"completed", "failed", "stopped"}:
-                return
-            db.execute(
-                (
-                    "UPDATE dispersion_tasks SET status='failed', failure_code=?, failure_message=?, "
-                    "updated_at=?, completed_at=? WHERE id=?"
-                ),
+        if current is None or current["status"] in {"completed", "failed", "stopped"}:
+            return
+        # The terminal task response triggers the client's ownership refresh.
+        # Finish serial cleanup first so it sees the released port or an unconfirmed stop.
+        self._close_adapter(task_id)
+        with self.database.write() as db:
+            updated = db.execute(
+                "UPDATE dispersion_tasks SET status='failed', failure_code=?, failure_message=?, "
+                "updated_at=?, completed_at=? WHERE id=? AND status NOT IN ('completed', 'failed', 'stopped')",
                 (code, message, utc_now(), utc_now(), task_id),
             )
-            self.repository._audit(db, actor_user_id, "dispersion.task.failed", task_id, {"code": code, "message": message})
-        self._close_adapter(task_id)
+            if updated.rowcount:
+                self.repository._audit(db, actor_user_id, "dispersion.task.failed", task_id, {"code": code, "message": message})
 
     def list_tasks(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         tasks = self.repository.list_tasks(limit, offset)
@@ -697,20 +719,37 @@ class DispersionService:
         result['sha256'] = hashlib.sha256(_json(result).encode('utf-8')).hexdigest()
         return result
 
-    def observation_spectrum(self, task_id: int, ccd: int, start: int, end: int) -> dict:
-        task = self.get_task(task_id)
+    def observation_spectrum(self, task_id: int, ccd: int, start: int, end: int, *, snapshot: dict | None = None) -> dict:
+        from ..acquisition import AcquisitionService
+
+        task = self.get_task(task_id) if snapshot is None else snapshot['record'] | {
+            'layout': snapshot['layout'], 'status': 'completed'}
         if ccd not in task['ccd_indices'] or not 1 <= start <= end <= task['frame_count']:
             raise DispersionError('dispersion_observation_range_invalid', '请选择有效的 CCD 和曝光区间')
-        frames = [frame for frame in self.frames(task_id, phase='burn', ccd_index=ccd)
-                  if start - 1 <= frame['frame_index'] < end]
-        if [frame['frame_index'] for frame in frames] != list(range(start - 1, end)):
+        frames = self.frames(task_id, ccd_index=ccd) if snapshot is None else snapshot['frames']
+        burns = [frame for frame in frames if frame['phase'] == 'burn' and start - 1 <= frame['frame_index'] < end]
+        darks = [frame for frame in frames if frame['phase'] == 'dark']
+        if [frame['frame_index'] for frame in burns] != list(range(start - 1, end)):
             raise DispersionError('dispersion_observation_frames_missing', '所选区间的燃烧帧尚未完整保存')
-        if any(len(frame['points']) != task['layout']['points_per_ccd'] for frame in frames):
-            raise DispersionError('dispersion_observation_points_invalid', '已保存燃烧帧与 CCD 布局不符')
+        complete = task['status'] == 'completed'
+        if complete and [frame['frame_index'] for frame in darks] != list(range(task['dark_frame_count'])):
+            raise DispersionError('dispersion_observation_frames_missing', '当前谱带缺少完整的空白帧', status_code=409)
+        used_frames = burns + darks if complete else burns
+        if any(len(frame['points']) != task['layout']['points_per_ccd'] for frame in used_frames):
+            raise DispersionError('dispersion_observation_points_invalid', '已保存谱帧与 CCD 布局不符')
+        if complete:
+            ignition = task['condition'].get('ignition', {})
+            period = task['sampling_period_seconds']
+            points = AcquisitionService.measurement_interval({
+                'burn_cycle_seconds': ignition.get('burn_cyc', period),
+                'dark_cycle_seconds': ignition.get('dark_cyc', period),
+            }, [frame['points'] for frame in burns], [frame['points'] for frame in darks])
+        else:
+            points = [sum(values) / len(burns) for values in zip(*(frame['points'] for frame in burns))]
         return {
-            'task_id': task_id, 'label': task['name'], 'ccd': ccd, 'exposure': [start, end],
-            'points': [sum(values) / len(frames) for values in zip(*(frame['points'] for frame in frames))],
-            'frame_sha256': [frame['points_sha256'] for frame in frames],
+            'task_id': task_id, 'label': task['condition'].get('band_name', task['name']),
+            'ccd': ccd, 'exposure': [start, end], 'points': points,
+            'frame_sha256': [frame['points_sha256'] for frame in used_frames],
         }
 
     def record_observation_print(self, task_id: int, details: dict, actor: int) -> None:

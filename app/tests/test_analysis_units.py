@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_spectral_lines import line_client, _method, _line
-from tests.test_s17_quality_curves import _seed_completed_run
+from tests.test_s17_quality_curves import _seed_completed_run, review_pending
 from backend.config import AppConfig
 from backend.db import Database
 from backend.runtime import Runtime
@@ -112,7 +112,7 @@ def test_units_flow_through_curve_merge_report_and_export(tmp_path: Path, unit, 
     run_id, _ = _seed_completed_run(database, payload_transform=transform, calculation_profile=profile)
     runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
     service = runtime.analysis_service()
-    service.build_quality(run_id)
+    review_pending(service, service.build_quality(run_id))
     run = service.fit_standard_curve(run_id, "L1", {"reason": "单位黄金输入"})
     snapshot = run["curves"]["lines"][0]["snapshots"][-1]
     run = service.publish_standard_curve(run_id, "L1", snapshot["id"], "复核单位")

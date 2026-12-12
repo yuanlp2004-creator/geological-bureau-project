@@ -77,8 +77,10 @@ npm.cmd exec -- tauri dev
 
 既有部署默认沿用原授权策略。需要启用到期控制时，由部署方给启动 GeoSpectrum 的环境配置 `GEOSPECTRUM_ACTIVATION_PUBLIC_KEY`，值为 Ed25519 原始 32 字节公钥的 Base64。部署方在可信环境保管独立的私钥。配置后，管理员在「帮助 → 关于软件 → 软件激活」查看安装标识，并交给授权签发方。以下命令在签发环境的 `app` 目录执行，示例中的日期、标识及路径需替换为获准值。
 
+签发前，把 `$issuerPath` 设为离线私钥的完整路径，把 `$activationPath` 设为授权文件的输出路径。
+
 ```powershell
-python tools/sign_activation.py --private-key 'D:\授权\issuer.pem' --installation-id '现场安装标识' --expires-at '2027-01-01T00:00:00+08:00' --output 'D:\授权\activation.json'
+python tools/sign_activation.py --private-key $issuerPath --installation-id '现场安装标识' --expires-at '2027-01-01T00:00:00+08:00' --output $activationPath
 ```
 
 管理员在同一页面导入签名 JSON。续期使用同一安装标识及更晚的到期时间。验签、安装标识匹配和到期判断均在本机完成。受管部署到期后可查看历史资料、导入续期文件、继续或停止已开始的任务；新测量、摄谱和预热需有效授权。迁移受管部署前应妥善保管数据目录内的 `activation-installation.id` 和 `activation.json`，并保持受信任验签配置。离线到期判断依赖受管工作站的系统时钟与部署配置保护。

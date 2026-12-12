@@ -16,7 +16,7 @@ export async function checkLegacyOperators(page, fixture, result, output) {
     const selector = selectors[entry.page] ?? (entry.key === 'analysis-tests.spectra' ? '[data-testid="spectrum-viewer-page"]' : '.page-content')
     await navigate(page, entry.group, entry.label, selector)
     if (['dispersion', 'evaporation-acquisition', 'sample-acquisition'].includes(entry.page))
-      await page.waitForFunction(() => !document.querySelector('.spectroscopy-lock'))
+      await page.waitForFunction(() => !document.querySelector('[data-switch-locked="true"]'))
     return page.locator(selector)
   }
   const openForm = async (host, text) => {
@@ -153,7 +153,8 @@ export async function checkLegacyOperators(page, fixture, result, output) {
   pending = page.waitForResponse(response => response.url().includes('/spectra/0?line_id='))
   await spectrum.getByRole('button', { name: /^Cu / }).click()
   assert.equal((await pending).status(), 200)
-  await spectrum.getByText('观察曝光区间：1–2 帧', { exact: true }).waitFor()
+  await spectrum.locator('input[aria-label="曝光区间"]').filter({ visible: true }).waitFor()
+  assert.equal(await spectrum.getByRole('textbox', { name: '曝光区间', exact: true }).inputValue(), '1-2')
   await fill(spectrum, '读取点位', 903)
   assert.match(await spectrum.getByLabel('任意点强度').textContent(), /490\.000000/)
   check(2, '选谱线同步1–2帧及CCD，原第903点显示490，定量和查看一致')
@@ -189,6 +190,8 @@ export async function checkLegacyOperators(page, fixture, result, output) {
   await preview.waitFor()
   await preview.getByRole('button', { name: '关闭', exact: true }).click()
   const operator = host.getByLabel('标准点标尺操作', { exact: true })
+  assert.deepEqual(await operator.locator('.standard-curve-x-tick').allTextContents(), ['1', '2', '3', '4'])
+  assert.deepEqual(await operator.locator('.standard-curve-y-tick').allTextContents(), ['100', '200', '300', '400'])
   await operator.getByLabel('曲线标准点', { exact: true }).selectOption('1')
   await operator.getByLabel('标准点标尺', { exact: true }).selectOption('1')
   await operator.focus()
@@ -265,15 +268,16 @@ export async function checkLegacyOperators(page, fixture, result, output) {
     if (current.status === 'between_repeats') await host.getByRole('button', { name: '试样摄谱', exact: true }).click()
     await page.waitForTimeout(100)
   }
-  await host.getByText('已带出下一样号：QUEUEB，请创建任务后激发。', { exact: true }).waitFor({ timeout: 30000 })
-  await openForm(host, '建立样品摄谱任务')
-  assert.equal(await host.locator('label').filter({ has: page.getByText('预录样品', { exact: true }) }).locator('select').inputValue(), String(fixture.queue_item_ids[1]))
+  const nextSample = host.getByRole('combobox', { name: '样品编号', exact: true })
+  const nextValue = `queue:${fixture.queue_item_ids[1]}`
+  await nextSample.locator(`option[value="${nextValue}"]`).waitFor({ state: 'attached' })
+  assert.equal(await host.getByText(/已带出下一样号/).count(), 0)
   const queue = (await call(page, '/api/v1/sample-queues')).find(item => item.id === fixture.queue_id)
   assert.ok(queue.items[0].spectrum_hash)
   assert.equal(queue.items[1].spectrum_hash, null)
   const linked = (await call(page, '/api/v1/acquisitions/tasks')).filter(item => item.queue_id === fixture.queue_id)
   assert.equal(linked.length, 1); assert.equal(linked[0].status, 'completed')
-  check(1, '当前项全部重复完成后自动带出下一样号及次数，保留结果哈希，不自动激发下一项')
+  check(1, '当前项全部重复完成后，样号下拉可选下一项，保留结果哈希且不自动激发')
 
   for (const [theme, width] of [['light', 1440], ['dark', 1060]]) {
     await call(page, '/api/v1/settings', { display: { theme } }, 'PATCH')

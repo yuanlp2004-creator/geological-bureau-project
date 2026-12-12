@@ -36,7 +36,7 @@ export async function checkMethodCcd(page, fixture, result, output) {
     await page.waitForFunction(() => ![...document.querySelectorAll('button')].find(b => b.textContent.trim() === '保存')?.disabled)
     return call(page, `/api/v1/methods/${existing.id}`)
   }
-  await page.getByLabel('方法名称').fill('原CCD数据保留')
+  await page.getByLabel('预激时间 (s)', { exact: true }).fill('4')
   let saved = await save()
   assert.deepEqual(saved.version.conditions.selected_ccds, [0])
   assert.equal(saved.version.conditions.ccd_layout_id, publishedSnapshot.conditions.ccd_layout_id)
@@ -117,7 +117,7 @@ export async function checkMethodCcd(page, fixture, result, output) {
       await page.waitForFunction(width => Math.abs(innerWidth - width) < 2, width)
     } else await page.setViewportSize({ width, height: 1000 })
     await call(page, '/api/v1/settings', { display: { theme, density } }, 'PATCH')
-    await page.getByRole('button', { name: '刷新服务状态', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await page.waitForFunction(({ theme, density }) => document.querySelector('.app-shell')?.dataset.theme === theme
       && document.querySelector('.app-shell')?.dataset.density === density, { theme, density })
     const layout = await page.evaluate(() => ({ width: innerWidth, devicePixelRatio,

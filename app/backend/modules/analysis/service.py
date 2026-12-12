@@ -17,6 +17,9 @@ from .curves import CurveService
 from .printing import CurvePrintingService
 from .report_inputs import AnalysisReportReader
 from .inputs import AnalysisInputs, calculation_profile
+from .rules import _operational_lines
+from .measurement_log import record_measurement
+from ..spectral_lines import exposure_interval
 
 
 class AnalysisService:
@@ -32,18 +35,24 @@ class AnalysisService:
     def bind_report_inputs(self, connection: sqlite3.Connection) -> AnalysisReportReader:
         return AnalysisReportReader(connection, self.methods)
 
-    def calibration_preview(self, run_id: int, sample_position: int) -> dict:
+    def calibration_preview(self, run_id: int, sample_position: int, *, scope: str = 'all',
+                            measurement_passes: int | None = None, manual_points: dict[str, int] | None = None) -> dict:
         from .daily_operations import preview_positions
-        return preview_positions(self, run_id, sample_position)
+        return preview_positions(self, run_id, sample_position, scope=scope, measurement_passes=measurement_passes,
+                                 manual_points=manual_points)
 
     def save_calibration(self, run_id: int, sample_position: int, actor_user_id: int, *, mode: str = 'measured',
-                         scope: str = 'all', measured_line_ids: list[str] | None = None) -> dict:
-        preview = self.calibration_preview(run_id, sample_position)
+                         scope: str = 'all', measured_line_ids: list[str] | None = None, measurement_passes: int | None = None,
+                         manual_points: dict[str, int] | None = None) -> dict:
         if mode not in {'measured', 'theoretical', 'stored'} or scope not in {'reference', 'all'}:
             raise AnalysisError('analysis_calibration_mode_invalid', '校正模式无效')
-        if scope == 'reference':
-            preview['positions'] = [row for row in preview['positions'] if row['line_type'] == 'baseline']
         measured = set(measured_line_ids) if measured_line_ids is not None else None
+        if manual_points and (mode != 'measured' or measured is not None and manual_points.keys() - measured):
+            raise AnalysisError('analysis_manual_positions_invalid', '微调谱线必须包含在待保存的实测谱线中')
+        preview = self.calibration_preview(run_id, sample_position, scope=scope, measurement_passes=measurement_passes,
+                                           **({'manual_points': manual_points} if manual_points else {}))
+        if not preview['positions']:
+            raise AnalysisError('analysis_calibration_lines_invalid', '当前方法没有可保存的校正谱线')
         if measured is not None and (mode != 'measured' or not measured or not measured <= {str(row['line_id']) for row in preview['positions']}):
             raise AnalysisError('analysis_calibration_lines_invalid', '待保存的实测谱线与当前方法不符')
         for row in preview['positions']:
@@ -55,6 +64,8 @@ class AnalysisService:
         source = {'source_key': preview['source_key'], 'mode': mode, 'scope': scope}
         if measured is not None:
             source['measured_line_ids'] = sorted(measured)
+        if manual_points:
+            source['manual_points'] = manual_points
         preview['source_key'] = _sha(source)
         preview['mode'], preview['scope'] = mode, scope
         return self.methods.save_calibrated_positions(preview, actor_user_id)
@@ -88,6 +99,7 @@ class AnalysisService:
     ) -> dict[str, Any]:
         from ..spectrum_migration import SpectrumMigrationService
         from ..acquisition_import import AcquisitionRecordImporter
+        from ..devices import DeviceService
 
         if not record_ids or len(record_ids) != len(set(record_ids)) or len(record_ids) > 1000:
             raise AnalysisError("analysis_legacy_selection_invalid", "请选择不重复的旧样品记录")
@@ -95,7 +107,12 @@ class AnalysisService:
             method = self.methods.bind_snapshots(db).by_id(method_version_id, published_only=True)
             if method is None or calculation_profile(method.payload.get("conditions", {})) != "legacy_2_0_2":
                 raise AnalysisError("analysis_legacy_method_required", "旧样品须显式选择已发布的 legacy_2_0_2 方法版本")
-            geometry = self.methods.bind_geometry(db, method.payload.get("conditions", {}))
+            conditions = method.payload['conditions']
+            lines = _operational_lines(method.payload)
+            geometry = self.methods.bind_geometry(db, conditions)
+            drift = DeviceService.current_ccd_drift_um(db)
+            intervals = [interval for line in lines if (interval := exposure_interval(line, conditions)) is not None]
+            needed_frames = max([int(conditions.get('frame_count') or 0), *(end for _, end in intervals)])
             from ..legacy_migration import LegacyMigrationError
 
             try:
@@ -109,11 +126,22 @@ class AnalysisService:
                     raise AnalysisError(
                         "analysis_legacy_source_invalid", "仅支持已有正样号的 CDT/CMT 样品，空样和未命名记录需先核对"
                     )
-                if not geometry.accepts_legacy_layout(json.loads(row["layout_json"])):
+                compatibility = geometry.check_legacy_layout(json.loads(row["layout_json"]), allow_drift_um=drift)
+                if compatibility.reason:
                     raise AnalysisError(
                         "analysis_legacy_geometry_mismatch",
-                        "旧样品与所选方法的 CCD 布局或色散系数不一致，禁止隐式重采样",
+                        "旧样品与所选方法的 CCD 布局或色散曲线差异过大",
+                        details={"reason": compatibility.reason, "offset_um": compatibility.coefficient_offset_um,
+                                 "allow_ccd_drift_um": drift},
                     )
+                if row['format'] == 'cdt' and intervals:
+                    raise AnalysisError('analysis_legacy_interval_required', '当前方法需要分时曝光，请打开保留完整帧的 CMT 样品')
+                if row['format'] == 'cmt':
+                    available_frames = int(json.loads(row['ignition_json']).get('burn_count') or 0)
+                    if available_frames < needed_frames:
+                        raise AnalysisError('analysis_legacy_frame_count',
+                            f'CMT 只有 {available_frames} 次采样，方法需要 {needed_frames} 次',
+                            details={'required': needed_frames, 'available': available_frames})
                 if (
                     groups
                     and groups[-1][-1]["source_sha256"] == row["source_sha256"]
@@ -131,6 +159,7 @@ class AnalysisService:
                     groups.append([row])
             if any(len(group) > 10 for group in groups):
                 raise AnalysisError("analysis_legacy_repeats_limit", "旧重复组超过当前支持的十次，不能截断")
+            self.inputs.check_legacy_line_drift(geometry, lines, drift)
             standards = {
                 str(point.get("name") or "").strip().casefold()
                 for line in method.payload.get("lines", [])
@@ -185,6 +214,7 @@ class AnalysisService:
                     "method_version_id": method_version_id,
                     "sample_ids": samples,
                     "name_mappings": name_mappings,
+                    "allow_ccd_drift_um": drift,
                 },
             )
             return {
@@ -342,7 +372,7 @@ class AnalysisService:
             ),
         )
 
-    def _advance(self, db: sqlite3.Connection, run: sqlite3.Row, lines: list[dict[str, Any]]) -> None:
+    def _advance(self, db: sqlite3.Connection, run: sqlite3.Row, lines: list[dict[str, Any]], *, log_measurement: bool = False) -> None:
         sample_position = int(run["current_sample_position"])
         line_position = int(run["current_line_position"]) + 1
         sample_count = int(
@@ -362,7 +392,13 @@ class AnalysisService:
                 "UPDATE analysis_run_samples SET result_matrix_json=?, result_sha256=?, completed_at=? WHERE run_id=? AND position=?",
                 (_json(matrix), _sha(matrix), utc_now(), run["id"], sample_position),
             )
-            sample_position += 1
+            first = json.loads(run['measurement_calibration_json'] or '{}').get('sample_position', 0)
+            if sample_position < first:
+                sample_position = sample_position - 1 if sample_position > 0 else sample_count
+            elif first and sample_position == sample_count - 1:
+                sample_position = first - 1
+            else:
+                sample_position += 1
             line_position = 0
         if sample_position >= sample_count:
             matrices = [
@@ -380,6 +416,8 @@ class AnalysisService:
                 ),
                 (sample_position, result_hash, utc_now(), utc_now(), run["id"]),
             )
+            if log_measurement:
+                self.repository._message(db, run['id'], 'info', 'analysis.measurement.ended', '测量结束')
             self.repository._message(
                 db,
                 run["id"],
@@ -394,28 +432,43 @@ class AnalysisService:
                 (sample_position, line_position, utc_now(), run["id"]),
             )
 
-    def start(self, run_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
+    def start(self, run_id: int, actor_user_id: int | None = None, *, calibration: dict | None = None,
+              require_calibration: bool = False, log_measurement: bool = False) -> dict[str, Any]:
+        from .daily_operations import measurement_calibration
+        from ..devices import DeviceService
+
         with self.database.write() as db:
-            run, _, _ = self.repository._context(db, run_id)
+            db.execute('BEGIN IMMEDIATE')
+            run, payload, lines = self.repository._context(db, run_id)
             if run["status"] != "draft":
                 raise AnalysisError("analysis_state_invalid", "只有草稿分析运行可以开始")
             if any(not sample['name'].strip() for sample in json.loads(run['input_snapshot_json'])['samples']):
                 raise AnalysisError('analysis_sample_names_required', '请先录入样品编号，再开始测量', status_code=422)
+            if require_calibration and calibration is None:
+                raise AnalysisError('analysis_measurement_calibration_required', '请先校参考线（F5），再校正谱线（F6）')
+            checked = None
+            if calibration is not None:
+                drift = DeviceService.current_ccd_drift_um(db)
+                checked = measurement_calibration(self, db, run, payload, lines, calibration, drift)
             db.execute(
-                "UPDATE analysis_runs SET status='running', started_at=?, updated_at=? WHERE id=?",
-                (utc_now(), utc_now(), run_id),
+                "UPDATE analysis_runs SET status='running', started_at=?, updated_at=?, current_sample_position=?, "
+                "measurement_calibration_json=? WHERE id=?",
+                (utc_now(), utc_now(), checked['sample_position'] if checked else 0,
+                 _json(checked) if checked is not None else None, run_id),
             )
             self.repository._message(db, run_id, "info", "analysis.run.started", "分析运行已开始")
+            if log_measurement:
+                self.repository._message(db, run_id, 'info', 'analysis.measurement.started', '测量开始')
             self.repository._audit(
                 db,
                 self.repository._actor(db, actor_user_id),
                 "analysis.run.start",
                 run_id,
-                {"input_sha256": run["input_sha256"]},
+                {"input_sha256": run["input_sha256"], **({'measurement_calibration': checked} if checked else {})},
             )
         return self.repository.run(run_id)
 
-    def step(self, run_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
+    def step(self, run_id: int, actor_user_id: int | None = None, *, log_measurement: bool = False) -> dict[str, Any]:
         with self.database.write() as db:
             run, payload, lines = self.repository._context(db, run_id)
             pending = db.execute(
@@ -504,7 +557,8 @@ class AnalysisService:
                     )
                 else:
                     self._write_result(db, run_id, candidate)
-                    self._advance(db, run, lines)
+                    record_measurement(self.repository, db, run, candidate, log_detail=log_measurement)
+                    self._advance(db, run, lines, log_measurement=log_measurement)
             except AnalysisError as exc:
                 details = exc.details | {
                     "sample_position": run["current_sample_position"],
@@ -528,7 +582,8 @@ class AnalysisService:
         return self.repository.run(run_id)
 
     def intervene(
-        self, run_id: int, action: str, adjusted_position: int | None, reason: str, actor_user_id: int | None = None
+        self, run_id: int, action: str, adjusted_position: int | None, reason: str, actor_user_id: int | None = None,
+        *, log_measurement: bool = False,
     ) -> dict[str, Any]:
         with self.database.write() as db:
             run, payload, lines = self.repository._context(db, run_id)
@@ -579,6 +634,7 @@ class AnalysisService:
             )
             intervention_id = int(cursor.lastrowid)
             self._write_result(db, run_id, candidate, intervention_id)
+            record_measurement(self.repository, db, run, candidate, log_detail=log_measurement)
             db.execute(
                 "UPDATE analysis_checkpoints SET status=?, accepted_position=?, resolved_at=? WHERE id=?",
                 ("accepted" if action == "accept" else "discarded", after, now, checkpoint["id"]),
@@ -596,7 +652,7 @@ class AnalysisService:
                     "reason": reason.strip(),
                 },
             )
-            self._advance(db, run, lines)
+            self._advance(db, run, lines, log_measurement=log_measurement)
         return self.repository.run(run_id)
 
     def cancel(self, run_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
@@ -691,19 +747,24 @@ class AnalysisService:
                              ccd, can_analyze=can_analyze)
 
     def spectrum(self, run_id: int, sample_position: int, acquisition: Any, line_id: str | None = None, *,
-                 observation_interval: tuple[int, int] | None = None, band_position: int | None = None) -> dict[str, Any]:
+                 observation_interval: tuple[int, int] | None = None, band_position: int | None = None,
+                 reference_offset_points: int | None = None) -> dict[str, Any]:
         import hashlib
         import struct
         from ..spectral_lines import exposure_interval
         from ..acquisition import AcquisitionError
+        from ..spectrum_calibration import legacy_location
+        from ..spectrum_viewer import _wave
         with self.database.read() as db:
             run, payload, lines = self.repository._context(db, run_id)
             locator = self.methods.bind_geometry(db, payload.get('conditions', {}))
+            if lines and 'legacy_map_order' in lines[0]:
+                lines = sorted(lines, key=lambda line: line['legacy_map_order'])
             locations = []
             for line in lines:
                 position = locator.locate(float(line.get('actual_wavelength_nm') or line['wavelength_nm']))
                 if position is not None:
-                    locations.append({'id': line['id'], 'element': line['element'],
+                    locations.append({'id': line['id'], 'element': line['element'], 'line_type': line['line_type'],
                                       'wavelength_nm': line['wavelength_nm'],
                                       'ccd_index': position.ccd_index, 'point': position.point,
                                       'exposure_interval': exposure_interval(line, payload.get('conditions', {}))})
@@ -715,11 +776,34 @@ class AnalysisService:
             if sample is None:
                 raise AnalysisError('analysis_sample_not_found', '运行中不存在该样品', status_code=404)
             fixed = json.loads(run['input_snapshot_json'])['samples'][sample_position]
+            reference = next((line for line in lines if line['line_type'] == 'baseline'), None)
+            reference_point = None
+            if reference and run['calculation_profile'] == 'legacy_2_0_2':
+                result = db.execute('SELECT peak_position FROM analysis_line_results WHERE run_id=? AND sample_position=? '
+                                    'AND line_id=?', (run_id, sample_position, str(reference['id']))).fetchone()
+                calibration = json.loads(run['measurement_calibration_json'] or '{}')
+                if result:
+                    reference_point = result['peak_position']
+                elif calibration.get('sample_position') == sample_position:
+                    reference_point = calibration.get('positions', {}).get(str(reference['id']), {}).get('measured_point')
         try:
             snapshot = acquisition.spectrum_snapshot(sample['acquisition_sample_id'])
         except AcquisitionError as exc:
             raise AnalysisError(exc.code, exc.message, status_code=exc.status_code) from exc
         multiple = bool((snapshot.get('turns') or {}).get('multiple'))
+        source = json.loads(snapshot['sample'].get('simulator_json') or '{}')
+        layout = source.get('source_layout') if source.get('source_format') in {'cdt', 'cmt'} else None
+        legacy_reference = None
+        offset = 0
+        if layout and reference and run['calculation_profile'] == 'legacy_2_0_2':
+            theoretical = legacy_location(layout, reference['wavelength_nm'])
+            stored = legacy_location(layout, reference.get('actual_wavelength_nm') or reference['wavelength_nm'])
+            if theoretical and stored and theoretical[0] == stored[0]:
+                real_point = stored[1] if reference_point is None else reference_point
+                offset = theoretical[1] - real_point if reference_offset_points is None else reference_offset_points
+                legacy_reference = {'line_id': reference['id'], 'theoretical_point': theoretical[1], 'offset_points': offset,
+                                    'coefficients': layout['ws_cof'][:3], 'gap_points': layout.get('gap_points', []),
+                                    'points_per_ccd': layout['points_per_ccd']}
         band_key = lambda band: (band.get('turn_index', 0), band['ccd_index']) if multiple else band['ccd_index']
         expected = {band_key(item): item['mean_sha256'] for item in fixed['bands']}
         if {band_key(band) for band in snapshot['bands']} != set(expected):
@@ -728,14 +812,29 @@ class AnalysisService:
             blob = struct.pack(f"<{len(band['mean_points'])}f", *band['mean_points'])
             if hashlib.sha256(blob).hexdigest() != expected.get(band_key(band)):
                 raise AnalysisError('analysis_band_integrity_failed', '谱图与分析输入快照哈希不符')
-            if 'wavelengths_nm' not in band:
+            if legacy_reference:
+                ccd = band['ccd_index']
+                left = ccd * legacy_reference['points_per_ccd'] + sum(legacy_reference['gap_points'][:ccd])
+                band['wavelengths_nm'] = [_wave(left + point + offset, legacy_reference['coefficients'])
+                                          for point in range(len(band['mean_points']))]
+            elif 'wavelengths_nm' not in band:
                 band['wavelengths_nm'] = [locator.wavelength_at(band['ccd_index'], point)
                                           for point in range(len(band['mean_points']))]
         if snapshot.get('turns'):
+            interval_lines = {}
+            line_types = {line['id']: line['line_type'] for line in lines}
+            for line in lines:
+                if 'legacy_map_order' in line:
+                    interval_lines.setdefault(line.get('source_line_id', line['id']), []).append(line)
             locations = [{'id': line['id'], 'element': line['element'], 'wavelength_nm': line['wavelength_nm'],
+                'line_type': line_types.get(line['id']),
                 'ccd_index': line['ccd_index'], 'point': line['point_index'], 'exposure_interval': line['exposure_interval'],
                 'turn_index': turn['turn_index'], 'angle_deg': turn['angle_deg']}
                 for turn in snapshot['turns']['plan'] for line in turn['lines']]
+            if interval_lines:
+                locations = [{**location, 'id': line['id'], 'line_type': line['line_type'],
+                              'exposure_interval': exposure_interval(line, payload['conditions'])}
+                             for location in locations for line in interval_lines.get(location['id'], [])]
         interval = observation_interval or (exposure_interval(selected_line, payload.get('conditions', {})) if selected_line else None)
         for band in snapshot['bands']:
             band['observation_frame_count'] = (snapshot['sample']['burn_frame_count']
@@ -761,7 +860,8 @@ class AnalysisService:
                 band['mean_sha256'] = hashlib.sha256(struct.pack(f"<{len(band['mean_points'])}f", *band['mean_points'])).hexdigest()
         return {'run_id': run_id, 'sample_position': sample_position, 'sample_name': sample['sample_name'],
                 'acquisition_sample_id': sample['acquisition_sample_id'], 'selected_line_id': line_id,
-                'exposure_interval': interval, 'bands': snapshot['bands'], 'lines': locations}
+                'exposure_interval': interval, 'bands': snapshot['bands'], 'lines': locations,
+                **({'legacy_reference': legacy_reference} if legacy_reference else {})}
 
     def record_observation_print(self, run_id: int, details: dict, actor_user_id: int) -> None:
         with self.database.write() as db:

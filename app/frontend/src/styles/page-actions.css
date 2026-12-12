@@ -57,15 +57,3 @@
 :root .app-shell .remaining-page .queue-context-controls > .file-actions { flex: 0 1 auto; }
 :root .app-shell .help-index > .search-field { width: 100%; min-width: 0; margin-bottom: 12px; }
 :root .app-shell .help-index > .search-field input { width: 100%; min-width: 0; }
-:root .app-shell .data-processing-page .output-workspace-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 16px;
-}
-:root .app-shell .data-processing-page .output-workspace-toolbar .postprocessing-view-tabs { margin: 0; border: 0; }
-:root .app-shell .output-workspace-toolbar > .page-file-actions-slot { margin-left: auto; }
-:root .app-shell .device-debug-toolbar { border-bottom-color: var(--line); }

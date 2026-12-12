@@ -96,6 +96,7 @@ test('task rows expose concrete capture phases and the available hardware status
   assert.equal(resolveSpectroscopyStatus(captureStatusInput({
     status: 'draft', last_event: { details: { turn_position: { angle_deg: 30 } } }
   })).key, 'positioned')
+  assert.equal(resolveSpectroscopyStatus(captureStatusInput({ status: 'draft', last_event: {} })).key, 'idle')
   assert.equal(resolveSpectroscopyStatus(captureStatusInput({ status: 'pre_excitation', last_message: '正在定位转角' })).key, 'positioning')
 })
 

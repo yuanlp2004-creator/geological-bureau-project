@@ -305,7 +305,7 @@ def test_v33_replay_preserves_evidence_and_constraints(tmp_path, monkeypatch):
     assert result['status'] == 'stopped'
     evidence = service.frames(task['id'], evidence=True, include_points=True)
     with database.write() as db:
-        db.execute('DELETE FROM schema_migrations WHERE version=33')
+        db.execute('DELETE FROM schema_migrations WHERE version>=33')
     Database(database.path).initialize()
     assert evidence == service.frames(task['id'], evidence=True, include_points=True)
     with database.write() as db:

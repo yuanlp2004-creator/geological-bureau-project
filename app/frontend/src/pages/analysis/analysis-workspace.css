@@ -155,7 +155,6 @@
 :root .app-shell .analysis-workbench.remaining-page.analysis-preparing .analysis-main { height: auto; }
 :root .app-shell .analysis-workbench.remaining-page.analysis-no-batches .analysis-layout { grid-template-columns: minmax(0, 1fr); }
 :root .app-shell .analysis-workbench.remaining-page.analysis-no-batches .analysis-sidebar,
-:root .app-shell .analysis-workbench.remaining-page.analysis-no-batches .analysis-header-actions button:first-child { display: none; }
 :root .app-shell .analysis-workbench.remaining-page.analysis-preparing .analysis-setup { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px; max-width: 1100px; width: 100%; z-index: auto; }
 :root .app-shell .analysis-workbench.remaining-page.analysis-preparing .analysis-setup .form-disclosure { display: contents; }
 :root .app-shell .analysis-workbench.remaining-page.analysis-preparing .analysis-setup .disclosure-toggle { justify-self: start; order: -1; }

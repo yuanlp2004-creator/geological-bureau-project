@@ -14,6 +14,11 @@ class LinePosition(NamedTuple):
     within_margin: bool
 
 
+class LegacyLayoutCheck(NamedTuple):
+    reason: str | None
+    coefficient_offset_um: float | None = None
+
+
 def prepared_layout_geometry(layout: sqlite3.Row) -> dict:
     return {key: layout[key] for key in ('frame_count', 'ccds_per_frame', 'points_per_ccd', 'point_width')} | {
         'ccd_indices': json.loads(layout['ccd_indices_json']),
@@ -40,16 +45,52 @@ class MethodLineLocator:
             'allow_gap_error_um': float(self._layout['allow_drift_um']),
         }
 
-    def accepts_legacy_layout(self, source: dict) -> bool:
+    def check_legacy_layout(self, source: dict, *, allow_drift_um: float, allow_gap_error_um: float = 150,
+                            allow_subset: bool = False) -> LegacyLayoutCheck:
         gaps = json.loads(self._layout['gap_points_json'])
         coefficients = json.loads(self._dispersion['coefficients_json'])
         indices = json.loads(self._layout['ccd_indices_json'])
-        return (source.get('points_per_ccd') == self._layout['points_per_ccd']
-                and set(source.get('ccd_indices', [])) <= set(indices)
-                and len(gaps) == len(source.get('gap_points', []))
-                and all(math.isclose(a,b,rel_tol=0,abs_tol=1e-4) for a,b in zip(gaps,source['gap_points']))
-                and len(source.get('ws_cof', [])) >= 3 and len(coefficients) >= 3
-                and all(math.isclose(a,b,rel_tol=0,abs_tol=1e-4) for a,b in zip(coefficients[:3],source['ws_cof'][:3])))
+        point_width = float(self._layout['point_width'])
+        source_gaps, source_indices = source.get('gap_points', []), source.get('ccd_indices', [])
+        complete = all(key in source for key in ('frame_count', 'ccds_per_frame', 'point_width'))
+        if (source.get('points_per_ccd') != self._layout['points_per_ccd']
+            or not source_indices or not set(source_indices) <= set(indices)
+            or (complete and ((not allow_subset and source_indices != indices) or any(source[key] != self._layout[key]
+                for key in ('frame_count', 'ccds_per_frame', 'point_width'))))
+            or len(gaps) != len(source_gaps)
+            or any(round(abs(a - b) * point_width) > allow_gap_error_um for a, b in zip(gaps, source_gaps))):
+            return LegacyLayoutCheck('ccd_layout')
+        source_coefficients = source.get('ws_cof', [])
+        if len(source_coefficients) < 3 or len(coefficients) < 3:
+            return LegacyLayoutCheck('dispersion_missing')
+        offset_um = abs(source_coefficients[2] - coefficients[2]) * point_width
+        # Some native calibrations store only A/B/C. Use the local wavelength-per-step
+        # at the centre of the published range when a legacy WavePerStep is absent.
+        midpoint = (self._dispersion['wavelength_min'] + self._dispersion['wavelength_max']) / 2
+
+        def wave_per_step(values):
+            if len(values) >= 4 and values[3] != 0:
+                return values[3]
+            slope = 2 * values[0] * midpoint + values[1]
+            return 1 / slope if slope else None
+
+        if source_coefficients[:3] != coefficients[:3] or (len(source_coefficients) >= 4 and len(coefficients) >= 4):
+            left, right = wave_per_step(source_coefficients), wave_per_step(coefficients)
+            if left is None or right is None or abs(left - right) > 0.0005:
+                return LegacyLayoutCheck('dispersion_slope', offset_um)
+        if offset_um > allow_drift_um:
+            return LegacyLayoutCheck('dispersion_offset', offset_um)
+        return LegacyLayoutCheck(None, offset_um)
+
+    def within_legacy_drift(self, wavelength_nm: float, allow_drift_um: float, *, offset_points: int = 0) -> bool:
+        coefficients = json.loads(self._dispersion['coefficients_json'])
+        step = self._geometry._wave_to_step(wavelength_nm, coefficients) + offset_points
+        margin = allow_drift_um / self._layout['point_width']
+        for band in self._geometry._layout_geometry(self._layout):
+            if step <= band['right_step']:
+                point = round(step - band['left_step'])
+                return margin <= point <= self._layout['points_per_ccd'] - 1 - margin
+        return False
 
     def locate(self, wavelength_nm: float) -> LinePosition | None:
         """沿用方法的波长换算和 CCD 边界规则，越界返回 None。"""

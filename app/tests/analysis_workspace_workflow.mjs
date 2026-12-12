@@ -21,7 +21,7 @@ export async function checkAnalysisWorkspace(page, fixture, result, output) {
   result.preparationLayouts = []
   for (const [width, height, theme] of [[1440, 1000, 'light'], [1060, 1000, 'dark'], [1060, 680, 'light']]) {
     await call(page, '/api/v1/settings', { display: { theme, density: 'comfortable' } }, 'PATCH')
-    await page.getByRole('button', { name: '刷新服务状态', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     if (process.env.QA_CDP) await page.evaluate(({ width, height }) => window.__TAURI__.core.invoke('plugin:window|set_size', { value: { Logical: { width, height } } }), { width, height })
     else await page.setViewportSize({ width, height })
     await preparation.locator('.analysis-create-footer button').scrollIntoViewIfNeeded()
@@ -157,7 +157,7 @@ export async function checkAnalysisWorkspace(page, fixture, result, output) {
   await host.getByRole('button', { name: '曲线图', exact: true }).click()
   for (const [width, height, theme, density] of [[1440, 1000, 'light', 'comfortable'], [1060, 1000, 'dark', 'compact'], [1060, 680, 'light', 'compact']]) {
     await call(page, '/api/v1/settings', { display: { theme, density } }, 'PATCH')
-    await page.getByRole('button', { name: '刷新服务状态', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     if (process.env.QA_CDP) await page.evaluate(({ width, height }) => window.__TAURI__.core.invoke('plugin:window|set_size', { value: { Logical: { width, height } } }), { width, height })
     else await page.setViewportSize({ width, height })
     await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme)

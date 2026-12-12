@@ -18,7 +18,7 @@ type FrameObservation = {
 export function useCaptureMeasurement(token: string, task: AcquisitionTask | undefined, turn: number, ccd: number) {
   const [held, setHeld] = useState<(FrameScope & { taskId: number }) | null>(null)
   const [loaded, setLoaded] = useState<{ key: string; data?: FrameObservation; error?: string }>()
-  const active = task?.id === held?.taskId ? held : null
+  const active = held && task?.id === held.taskId ? { ...held, ccd } : null
   const completedTurn = task?.turns?.multiple && (task.status === 'completed' ||
     (task.status !== 'between_repeats' && turn < task.turns.completed_turns))
   const available = completedTurn ? task.burn_frame_count : !task?.turns || task.turns.turn_index === turn ? task?.burn_frames_captured ?? 0 : 0
@@ -59,7 +59,7 @@ export function CaptureMeasurement({ observation }: { observation: ReturnType<ty
   return <section className="capture-measurement" aria-label="采集测量观察">
     <div className="capture-measurement-controls">
       <output aria-live="polite">{scope ? `转角 ${scope.turn + 1} · CCD ${scope.ccd + 1} · 重复 ${scope.repeat + 1} · 燃烧帧 ${scope.frame + 1}${frame?.rows.length ? ` · ${anomalies ? `${anomalies} 条峰形异常` : '未发现峰形异常'}` : ''}` : '等待首个燃烧帧入库'}</output>
-      <button type="button" aria-pressed={held} disabled={!scope} title="锁定观察帧，采集继续进行" onClick={toggle}>{held ? '跟随新帧' : '慢进观察'}</button>
+      <button type="button" aria-pressed={held} disabled={!scope} onClick={toggle}>{held ? '跟随新帧' : '慢进观察'}</button>
       {held && <>
         <button type="button" disabled={!scope?.frame} onClick={() => step(-1)}>上一帧</button>
         <button type="button" disabled={scope == null || scope.frame >= last} onClick={() => step(1)}>下一帧</button>

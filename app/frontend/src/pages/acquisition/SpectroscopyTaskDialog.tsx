@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+import { FormFeedback, type useFormFeedback } from '../../components/FormFeedback'
 
 /** The page owns the draft; closing this dialog keeps its fields mounted. */
-export function SpectroscopyTaskDialog({ open, title, busy, error, actions, dismissLabel, onCancel, children }: {
+export function SpectroscopyTaskDialog({ open, title, busy, error, feedback, actions, dismissLabel, onCancel, children }: {
   open: boolean
   title: string
   busy: boolean
   error?: string | null
+  feedback?: ReturnType<typeof useFormFeedback>
   actions?: ReactNode
   dismissLabel?: string
   onCancel: () => void
@@ -35,8 +37,9 @@ export function SpectroscopyTaskDialog({ open, title, busy, error, actions, dism
       <button type="button" className="icon-button" aria-label={`${dismissLabel ?? '取消'}${title}`} disabled={busy}
         onMouseDown={event => event.preventDefault()} onClick={onCancel}><X size={17} /></button>
     </header>
-    <div className="spectroscopy-task-fields">
+    <div className="spectroscopy-task-fields" onChangeCapture={feedback?.clear}>
       {error && <p className="auth-error" role="alert">{error}</p>}
+      {feedback && <FormFeedback feedback={feedback} />}
       {children}
     </div>
     <footer><button type="button" className="secondary-button" disabled={busy}

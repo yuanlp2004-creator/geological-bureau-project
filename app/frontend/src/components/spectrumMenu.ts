@@ -1,5 +1,5 @@
 import type { MenuGroup, MenuItem } from './ContextMenu'
-import { MAX_SPECTRUM_ZOOM, ZOOM_IN, ZOOM_OUT, type SpectrumAxis, type SpectrumViewRange } from './spectrumZoom'
+import { spectrumAxisZoomState, spectrumZoomLevels, ZOOM_IN, ZOOM_OUT, type SpectrumAxis, type SpectrumViewRange } from './spectrumZoom'
 
 export type CcdNavigation = { current: number; indices: number[]; choose: (ccd: number) => void; labels?: Record<number, string> }
 
@@ -15,15 +15,15 @@ export function zoomMenuItems(axis: SpectrumAxis, zoom: (axis: SpectrumAxis, fac
 export function spectrumMenuGroups(navigation: CcdNavigation | undefined, view: SpectrumViewRange, full: SpectrumViewRange,
   zoom: (axis: SpectrumAxis, factor: number) => void, fixed: MenuItem, extras: MenuGroup = []): MenuGroup[] {
   const index = navigation?.indices.indexOf(navigation.current) ?? -1
-  const xZoom = (full.xMax - full.xMin) / (view.xMax - view.xMin)
-  const yZoom = (full.yMax - full.yMin) / (view.yMax - view.yMin)
+  const zoomLevels = spectrumZoomLevels(view, full)
+  const x = spectrumAxisZoomState(zoomLevels.x)
+  const y = spectrumAxisZoomState(zoomLevels.y)
   return [
     navigation ? [
       { label: '上一 CCD', disabled: index <= 0, run: () => navigation.choose(navigation.indices[index - 1]) },
       { label: '下一 CCD', disabled: index < 0 || index >= navigation.indices.length - 1, run: () => navigation.choose(navigation.indices[index + 1]) }
     ] : [],
-    [...zoomMenuItems('x', zoom, xZoom < MAX_SPECTRUM_ZOOM - 1e-6, xZoom > 1 + 1e-6),
-      ...zoomMenuItems('y', zoom, yZoom < MAX_SPECTRUM_ZOOM - 1e-6, yZoom > 1 + 1e-6)],
+    [...zoomMenuItems('x', zoom, x.canEnlarge, x.canShrink), ...zoomMenuItems('y', zoom, y.canEnlarge, y.canShrink)],
     [fixed, ...extras]
   ]
 }

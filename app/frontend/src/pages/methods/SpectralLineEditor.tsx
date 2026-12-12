@@ -1,5 +1,4 @@
-import { AdvancedSettings } from '../../components/AdvancedSettings'
-import { CheckCircle2, CircleX, Clock3, Info, Plus, Save, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { CheckCircle2, CircleX, Clock3, Info, Save, SlidersHorizontal, Trash2 } from 'lucide-react'
 import {
   type LineDetectability,
   type SpectralLine,
@@ -8,13 +7,18 @@ import {
 } from '../../api'
 import { NumericInput as EmptyableNumberInput } from '../../components/NumericInput'
 import { NumberField } from './NumberField'
+import { StandardPointsGrid } from './StandardPointsGrid'
 import { AnalysisUnitSelect } from '../../components/AnalysisUnitSelect'
-import { convertLineUnit, decimalLimit, unitScale } from '../../components/analysisUnits'
+import { convertLineUnit, decimalLimit } from '../../components/analysisUnits'
 import { lineTypeLabel } from './spectralLineDraft'
 
 // 父页面统一持有草稿、选中项和请求状态。
 type PanelProps = {
+  invalidFields: readonly string[]
+  errorId: string
   exposureEnabled: boolean
+  singleFrameExposure: boolean
+  importedStandards: boolean
   frameCount: number
   listCollapsed: boolean
   setListCollapsed: React.Dispatch<React.SetStateAction<boolean>>
@@ -40,7 +44,11 @@ type PanelProps = {
 }
 
 export function SpectralLineEditor({
+  invalidFields,
+  errorId,
   exposureEnabled,
+  singleFrameExposure,
+  importedStandards,
   frameCount,
   listCollapsed,
   setListCollapsed,
@@ -64,6 +72,10 @@ export function SpectralLineEditor({
   internalLines,
   save,
 }: PanelProps) {
+  const validation = (field: string, ...relatedFields: string[]) => {
+    const invalid = [field, ...relatedFields].some(key => invalidFields.includes(key))
+    return { 'data-line-field': field, 'aria-invalid': invalid || undefined, 'aria-describedby': invalid ? errorId : undefined }
+  }
   return (
     <section className="surface spectral-editor-surface">
       <div className="surface-heading">
@@ -139,16 +151,16 @@ export function SpectralLineEditor({
             {!isBaseline && <section className="spectral-exposure-block" aria-label="谱线曝光区间">
               <h3>谱线曝光区间</h3>
               <p className="method-exposure-help">{exposureEnabled
-                ? `当前为区间曝光：分别设置每条谱线使用的帧，范围为1–${frameCount}，至少连续两帧。未单独指定时使用完整采集区间。`
+                ? `分别设置每条谱线使用的帧，范围为 1–${frameCount}。${singleFrameExposure ? '起始帧和结束帧可以相同。' : '至少连续两帧。'}未单独指定时使用完整采集区间。`
                 : '当前为简单均值：逐线曝光区间不参与计算。请先在方法参数中开启“区间曝光”并保存方法。'}</p>
               <label className="field"><span>曝光起始帧</span>
-                <EmptyableNumberInput min="1" max={frameCount} value={draft.exposure_start_frame ?? 1}
+                <EmptyableNumberInput {...validation('exposure_start_frame')} min="1" max={frameCount} value={draft.exposure_start_frame ?? 1}
                   disabled={!canWrite || busy || !exposureEnabled} onValueChange={(value) => setDraft((previous) => ({
                     ...previous, exposure_start_frame: value, exposure_end_frame: previous.exposure_end_frame ?? frameCount
                   }))} />
               </label>
               <label className="field"><span>曝光结束帧</span>
-                <EmptyableNumberInput min="1" max={frameCount} value={draft.exposure_end_frame ?? frameCount}
+                <EmptyableNumberInput {...validation('exposure_end_frame')} min="1" max={frameCount} value={draft.exposure_end_frame ?? frameCount}
                   disabled={!canWrite || busy || !exposureEnabled} onValueChange={(value) => setDraft((previous) => ({
                     ...previous, exposure_start_frame: previous.exposure_start_frame ?? 1, exposure_end_frame: value
                   }))} />
@@ -157,6 +169,7 @@ export function SpectralLineEditor({
             <label className="field">
               <span>谱线类型</span>
               <select
+                {...validation('line_type')}
                 value={draft.line_type}
                 onChange={(event) => setLineType(event.target.value as SpectralLineInput['line_type'])}
                 disabled={!canWrite || isBaseline}
@@ -170,6 +183,7 @@ export function SpectralLineEditor({
             <label className="field">
               <span>元素</span>
               <select
+                {...validation('element')}
                 value={draft.element}
                 onChange={(event) => updateDraft('element', event.target.value)}
                 disabled={!canWrite || isBaseline}
@@ -180,6 +194,7 @@ export function SpectralLineEditor({
               </select>
             </label>
             <NumberField
+              {...validation('wavelength_nm')}
               label="理论波长 (nm)"
               value={draft.wavelength_nm}
               min={160}
@@ -196,6 +211,7 @@ export function SpectralLineEditor({
               }
             />
             <NumberField
+              {...validation('actual_wavelength_nm')}
               label="实际波长 (nm)"
               value={draft.actual_wavelength_nm ?? draft.wavelength_nm}
               min={160}
@@ -236,6 +252,7 @@ export function SpectralLineEditor({
           <div className="spectral-toggle-grid">
             <label>
               <input
+                {...validation('enabled')}
                 type="checkbox"
                 checked={draft.enabled}
                 onChange={(event) => updateDraft('enabled', event.target.checked)}
@@ -248,6 +265,7 @@ export function SpectralLineEditor({
             </label>
             <label>
               <input
+                {...validation('critical_band')}
                 type="checkbox"
                 checked={draft.critical_band}
                 onChange={(event) => updateDraft('critical_band', event.target.checked)}
@@ -267,6 +285,7 @@ export function SpectralLineEditor({
             <label className="field">
               <span>定位谱线</span>
               <select
+                {...validation('alignment_line_id')}
                 value={draft.alignment_line_id ?? ''}
                 onChange={(event) => updateDraft('alignment_line_id', event.target.value || null)}
                 disabled={!canWrite || isBaseline}
@@ -282,6 +301,7 @@ export function SpectralLineEditor({
             <label className="field">
               <span>内标谱线</span>
               <select
+                {...validation('internal_standard_line_id', 'internal_standard_mode', 'background_line_id')}
                 value={draft.internal_standard_mode === 'line' ? `line:${draft.internal_standard_line_id ?? ''}` : draft.internal_standard_mode}
                 onChange={(event) => {
                   const value = event.target.value
@@ -312,6 +332,7 @@ export function SpectralLineEditor({
           </div>
           <div className="spectral-form-grid dense">
             <NumberField
+              {...validation('scan_width_points')}
               label="扫描点数"
               value={draft.scan_width_points}
               min={5}
@@ -320,6 +341,7 @@ export function SpectralLineEditor({
               onChange={(value) => updateDraft('scan_width_points', value)}
             />
             <NumberField
+              {...validation('background_offset_points')}
               label="背景位置"
               value={draft.background_offset_points}
               min={-100}
@@ -330,6 +352,7 @@ export function SpectralLineEditor({
             <label className="field">
               <span>峰值方式</span>
               <select
+                {...validation('peak_mode')}
                 value={draft.peak_mode}
                 onChange={(event) =>
                   setDraft((previous) => ({
@@ -346,6 +369,7 @@ export function SpectralLineEditor({
               </select>
             </label>
             <NumberField
+              {...validation('peak_width_points')}
               label="计算点数"
               value={draft.peak_width_points}
               min={1}
@@ -357,6 +381,7 @@ export function SpectralLineEditor({
             <label className="field">
               <span>拟合方式</span>
               <select
+                {...validation('fit_mode')}
                 value={draft.fit_mode}
                 onChange={(event) => updateDraft('fit_mode', event.target.value as SpectralLineInput['fit_mode'])}
                 disabled={!canWrite || isBaseline}
@@ -368,14 +393,16 @@ export function SpectralLineEditor({
               </select>
             </label>
             <label className="toggle-row compact-toggle">
-              <input type="checkbox" checked={draft.coordinate_type === 'logarithmic'}
+              <input {...validation('coordinate_type')} type="checkbox" checked={draft.coordinate_type === 'logarithmic'}
                 onChange={(event) => updateDraft('coordinate_type', event.target.checked ? 'logarithmic' : 'normal')}
                 disabled={!canWrite || isBaseline} />
               <strong>对数坐标</strong>
             </label>
             <AnalysisUnitSelect label="单位" value={draft.unit} disabled={!canWrite || isBaseline}
+              validation={validation('unit')}
               onChange={(unit) => setDraft((previous) => convertLineUnit(previous, unit))} />
             <NumberField
+              {...validation('decimal_places')}
               label="小数位数"
               value={draft.decimal_places}
               min={0}
@@ -384,6 +411,7 @@ export function SpectralLineEditor({
               onChange={(value) => updateDraft('decimal_places', value)}
             />
             <NumberField
+              {...validation('lower_peak')}
               label="最低峰值"
               value={draft.lower_peak}
               min={100}
@@ -392,6 +420,7 @@ export function SpectralLineEditor({
               onChange={(value) => updateDraft('lower_peak', value)}
             />
             <NumberField
+              {...validation('minimum_peak_ratio')}
               label="最小倍数"
               value={draft.minimum_peak_ratio}
               min={1.1}
@@ -402,144 +431,11 @@ export function SpectralLineEditor({
             />
           </div>
 
-          <AdvancedSettings title="高级谱线参数">
-            <div className="advanced-field-grid">
-              <NumberField
-              label="优先级"
-              value={draft.priority}
-              min={0}
-              max={100}
-              disabled={!canWrite || isBaseline}
-              onChange={(value) => updateDraft('priority', value)}
-            />
-              <NumberField
-              label="有效下限"
-              value={draft.valid_range_min}
-              min={0}
-              max={9999999}
-              step="any"
-              disabled={!canWrite || isBaseline}
-              onChange={(value) => updateDraft('valid_range_min', value)}
-            />
-              <NumberField
-              label="有效上限"
-              value={draft.valid_range_max}
-              min={0}
-              max={9999999}
-              step="any"
-              disabled={!canWrite || isBaseline}
-              onChange={(value) => updateDraft('valid_range_max', value)}
-            />
-            </div>
-          </AdvancedSettings>
-
           {draft.line_type === 'analysis' && (
-            <>
-              <div className="spectral-section-title">
-                <strong>
-                  标准点 <i>{draft.standard_points.length}/50</i>
-                </strong>
-                {canWrite && (
-                  <button
-                    className="secondary-button compact"
-                    onClick={() =>
-                      updateDraft('standard_points', [
-                        ...draft.standard_points,
-                        {
-                          name: `S${draft.standard_points.length + 1}`,
-                          value: draft.standard_points.length + 1,
-                          active: true
-                        }
-                      ])
-                    }
-                    disabled={isBaseline || draft.standard_points.length >= 50}
-                  >
-                    <Plus size={14} />
-                    添加
-                  </button>
-                )}
-              </div>
-              <div className="standard-points-wrap">
-                <table className="standard-points-table">
-                  <thead>
-                    <tr>
-                      <th>启用</th>
-                      <th>名称</th>
-                      <th>含量 / 浓度 ({draft.unit})</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {draft.standard_points.map((point, index) => (
-                      <tr key={index}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            checked={point.active}
-                            onChange={(event) =>
-                              updateDraft(
-                                'standard_points',
-                                draft.standard_points.map((item, itemIndex) =>
-                                  itemIndex === index ? { ...item, active: event.target.checked } : item
-                                )
-                              )
-                            }
-                            disabled={!canWrite || isBaseline}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            value={point.name}
-                            maxLength={50}
-                            onChange={(event) =>
-                              updateDraft(
-                                'standard_points',
-                                draft.standard_points.map((item, itemIndex) =>
-                                  itemIndex === index ? { ...item, name: event.target.value } : item
-                                )
-                              )
-                            }
-                            disabled={!canWrite || isBaseline}
-                          />
-                        </td>
-                        <td>
-                          <EmptyableNumberInput
-                            min={9.9e-7 / unitScale(draft.unit)}
-                            max="9999999"
-                            step="any"
-                            value={point.value}
-                            onValueChange={(value) =>
-                              updateDraft(
-                                'standard_points',
-                                draft.standard_points.map((item, itemIndex) =>
-                                  itemIndex === index ? { ...item, value } : item
-                                )
-                              )
-                            }
-                            disabled={!canWrite || isBaseline}
-                          />
-                        </td>
-                        <td>
-                          <button
-                            className="icon-button compact danger"
-                            title="删除标准点"
-                            onClick={() =>
-                              updateDraft(
-                                'standard_points',
-                                draft.standard_points.filter((_, itemIndex) => itemIndex !== index)
-                              )
-                            }
-                            disabled={!canWrite || isBaseline || draft.standard_points.length <= 4}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
+            <StandardPointsGrid key={selected?.id ?? 'new'} points={draft.standard_points}
+              unit={draft.unit} imported={importedStandards} canWrite={canWrite && !isBaseline} busy={busy}
+              invalidFields={invalidFields} errorId={errorId}
+              onChange={(points) => updateDraft('standard_points', points)} />
           )}
           {canWrite && !isBaseline && (
             <div className="spectral-savebar">

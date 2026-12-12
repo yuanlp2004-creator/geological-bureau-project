@@ -36,7 +36,6 @@ export function EvaporationCurvePlot({ rows, metric, label, navigation }: {
     <div className="observation-status" aria-live="polite"><output aria-label="蒸发曲线读数">{cursor
       ? `帧 ${rows[cursor.datum.point.point_index].frame_index + 1} · 时间 ${cursor.datum.x.toFixed(3)} 秒 · ${label} ${cursor.datum.y.toFixed(3)}${locked ? ' · 已锁定' : ''}`
       : '移动鼠标查看强度，单击曲线锁定点位'}</output></div>
-    <div className="observation-status" aria-label="蒸发曲线视野">时间 {view.xMin.toFixed(3)}–{view.xMax.toFixed(3)} 秒 · 强度 {view.yMin.toFixed(3)}–{view.yMax.toFixed(3)}</div>
   </div>
 }
 

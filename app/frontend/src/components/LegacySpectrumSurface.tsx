@@ -5,7 +5,8 @@ import { legacyGray } from './legacyObservation'
 import './legacy-viewing.css'
 
 type Props = {
-  title: ReactNode
+  title?: ReactNode
+  showReadout?: boolean
   curves: SpectrumPlotCurve[]
   xMin: number; xMax: number; yMin: number; yMax: number
   cursor: SpectrumPlotCursor | null
@@ -17,6 +18,7 @@ type Props = {
   onPan: (x: number, y: number) => void
   onBox: (range: {xMin:number;xMax:number;yMin:number;yMax:number}) => void
   upperTable?: ReactNode
+  showGrayscale?: boolean
   onSpectrumContext?: SpectrumContextHandler
   children: ReactNode
 }
@@ -26,7 +28,7 @@ export function LegacySpectrumSurface(p: Props) {
   const root = useRef<HTMLDivElement>(null), clip = useId()
   const strip = useRef<SVGSVGElement>(null)
   const [{ width, left: plotLeft, plotWidth }, setGeometry] = useState({ width: 960, left: 54, plotWidth: 872 })
-  const showStrip = p.upperTable == null
+  const showStrip = p.showGrayscale !== false && p.upperTable == null
   const drag = useRef<{ start:number; last:number } | null>(null)
   useLayoutEffect(() => {
     const element = strip.current
@@ -47,6 +49,7 @@ export function LegacySpectrumSurface(p: Props) {
   const span = p.xMax - p.xMin || 1
   const x = (value: number) => plotLeft + (value - p.xMin) / span * plotWidth
   const grayscale = useMemo(() => {
+    if (!showStrip) return []
     const maximum = data.reduce((max, datum) => Math.max(max, datum.y), 5000)
     return data.map((datum, index) => {
       const previous = data[index - 1]
@@ -62,7 +65,7 @@ export function LegacySpectrumSurface(p: Props) {
         x={x(start)} y="0" width={x(end) - x(start)} height="72" shapeRendering="crispEdges"
         fill={`rgb(${gray}, ${gray}, ${gray})`}/>
     })
-  }, [data, p.xMin, p.xMax, span, plotLeft, plotWidth])
+  }, [data, p.xMin, p.xMax, span, plotLeft, plotWidth, showStrip])
   const nativeX = (event: React.MouseEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     const fraction = ((event.clientX - rect.left) / rect.width * width - plotLeft) / plotWidth
@@ -75,8 +78,8 @@ export function LegacySpectrumSurface(p: Props) {
   const left = pick(p.xMin)?.datum, right = pick(p.xMax)?.datum
   const formatEdge = (datum: typeof left) => datum ? `${datum.point.point_index + 1}${datum.point.wavelength_nm == null ? '' : ` (${datum.point.wavelength_nm.toFixed(4)})`}` : '—'
   return <div className="legacy-spectrum-visual" ref={root} data-testid="legacy-spectrum-surface">
-    <div className="legacy-spectrum-banner">{p.title}</div>
-    {p.upperTable ?? <svg ref={strip} className={`legacy-grayscale tool-${p.tool}`} viewBox={`0 0 ${width} 94`} preserveAspectRatio="none"
+    {p.title != null && <div className="legacy-spectrum-banner">{p.title}</div>}
+    {p.upperTable ?? (showStrip && <svg ref={strip} className={`legacy-grayscale tool-${p.tool}`} viewBox={`0 0 ${width} 94`} preserveAspectRatio="none"
       role="img" aria-label="灰度谱带" data-x-min={p.xMin} data-x-max={p.xMax}
       onContextMenu={p.onSpectrumContext && (event => p.onSpectrumContext?.(event, event.clientX || event.clientY ? pick(nativeX(event)) : p.cursor))}
       onPointerDown={event => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); const value = nativeX(event); drag.current = {start:value,last:event.clientX} }}
@@ -104,10 +107,10 @@ export function LegacySpectrumSurface(p: Props) {
       <rect x={plotLeft} y="0" width={plotWidth} height="72" fill="white"/>
       <g clipPath={`url(#${clip})`}>{grayscale}{p.cursor && <line x1={x(p.cursor.datum.x)} x2={x(p.cursor.datum.x)} y1="0" y2="72" stroke="var(--spec-crosshair, #e32b2b)" />}</g>
       <text x={plotLeft} y="88">{formatEdge(left)}</text><text x={plotLeft + plotWidth} y="88" textAnchor="end">{formatEdge(right)}</text>
-    </svg>}
+    </svg>)}
     <div className="legacy-peak-plot">
       {p.children}
-      {p.cursor && <output className="legacy-plot-readout" aria-label="谱图同步读数">
+      {p.showReadout !== false && p.cursor && <output className="legacy-plot-readout" aria-label="谱图同步读数">
         {`坐标：${p.cursor.datum.point.point_index + 1}${p.cursor.datum.point.wavelength_nm == null ? '' : ` · 波长 ${p.cursor.datum.point.wavelength_nm.toFixed(4)} nm`} · 积分强度 ${p.cursor.datum.y.toLocaleString('zh-CN', {maximumFractionDigits:6})}${p.locked ? ' · 已锁定' : ''}`}
       </output>}
     </div>

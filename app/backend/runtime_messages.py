@@ -134,8 +134,10 @@ class RuntimeMessages:
                 continue
             level = item.get('level', 'info')
             severity = level if level in {'debug', 'info', 'success', 'warning', 'error'} else 'info'
+            code = item.get('code') or ''
+            measurement = {'measurement': item.get('details') or {}} if code.startswith('analysis.measurement.') else {}
             self._write(f"{source}:message:{item['id']}", category, 'general', severity,
-                        str(item['message']), source=source, task_id=result.get('id'), message_id=item['id'], code=item.get('code'))
+                        str(item['message']), source=source, task_id=result.get('id'), message_id=item['id'], code=code, **measurement)
         if category == 'acquisition':
             self.device(result, source=source)
         return result

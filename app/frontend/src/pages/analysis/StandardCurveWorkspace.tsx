@@ -1,8 +1,6 @@
-import { ArrowDown, ArrowUp } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import type { AnalysisCurveSnapshot, AnalysisRun } from '../../api'
 import type { AnalysisCurveLine } from '../../api/analysis'
-import { calculationProfileLabel } from '../../components/calculationProfile'
 import { nudgeStandardIntensity } from '../../components/legacyObservation'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { CurveChart, curveChartLimits } from './CurveChart'
@@ -23,7 +21,6 @@ export const standardCurveLineLabel = (line: Pick<AnalysisCurveLine, 'element' |
 
 export type StandardCurveAdjustment =
   | { action: 'set_fit'; fit_mode: AnalysisCurveSnapshot['fit_mode']; reason: string }
-  | { action: 'set_coordinate'; coordinate_type: AnalysisCurveSnapshot['coordinate_type']; reason: string }
   | { action: 'set_active'; point_index: number; active: boolean; reason: string }
   | { action: 'adjust'; point_index: number; adjusted_intensity: number; reason: string }
   | { action: 'restore'; point_index: number; reason: string }
@@ -37,7 +34,7 @@ export type CurveSamplePreview = {
 }
 
 type WorkspaceProps = {
-  line: Pick<AnalysisCurveLine, 'element' | 'wavelength_nm' | 'unit' | 'decimal_places'>
+  line: Pick<AnalysisCurveLine, 'element' | 'wavelength_nm' | 'unit'> & { decimal_places?: number }
   workspace: Pick<AnalysisCurveLine['workspace'], 'points' | 'fit_mode' | 'coordinate_type'>
   profile: AnalysisRun['calculation_profile']
   shownSnapshot?: AnalysisCurveSnapshot
@@ -48,12 +45,12 @@ type WorkspaceProps = {
   adjust: (payload: StandardCurveAdjustment, message: string, refit?: boolean) => void
   samplePreview: CurveSamplePreview[]
   toolbar?: ReactNode
-  footer?: ReactNode
+  onEditStandards?: () => void
   status?: string
 }
 
 export function StandardCurveWorkspace({
-  line, workspace, profile, shownSnapshot, previousSnapshot, currentFit, canEdit, fit, adjust, samplePreview, toolbar, footer, status,
+  line, workspace, profile, shownSnapshot, previousSnapshot, currentFit, canEdit, fit, adjust, samplePreview, toolbar, onEditStandards, status,
 }: WorkspaceProps) {
   const { points, coordinate_type: coordinate } = workspace
   const [selection, setSelectedPoint] = useState<number | undefined>()
@@ -96,10 +93,17 @@ export function StandardCurveWorkspace({
 
   return (
     <div className="standard-curve-window" aria-label="标准点标尺操作" tabIndex={0} onKeyDown={(event) => {
-      if (event.altKey || event.metaKey || event.shiftKey || event.target instanceof HTMLInputElement) return
-      if (event.key === 'Insert') {
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.metaKey || event.shiftKey
+        || (event.target as Element).closest('input, textarea, [contenteditable], [role="menu"], dialog')) return
+      if (!event.ctrlKey && /^[0-9a-f]$/i.test(event.key)) {
+        const item = points[Number.parseInt(event.key, 16)]
+        if (item) {
+          event.preventDefault()
+          setSelectedPoint(item.point_index)
+        }
+      } else if (!event.ctrlKey && event.key === 'Insert') {
         event.preventDefault()
-        setRuler((value) => value === 1 ? 5 : 1)
+        if (!event.repeat) setRuler((value) => value === 1 ? 5 : 1)
       } else if (event.ctrlKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
         event.preventDefault()
         nudge(event.key === 'ArrowUp' ? 1 : -1)
@@ -112,7 +116,8 @@ export function StandardCurveWorkspace({
       {menu.target && menuPoint && <ContextMenu target={menu.target} close={menu.close} label="标准点菜单" groups={[
         [{ label: '参与拟合', checked: menuPoint.active, disabled: !canTogglePoint(menuPoint), run: () => togglePoint(menuPoint.point_index, !menuPoint.active) }],
         [{ label: '强度还原', disabled: !canRestorePoint(menuPoint), run: () => restorePoint(menuPoint.point_index) },
-          { label: '全部还原', disabled: !canRestoreAll, run: restoreAll }]
+          { label: '全部还原', disabled: !canRestoreAll, run: restoreAll }],
+        ...(onEditStandards ? [[{ label: '标准点修正与管理样适配', run: onEditStandards }]] : []),
       ]} />}
       <div className="standard-curve-toolbar" role="group" aria-label="标准曲线工具">
         <label>标准 <select aria-label="曲线标准点" value={selectedPoint} onChange={(event) => setSelectedPoint(Number(event.target.value))}>
@@ -136,24 +141,6 @@ export function StandardCurveWorkspace({
         {toolbar}
       </div>
 
-      <div className="standard-curve-kpis" data-testid="standard-curve-kpi-bar" role="group" aria-label="拟合指标">
-        <span className="curve-kpi">相关系数 R <strong data-testid="standard-curve-kpi-r">{displayNumber(correlation, 6)}</strong>
-          {deltaR != null && <span className="curve-kpi-delta" data-testid="standard-curve-kpi-delta-r">
-            ΔR {deltaR > 0 ? '+' : ''}{displayNumber(deltaR, 6)}
-          </span>}
-        </span>
-        <span className="curve-kpi">有效点数 <strong data-testid="standard-curve-kpi-active">{activeCount}/{totalCount}</strong></span>
-        <span className="curve-kpi">最大相对误差
-          <strong className={`tier-${relativeErrorTier(maxRelativeErrorPercent)}`} data-testid="standard-curve-kpi-max-error">
-            {maxRelativeErrorPercent == null ? '—' : `${displayNumber(maxRelativeErrorPercent, 2)}%`}
-          </strong>
-        </span>
-        {pendingFit && <span className="curve-kpi curve-kpi-pending" data-testid="standard-curve-kpi-pending"
-          title={legacy ? '启停标准点或切换拟合方式时自动拟合，其余调整后请点击「重新拟合」' : '调整标准点或拟合条件后，请点击「重新拟合」'}>
-          待拟合
-        </span>}
-      </div>
-
       <div className="standard-curve-panes">
         <section className="standard-curve-list" aria-label="标准曲线数据">
           <div className="standard-curve-tabs" role="tablist" aria-label="标准曲线数据视图">
@@ -165,12 +152,13 @@ export function StandardCurveWorkspace({
               <p>分析谱线：{label}　拟合方式：{fitModes[workspace.fit_mode]}{logarithmic && '　对数坐标'}</p>
               <table><thead><tr>{['序号', '测量强度', '修正强度', '标准含量', '校正含量', '相对误差%', '拟合'].map((label) => <th key={label}>{label}</th>)}</tr></thead>
                 <tbody>{points.map((item) => {
-                  const row = diagnostics?.points.find((entry) => entry.point_index === item.point_index)
+                  const row = diagnostics?.points?.find((entry) => entry.point_index === item.point_index)
                   const digits = item.standard_value < 1 ? 6 : 3
                   const rowClass = [selectedPoint === item.point_index ? 'selected' : '', hoveredPoint === item.point_index ? 'hovered' : ''].join(' ').trim()
                   return <tr key={item.point_index} className={rowClass}
                     onPointerEnter={() => setHoveredPoint(item.point_index)} onPointerLeave={() => setHoveredPoint(null)}
-                    onClick={() => setSelectedPoint(item.point_index)}>
+                    onClick={() => setSelectedPoint(item.point_index)}
+                    onContextMenu={event => { setSelectedPoint(item.point_index); menu.open(event, item.point_index) }}>
                     <td><button type="button" aria-label={`选择标准点 ${item.name}`}>{pointNumber(item.point_index)}</button></td>
                     <td>{displayNumber(item.original_intensity, 3)}</td><td>{displayNumber(item.adjusted_intensity, 3)}</td>
                     <td>{displayNumber(item.standard_value, digits)}</td><td>{displayNumber(row?.calculated_value, digits)}</td>
@@ -186,9 +174,6 @@ export function StandardCurveWorkspace({
                   </tr>
                 })}</tbody>
               </table>
-              <p>标准样品分析结果</p>
-              {samplePreview.filter((item) => item.management_sample).map((item, index) =>
-                <p key={index}>{item.sample_name}　{displayNumber(item.calculated_value, 6)}</p>)}
             </> : <>
               <table><thead><tr><th>样品号</th><th>分析值 ({line.unit})</th><th>强度值</th></tr></thead>
                 <tbody>{samplePreview.map((item, index) => <tr key={index}>
@@ -196,6 +181,26 @@ export function StandardCurveWorkspace({
                   <td>{displayNumber(item.intensity, 3)}</td></tr>)}</tbody>
               </table>
               {!samplePreview.length && <p>{currentFit ? '当前快照没有试样预览数据' : '拟合后显示试样分析值'}</p>}
+            </>}
+            <div className="standard-curve-summary" data-testid="standard-curve-kpi-bar" role="group" aria-label="拟合指标">
+              <div>
+                <span>相关系数 = <span data-testid="standard-curve-kpi-r">{displayNumber(correlation, 6)}</span></span>
+                {deltaR != null && <span data-testid="standard-curve-kpi-delta-r">ΔR = {deltaR > 0 ? '+' : ''}{displayNumber(deltaR, 6)}</span>}
+              </div>
+              <div>
+                <span>有效点数 = <span data-testid="standard-curve-kpi-active">{activeCount}/{totalCount}</span></span>
+                <span>最大相对误差 = <span className={`tier-${relativeErrorTier(maxRelativeErrorPercent)}`} data-testid="standard-curve-kpi-max-error">
+                  {maxRelativeErrorPercent == null ? '—' : `${displayNumber(maxRelativeErrorPercent, 2)}%`}
+                </span></span>
+              </div>
+              {pendingFit && <span className="curve-summary-pending" data-testid="standard-curve-kpi-pending"
+                title={legacy ? '启停标准点或切换拟合方式时自动拟合，其余调整后请点击「重新拟合」' : '调整标准点或拟合条件后，请点击「重新拟合」'}>待拟合</span>}
+              {currentFit && status && <span role="status">{status}</span>}
+            </div>
+            {tab === 'standards' && <>
+              <p>标准样品分析结果</p>
+              {samplePreview.filter((item) => item.management_sample).map((item, index) =>
+                <p key={index}>{item.sample_name}　{displayNumber(item.calculated_value, 6)}</p>)}
             </>}
           </div>
         </section>
@@ -222,15 +227,6 @@ export function StandardCurveWorkspace({
         </div>
       </div>
 
-      <div className="standard-curve-footer">
-        <label><input type="checkbox" checked={logarithmic} disabled={!canEdit} onChange={(event) =>
-          adjust({ action: 'set_coordinate', coordinate_type: event.target.checked ? 'logarithmic' : 'normal', reason: '切换坐标方式' }, '坐标方式已保存')} />对数坐标</label>
-        <button type="button" disabled={!canNudge} aria-label="上移标准点" title="Ctrl＋↑" onClick={() => nudge(1)}><ArrowUp size={14} /></button>
-        <button type="button" disabled={!canNudge} aria-label="下移标准点" title="Ctrl＋↓" onClick={() => nudge(-1)}><ArrowDown size={14} /></button>
-        {footer}
-        <span className="standard-curve-status" role="status">{!currentFit ? (shownSnapshot ? '标准点或条件已改变，请重新拟合' : '请先拟合标准点') : status}</span>
-        <span>{calculationProfileLabel(profile)}</span>
-      </div>
     </div>
   )
 }

@@ -2,6 +2,33 @@ type FeedbackTone = 'success' | 'info' | 'warning' | 'error'
 
 export type ToastNotice = { message: string; tone: FeedbackTone }
 
+const legacyMessages: Readonly<Record<string, string>> = {
+  'username is required': '请填写用户名',
+  'username already exists': '用户名已存在',
+  'password must be at least 8 characters': '密码至少需要 8 个字符',
+  'duplicate role': '请勿重复选择角色',
+  'unknown role': '所选角色不存在',
+  'role name is required': '请填写角色名称',
+  'role already exists': '角色名称已存在',
+  'bootstrap is already completed': '本机管理员已初始化',
+  'Only .dat and .pdt files are accepted': '请选择 DAT 或 PDT 文件',
+}
+
+export function feedbackMessage(message: string): string {
+  const clean = message.trim()
+  if (/^(failed to fetch|load failed|networkerror when attempting to fetch resource\.?|network request failed)$/i.test(clean))
+    return '无法连接本地服务，请刷新查看状态'
+  if (/^permission denied$/i.test(clean)) return '当前账号没有此操作权限'
+  if (/^invalid credentials$/i.test(clean)) return '用户名或密码不正确'
+  const translated = legacyMessages[clean]
+  return typeof translated === 'string' ? translated : clean
+}
+
+export function feedbackError(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return feedbackMessage(message) || fallback
+}
+
 export const feedbackToneFor = (message: string): FeedbackTone => {
   if (
     /(失败|错误|不一致|无法|不能|不可|拒绝|损坏|异常|无效|超时|故障|未通过|未找到|没有.+权限|不支持|回滚|failed|error|invalid|mismatch|forbidden|unauthorized|not found|conflict)/i.test(

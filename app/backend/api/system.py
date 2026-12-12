@@ -27,6 +27,7 @@ from .dependencies import get_runtime, require_permission
 from .module_diagnostics import database_tables, inspect_modules, summarize_modules
 
 router = APIRouter()
+about_router = APIRouter()
 
 
 def _capabilities() -> list[Capability]:
@@ -52,8 +53,8 @@ def health(*, runtime: Runtime = Depends(get_runtime)) -> HealthResponse:
     return HealthResponse(**runtime.service.health())
 
 
-@router.get("/about", response_model=AboutResponse, tags=["system"])
-@router.get("/api/v1/about", response_model=AboutResponse, include_in_schema=False)
+@about_router.get("/about", response_model=AboutResponse, tags=["system"])
+@about_router.get("/api/v1/about", response_model=AboutResponse, include_in_schema=False)
 def about(
     session: Session = Depends(require_permission("about.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> AboutResponse:

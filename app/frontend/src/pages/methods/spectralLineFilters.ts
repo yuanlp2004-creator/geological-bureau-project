@@ -1,4 +1,4 @@
-import type { CcdLayoutOption, DispersionOption, MethodConditions, SpectralLine } from '../../api/methods'
+import type { CcdLayoutOption, SpectralLine } from '../../api/methods'
 
 export type SpectralLineFilters = {
   query: string
@@ -89,51 +89,4 @@ export function ccdLabel(layout: CcdLayoutOption | null | undefined, index: numb
 
 export function lineDetectionReason(line: SpectralLine) {
   return line.detectability?.message || line.detectability?.reason_code
-}
-
-export function buildCcdCoverageSummary({ lines, conditions, calibration, ccdLayout }: {
-  lines: readonly SpectralLine[]
-  conditions: Pick<MethodConditions, 'angle_exposures' | 'selected_ccds'>
-  calibration?: DispersionOption | null
-  ccdLayout?: CcdLayoutOption | null
-}) {
-  if (conditions.angle_exposures.length <= 1) {
-    const bands = conditions.selected_ccds.map(ccdIndex => {
-      const range = calibration?.ccd_ranges.find(item => item.ccd_index === ccdIndex)
-      const detected = lines.filter(line => line.detectability?.detectable && line.detectability.ccd_index === ccdIndex)
-      return {
-        ccdIndex,
-        label: ccdLabel(ccdLayout, ccdIndex),
-        physicalRange: range ? [range.wavelength_start_nm, range.wavelength_end_nm] as [number, number] : null,
-        safeRange: range ? [range.safe_start_nm, range.safe_end_nm] as [number, number] : null,
-        missingCalibration: !range,
-        detectedCount: detected.length,
-        lines: detected
-      }
-    })
-    return { mode: 'single' as const, bands }
-  }
-
-  const byAngle = new Map<number, Map<number | null, SpectralLine[]>>()
-  const undetermined: Array<{ line: SpectralLine; reason: string }> = []
-  for (const line of lines) {
-    const detection = line.detectability
-    if (!detection?.detectable || detection.angle_deg == null) {
-      undetermined.push({ line, reason: lineDetectionReason(line) || '暂无角位信息' })
-      continue
-    }
-    const ccdIndex = detection.ccd_index ?? null
-    const ccds = byAngle.get(detection.angle_deg) ?? new Map<number | null, SpectralLine[]>()
-    const detected = ccds.get(ccdIndex) ?? []
-    detected.push(line)
-    ccds.set(ccdIndex, detected)
-    byAngle.set(detection.angle_deg, ccds)
-  }
-  const angles = [...byAngle.entries()].sort(([a], [b]) => a - b).map(([angleDeg, ccds]) => ({
-    angleDeg,
-    ccds: [...ccds.entries()].sort(([a], [b]) => (a ?? Infinity) - (b ?? Infinity)).map(([ccdIndex, detected]) => ({
-      ccdIndex, label: ccdLabel(ccdLayout, ccdIndex), detectedCount: detected.length, lines: detected
-    }))
-  }))
-  return { mode: 'multi' as const, angles, undetermined }
 }

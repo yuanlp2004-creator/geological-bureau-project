@@ -21,17 +21,6 @@
   min-width: 0;
   flex: 1;
 }
-.legacy-source-custom {
-  margin: 10px 0;
-  font-size: 12px;
-}
-.legacy-source-custom summary {
-  cursor: pointer;
-  margin-bottom: 8px;
-}
-.legacy-source-custom p {
-  overflow-wrap: anywhere;
-}
 .legacy-source-list {
   display: grid;
   gap: 6px;

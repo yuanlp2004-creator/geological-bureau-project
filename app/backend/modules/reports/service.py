@@ -149,7 +149,7 @@ class ReportService:
                 or not curves
                 or set(curve_ids) != set(active_ids)
                 or any(
-                    curve is None or curve["run_id"] != run_id or curve["qc_snapshot_id"] != qc["id"]
+                    curve is None or curve["run_id"] != run_id or not curve["qc_current"]
                     for curve in curves
                 )
             ):

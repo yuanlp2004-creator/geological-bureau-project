@@ -1,6 +1,8 @@
 import { request } from './client'
-import type { DeviceEvent } from './devices'
+import type * as Contract from './coreResponses.generated'
 import type { SampleQueue } from './sampleQueues'
+import type { SpectralLine } from './methods'
+import type { SpectrumPointFrames } from './spectrumViewer'
 export type SampleAcquisitionContext = {
   method: { id: number; version: number; name: string }
   profile: { id: number; name: string; transport: 'serial' | 'simulator' }
@@ -9,62 +11,12 @@ export type SampleAcquisitionContext = {
   item: { id: number; name: string; repeats: number }
 }
 export type PreliminaryCaptureCreate = import('./system').PreliminaryConditions & { name: string; save_conditions: boolean }
-export type AcquisitionState =
-  | 'draft'
-  | 'countdown'
-  | 'pre_excitation'
-  | 'burn'
-  | 'dark'
-  | 'between_repeats'
-  | 'paused'
-  | 'stopping'
-  | 'completed'
-  | 'failed'
-  | 'stopped'
-export type AcquisitionSample = {
-  id: number
-  task_id: number
-  queue_item_id: number | null
-  repeat_index: number
-  sample_name_original: string
-  sample_name: string
-  sample_kind: 'evaporation' | 'blank' | 'normal' | 'standard' | 'test' | 'preheat'
-  storage_mode: 'averaged' | 'full_interval'
-  status: 'collecting' | 'completed' | 'failed' | 'stopped'
-  finalized: boolean
-  discarded: boolean
-  disposal: {
-    reason: string
-    created_at: string
-  } | null
-  result_sha256: string | null
-  failure_code: string | null
-  failure_message: string | null
-  bands: Array<{
-    id: number
-    ccd_index: number
-    turn_index?: number
-    angle_deg?: number
-    storage_mode: string
-    points_count: number
-    burn_frame_count: number
-    dark_frame_count: number
-    mean_sha256: string
-    burn_sha256: string | null
-    dark_sha256: string | null
-  }>
-}
-export type AcquisitionMessage = {
-  id: number
-  task_id: number
-  level: 'info' | 'warning' | 'error' | 'success'
-  code: string
-  message: string
-  details: Record<string, unknown>
-  created_at: string
-}
-export type CaptureTurn = { group?: string; turn_index: number; angle_deg: number; multiple: boolean }
-export type CaptureTurnPage = { id: number; turn_index: number; angle_deg: number; status: string }
+export type AcquisitionTask = Contract.CoreResponse<'GET /api/v1/acquisitions/tasks/{task_id}'>
+export type AcquisitionState = AcquisitionTask['status']
+export type AcquisitionSample = Contract.AcquisitionSampleResponse
+export type AcquisitionMessage = Contract.AcquisitionMessageResponse
+export type CaptureTurn = Contract.CaptureTurnResponse
+export type CaptureTurnPage = Contract.CaptureTurnPageResponse
 
 export type AcquisitionIntervention = { action: 'retry' | 'accept' | 'stop'; reason: string }
 export type AcquisitionMonitoringOptions = {
@@ -73,92 +25,15 @@ export type AcquisitionMonitoringOptions = {
   thresholds?: Record<string, number> | null
   search_radius_points?: number | null
 }
-export type AcquisitionMonitoring = AcquisitionMonitoringOptions & {
-  monitored: boolean
-  retry_limit: number
-  state: {
-    status: 'pending' | 'unmonitored' | 'normal' | 'alert' | 'retrying' | 'manual' | 'accepted' | 'safety_stopped' | 'stop_unconfirmed'
-    attempt: number
-    retry_count: number
-    awaiting_intervention: boolean
-    can_accept: boolean
-    accept_blocked_reason: string | null
-    last_anomalies: string[]
-    last_summary: string | null
-  }
-  decisions: Array<{
-    id: number; repeat_index: number; turn_index: number; attempt: number; frame_index: number
-    decision: 'accept' | 'warn' | 'correct' | 'retry' | 'manual' | 'stop'
-    anomaly_kinds: string[]; correction_offset: number | null; reason: string; created_at: string
-  }>
-}
+export type AcquisitionMonitoring = Contract.AcquisitionMonitoringSummary
+export type CaptureObservationSource = { turn_index: number; repeat_index: number; ccd_index: number;
+  frame_index?: number; frame_sha256?: string }
+export type CapturePointSource = Pick<CaptureObservationSource, 'turn_index' | 'repeat_index'> & { taskId: number }
+export type CaptureObservationLine = SpectralLine & { ccd_index: number; point_index: number; observation_interval: [number, number] | null }
+export type CaptureObservationLines = { lines: CaptureObservationLine[]; reference_offset: number;
+  geometry: { points_per_ccd: number; gap_points: number[]; ws_cof: number[] } | null }
 
-export type AcquisitionTask = {
-  active_capture_id?: number
-  position_controlled?: boolean
-  monitoring?: AcquisitionMonitoring
-  capture_turn?: CaptureTurn
-  capture_turns?: CaptureTurnPage[]
-  turns?: {
-    multiple: boolean; turn_index: number; completed_turns: number; positioned: boolean; awaiting_turn?: boolean
-    plan: Array<{ turn_index: number; angle_deg: number; wavelength_nm: number | null; priority: number; key_band: boolean; ccd_indices: number[]
-      start_frame: number; end_frame: number
-      lines: Array<{ id: string; element: string; wavelength_nm: number; actual_wavelength_nm: number; ccd_index: number; point_index: number; exposure_interval: [number, number] | null }> }>
-  }
-  id: number
-  task_kind: 'evaporation' | 'sample'
-  name: string
-  status: AcquisitionState
-  paused_from: string | null
-  device_profile_id: number
-  ccd_layout_id: number
-  method_id: number | null
-  method_version: number | null
-  queue_id: number | null
-  queue_item_id: number | null
-  sample_name: string
-  sample_kind: AcquisitionSample['sample_kind']
-  name_length: 10 | 12 | 20
-  naming_mode: 'pre_recorded' | 'temporary' | 'post'
-  storage_mode: 'averaged' | 'full_interval'
-  repeat_count: number
-  current_repeat_index: number
-  completed_repeats: number
-  burn_frame_count: number
-  dark_frame_count: number
-  countdown_seconds: number
-  countdown_remaining: number
-  pre_excitation_seconds: number
-  sampling_period_seconds: number
-  burn_cycle_seconds: number
-  dark_cycle_seconds: number
-  ccd_indices: number[]
-  excitation_condition: Record<string, unknown>
-  evaporation_condition: Record<string, unknown>
-  simulator: Record<string, unknown>
-  adapter_session_id: string | null
-  burn_frames_captured: number
-  dark_frames_captured: number
-  last_event: DeviceEvent | null
-  last_message: string
-  progress: number
-  result_sha256: string | null
-  failure_code: string | null
-  failure_message: string | null
-  layout: { id: number; name: string; points_per_ccd: number; ccd_indices: number[]; point_width_um?: number }
-  profile: { id: number; name: string; transport: string; mirror: boolean; screen_width_mm?: number; screen_resolution_px?: number }
-  samples: AcquisitionSample[]
-  messages: AcquisitionMessage[]
-  intervals: Array<{
-    id: number
-    repeat_index: number
-    label: string
-    start_frame_index: number
-    end_frame_index: number
-  }>
-  created_at: string
-  updated_at: string
-}
+
 export type AcquisitionFrame = {
   id: number
   task_id: number
@@ -225,9 +100,11 @@ export const acquisitionApi = {
   createEvaporationSession: (token: string, payload: PreliminaryCaptureCreate) => request<AcquisitionTask>('/api/v1/acquisitions/evaporation-sessions', {
     method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
   sampleContext: (token: string) => request<SampleAcquisitionContext>('/api/v1/acquisitions/sample-context', { headers: { Authorization: `Bearer ${token}` } }),
-  createSampleSession: (token: string, name: string, monitoring?: AcquisitionMonitoringOptions) =>
+  createSampleSession: (token: string, name: string, monitoring?: AcquisitionMonitoringOptions, confirmedExistingTaskId?: number) =>
     request<AcquisitionTask>('/api/v1/acquisitions/sample-sessions', {
-      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ name, ...monitoring }) }),
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({
+        name, ...monitoring, confirmed_existing_task_id: confirmedExistingTaskId
+      }) }),
   saveEvaporationDefaults: (token: string, payload: import('./system').PreliminaryConditions) =>
     request<import('./system').PreliminaryConditions>('/api/v1/acquisitions/defaults', {
       method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload)
@@ -235,6 +112,23 @@ export const acquisitionApi = {
   acquisitionMeasurements: (token: string, taskId: number) =>
     request<AcquisitionMeasurements>(`/api/v1/acquisitions/tasks/${taskId}/measurements`, {
       headers: { Authorization: `Bearer ${token}` }
+    }),
+  acquisitionObservationLines: (token: string, taskId: number, turn: number, signal: AbortSignal) =>
+    request<CaptureObservationLines>(`/api/v1/acquisitions/tasks/${taskId}/observation-lines?turn_index=${turn}`, {
+      headers: { Authorization: `Bearer ${token}` }, signal,
+    }),
+  acquisitionObservationBand: (token: string, taskId: number, source: CaptureObservationSource, start: number, end: number, signal: AbortSignal) => {
+    const query = new URLSearchParams({ turn_index: String(source.turn_index), repeat_index: String(source.repeat_index),
+      ccd_index: String(source.ccd_index), start: String(start), end: String(end) })
+    return request<{ points: number[] }>(`/api/v1/acquisitions/tasks/${taskId}/observation-band?${query}`, {
+      headers: { Authorization: `Bearer ${token}` }, signal,
+    })
+  },
+  calibrateAcquisitionObservation: (token: string, taskId: number, payload: CaptureObservationSource & {
+    scope: 'reference' | 'all'; interval?: [number, number]; prior_positions: Record<string, number>
+  }, signal: AbortSignal) => request<{ positions: Array<{ id: string; point: number; found: boolean | null }> }>(
+    `/api/v1/acquisitions/tasks/${taskId}/observation-calibration`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload), signal,
     }),
   discardAcquisitionSample: (token: string, taskId: number, reason: string) =>
     request<AcquisitionTask>(`/api/v1/acquisitions/tasks/${taskId}/discard`, {
@@ -272,13 +166,14 @@ export const acquisitionApi = {
         headers: { Authorization: `Bearer ${token}` }
       }
     ),
-  startAcquisitionTask: (token: string, taskId: number, turnIndex?: number, singleTurn = false, continuous = false) => {
+  startAcquisitionTask: (token: string, taskId: number, turnIndex?: number, singleTurn = false, continuous = false, bandName?: string) => {
     const query = new URLSearchParams()
     if (turnIndex !== undefined) {
       query.set('turn_index', String(turnIndex))
       query.set('single_turn', String(singleTurn))
     }
     if (continuous) query.set('continuous', 'true')
+    if (bandName !== undefined) query.set('band_name', bandName)
     return request<AcquisitionTask>(`/api/v1/acquisitions/tasks/${taskId}/start${query.size ? `?${query}` : ''}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` }
@@ -318,6 +213,10 @@ export const acquisitionApi = {
     request<AcquisitionFrame[]>(`/api/v1/acquisitions/tasks/${taskId}/frames${params}`, {
       headers: { Authorization: `Bearer ${token}` }
     }),
+  acquisitionPointFrames: (token: string, source: CapturePointSource, ccd: number, signal?: AbortSignal) =>
+    request<SpectrumPointFrames>(`/api/v1/acquisitions/tasks/${source.taskId}/observation-point-frames?${new URLSearchParams({
+      turn_index: String(source.turn_index), repeat_index: String(source.repeat_index), ccd_index: String(ccd),
+    })}`, { headers: { Authorization: `Bearer ${token}` }, signal }),
   markAcquisitionInterval: (
     token: string,
     taskId: number,

@@ -1,3 +1,4 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { api, saveFile } from '../../api'
@@ -21,7 +22,9 @@ type Props = {
   methodStandardNames: ReadonlySet<string>
   bandEvidence: readonly SampleRoleEvidence[]
   busy: boolean
-  onSave: (entries: AnalysisSampleNumber[]) => Promise<boolean>
+  allowEmpty?: boolean
+  enableFiles?: boolean
+  onSave: (entries: AnalysisSampleNumber[], importedFile?: boolean) => Promise<boolean>
   onClose: () => void
 }
 
@@ -37,9 +40,11 @@ function editorValue(entries: AnalysisSampleNumber[], index: number, repeats: nu
   return { name: next.length <= 20 ? next : '', repeats }
 }
 
-export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, repeatDefaults, methodStandardNames, bandEvidence, busy, onSave, onClose }: Props) {
+export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, repeatDefaults, methodStandardNames, bandEvidence,
+  busy, allowEmpty = false, enableFiles = true, onSave, onClose }: Props) {
   const sampleRepeats = repeatDefaults?.sample_repeats ?? 1
   const [entries, setEntries] = useState(initialEntries)
+  const [importedFile, setImportedFile] = useState(false)
   const [index, setIndex] = useState(Math.min(initialEntries.length, Math.max(0, capacity - 1)))
   const [draft, setDraft] = useState(() => editorValue(initialEntries, index, sampleRepeats))
   const [repeatEditorVersion, setRepeatEditorVersion] = useState(0)
@@ -233,13 +238,17 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
   }
 
   const saveEntries = async (next: AnalysisSampleNumber[]) => {
-    if (!next.some(entry => entry.name)) {
+    if (!allowEmpty && !next.some(entry => entry.name)) {
       setError('请先录入至少一个有效样号。')
       return
     }
     setError('')
-    if (await onSave(next)) onClose()
-    else setError('保存样号失败，请重试。')
+    try {
+      if (await onSave(next, importedFile)) onClose()
+      else setError('保存样号失败，请重试。')
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '保存样号失败，请重试。')
+    }
   }
 
   const openSampleFile = async (selected: File) => {
@@ -248,8 +257,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
       setError('样号文件过大。')
       return
     }
-    setFileBusy(true)
-    try {
+    return runPageAction(setError, '无法打开样号文件。', async () => {
       const bytes = new Uint8Array(await selected.arrayBuffer())
       const result = workbook ? await api.readAnalysisSampleNumbers(token, bytes, undefined, 'xlsx')
         : await importSam(selected.name, encoding => api.readAnalysisSampleNumbers(token, bytes, encoding))
@@ -259,12 +267,11 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
         setError('样号文件含有未填写编号的重复记录。')
         return
       }
-      if (validateCapacity(next)) move(next, next.length)
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '无法打开样号文件。')
-    } finally {
-      setFileBusy(false)
-    }
+      if (validateCapacity(next)) {
+        setImportedFile(true)
+        move(next, next.length)
+      }
+    }, undefined, { setBusy: setFileBusy })
   }
 
   const saveSampleFile = async (format: AnalysisSampleFileFormat) => {
@@ -295,7 +302,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
     })
   })
 
-  return <><ViewerDialog title="输入样号" onClose={onClose}>
+  return <><ViewerDialog title="输入样号" onClose={onClose} closeDisabled={busy}>
     <form ref={form} className="analysis-numbering" noValidate onSubmit={(event) => void confirm(event)}>
       <div className="analysis-numbering-toolbar" aria-label="样号录入工具">
         <label>样号输入
@@ -345,21 +352,23 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
               if (event.key === 'Enter' || event.key === 'Tab') advance(event)
             }} />
         </label>
-        <input ref={file} hidden type="file" accept=".xlsx,.sam" onChange={(event) => {
-          const selected = event.target.files?.[0]
-          event.target.value = ''
-          if (selected) void openSampleFile(selected)
-        }} />
-        <button type="button" disabled={locked} onClick={() => file.current?.click()}>打开样品号</button>
-        <button type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('xlsx')}>导出 Excel</button>
-        <button type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('sam')}>保存样品号</button>
+        {enableFiles && <>
+          <input ref={file} hidden type="file" accept=".xlsx,.sam" onChange={(event) => {
+            const selected = event.target.files?.[0]
+            event.target.value = ''
+            if (selected) void openSampleFile(selected)
+          }} />
+          <button type="button" disabled={locked} onClick={() => file.current?.click()}>打开样品号</button>
+          <button type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('xlsx')}>导出 Excel</button>
+          <button type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('sam')}>保存样品号</button>
+        </>}
         <button type="submit" disabled={locked}>确定</button>
         <button type="button" disabled={locked} onClick={onClose}>退出</button>
       </div>
       {menu && <div className="analysis-numbering-toolbar" aria-label="样号表操作">
         <button type="button" disabled={locked || bandCount(entries) >= capacity} onClick={insertBlank}>插入空样</button>
         <button type="button" disabled={locked || !entries.length} onClick={remove}>删除样品号</button>
-        <button type="button" disabled={locked || !entries.length} onClick={() => move([], 0)}>全部清除</button>
+        <button type="button" disabled={locked || !entries.length} onClick={() => { setImportedFile(false); move([], 0) }}>全部清除</button>
       </div>}
       <small className="analysis-numbering-clipboard-hint">{sampleClipboardHint}。单列名单也可粘贴到样号输入框，按顺序录入。</small>
       <div className="analysis-numbering-grid" ref={grid} {...selection.events} onKeyDown={event => {

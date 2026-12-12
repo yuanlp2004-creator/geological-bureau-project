@@ -1,21 +1,49 @@
 /** Shared HTTP transport, desktop retry and API error conversion. */
 import { desktopRuntime } from '../platform/runtime'
 
+export type ApiFieldIssue = { field: string; code?: string; message?: string }
+
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly code?: string,
-    readonly details?: unknown
+    readonly details?: unknown,
+    readonly fieldIssues: readonly ApiFieldIssue[] = []
   ) {
     super(message)
     this.name = 'ApiError'
   }
 }
 
+type ErrorDetail = { code?: string; message?: string; details?: unknown; errors?: unknown; field_errors?: unknown }
+
+function readFieldIssues(detail: ErrorDetail | undefined): ApiFieldIssue[] {
+  const details = detail?.details as { field?: unknown; validation_errors?: unknown; errors?: unknown } | undefined
+  const issues = new Map<string, ApiFieldIssue>()
+  for (const group of [details?.validation_errors, detail?.errors, details?.errors, detail?.field_errors, [details?.field]]) {
+    if (!Array.isArray(group)) continue
+    for (const value of group) {
+      const issue = typeof value === 'string' ? { field: value } : value
+      if (typeof issue?.field !== 'string' || !issue.field.trim() || issues.has(issue.field)) continue
+      issues.set(issue.field, {
+        field: issue.field,
+        code: typeof issue.code === 'string' ? issue.code : undefined,
+        message: typeof issue.message === 'string' ? issue.message : undefined,
+      })
+    }
+  }
+  return [...issues.values()]
+}
+
 type TransportInit = RequestInit & { timeoutMs?: number }
 type Startup = { controller: AbortController; promise: Promise<Response>; waiters: number }
-let backend: { ready: boolean; startup?: Startup } = { ready: false }
+let backend: { ready: boolean; generation?: string | null; startup?: Startup } = { ready: false }
+let retiredDesktopToken: string | null = null
+
+export function retireDesktopSession(token: string | null): void {
+  if (token) retiredDesktopToken = token
+}
 
 export function resetBackendReady() {
   backend.startup?.controller.abort()
@@ -25,14 +53,14 @@ export function resetBackendReady() {
 export async function ensureBackendReady(signal?: AbortSignal): Promise<void> {
   const runtime = await desktopRuntime()
   signal?.throwIfAborted()
-  const state = backend
+  const state = currentBackend(runtime?.generation)
   if (!runtime || state.ready) return
 
   if (!state.startup) {
     const controller = new AbortController()
     state.startup = {
       controller,
-      promise: sendRequest('/health', { signal: controller.signal }, true),
+      promise: sendRequest('/health', { signal: controller.signal, timeoutMs: 25_000 }, true),
       waiters: 0
     }
   }
@@ -55,25 +83,53 @@ export async function ensureBackendReady(signal?: AbortSignal): Promise<void> {
   }
 }
 
-function waitForStartupRetry(signal: AbortSignal): Promise<void> {
+function waitForRetry(signal: AbortSignal, delay: number): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
       window.clearTimeout(timer)
       signal.removeEventListener('abort', done)
       resolve()
     }
-    const timer = window.setTimeout(done, 100)
+    const timer = window.setTimeout(done, delay)
     signal.addEventListener('abort', done, { once: true })
   })
+}
+
+export async function retryInitialRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted()
+    try {
+      return await read()
+    } catch (error) {
+      signal.throwIfAborted()
+      if (attempt === 3 || (error instanceof ApiError && error.status > 0 && error.status < 500)) throw error
+      await waitForRetry(signal, attempt * 250)
+    }
+  }
 }
 
 export function requestRaw(path: string, init?: TransportInit): Promise<Response> {
   return sendRequest(path, init)
 }
 
+function currentBackend(generation?: string | null) {
+  if (backend.generation !== generation) {
+    resetBackendReady()
+    backend.generation = generation
+  }
+  return backend
+}
+
 async function sendRequest(path: string, init?: TransportInit, waitForStartup = false): Promise<Response> {
-  const state = backend
   const runtime = await desktopRuntime()
+  const state = currentBackend(runtime?.generation)
+  if (runtime && retiredDesktopToken && new Headers(init?.headers).get('Authorization') === `Bearer ${retiredDesktopToken}`) {
+    throw new ApiError('本地服务已恢复，请重新登录', 401, 'backend_session_retired')
+  }
+  const readOnly = ['GET', 'HEAD'].includes((init?.method ?? 'GET').toUpperCase())
+  if (!readOnly && (runtime?.status === 'starting' || runtime?.status === 'recovering')) {
+    throw new ApiError('本地服务正在连接，请稍后重新发起操作', 0, 'backend_starting')
+  }
   const localBackend = runtime && path.startsWith('/')
   const endpoint = localBackend ? `${runtime.api_base}${path}` : path
   const { timeoutMs = 8000, ...fetchInit } = init ?? {}
@@ -86,17 +142,15 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
     }
   }
   let response: Response
-  const readOnly = ['GET', 'HEAD'].includes((init?.method ?? 'GET').toUpperCase())
   // Only safe reads may wait for sidecar startup. A lost response must never
   // cause a command that may already have committed to be sent again.
-  const attempts = waitForStartup ? 80 : 1
   const controller = new AbortController()
   const abort = () => controller.abort(init?.signal?.reason)
   init?.signal?.addEventListener('abort', abort, { once: true })
   if (init?.signal?.aborted) abort()
   const timeout = window.setTimeout(() => controller.abort(new DOMException('请求超时', 'TimeoutError')), timeoutMs)
   try {
-    for (let attempt = 1; ; attempt += 1) {
+    for (;;) {
       controller.signal.throwIfAborted()
       try {
         response = await fetch(endpoint, { ...requestInit, signal: controller.signal })
@@ -107,8 +161,8 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
         if (controller.signal.aborted) throw controller.signal.reason
         if (!readOnly)
           throw new ApiError('未能确认操作结果，请刷新查看当前状态后再决定是否重试', 0, 'request_outcome_unknown')
-        if (state.ready || attempt === attempts) throw error
-        await waitForStartupRetry(controller.signal)
+        if (!waitForStartup || state.ready) throw error
+        await waitForRetry(controller.signal, 100)
       }
     }
   } catch (error) {
@@ -123,7 +177,7 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
   if (!response.ok) {
     const body = await response.text()
     try {
-      const parsed = JSON.parse(body) as { detail?: string | { code?: string; message?: string; details?: unknown } | unknown[] }
+      const parsed = JSON.parse(body) as { detail?: string | ErrorDetail | unknown[] }
       const detail = parsed.detail
       const structured = !Array.isArray(detail) && typeof detail === 'object' && detail ? detail : undefined
       const message = typeof detail === 'string' ? detail : structured?.message
@@ -132,7 +186,8 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
         message || (response.status === 422 ? '输入数据无效' : body || `${response.status} ${response.statusText}`),
         response.status,
         code,
-        structured?.details
+        structured?.details,
+        readFieldIssues(structured)
       )
     } catch (error) {
       if (error instanceof SyntaxError)

@@ -1,10 +1,10 @@
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
-import { confirmAction } from '../../platform/dialogs'
+import { PageHeading } from '../../components/PageHeading'
+import { useConfirmation } from '../../components/ActionConfirmation'
 import { roundHalfEven } from '../../components/legacyObservation'
 import {
   AlertTriangle,
   Check,
-  Copy,
   PlayCircle,
   Plus,
   Printer,
@@ -20,19 +20,19 @@ import {
   type AuthUser,
   type CurrentMethodState,
   type MethodConditions,
+  type MethodValidationIssue,
   type MethodOptions,
   type MethodRecord
 } from '../../api'
-import { CopyableCode } from '../../components/InformationDisplay'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
 import { MethodExcitation } from './MethodExcitation'
 import { MethodAngles } from './MethodAngles'
 import { methodExposureMode } from './spectralLineDraft'
 import { MethodGeometry } from './MethodGeometry'
-import { MethodIdentity } from './MethodIdentity'
 import { MethodPrintPanel } from './MethodPrintPanel'
 import { MethodQuality } from './MethodQuality'
 import { SpectralLinesPanel } from './SpectralLinesPanel'
+import { describeLineIssue, lineIssueIndex, methodValidationIssues } from './methodValidation'
 import type { MethodShortcutRequest } from './methodShortcuts'
 import { OpenMethodDialog, openPublishedMethod } from './OpenMethodDialog'
 import { useWorkbenchVisit, type MethodsPageSnapshot, type WorkbenchIdentity } from '../../stores/workbenchStore'
@@ -76,12 +76,10 @@ export function MethodsPage({
   guardNavigation: GuardNavigation
   onToast: (message: string) => void
 }) {
+  const confirm = useConfirmation()
   const [methods, setMethods] = useState<MethodRecord[]>([])
   const [options, setOptions] = useState<MethodOptions | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [draftName, setDraftName] = useState('')
-  const [draftDescription, setDraftDescription] = useState('')
-  const [draftWorkType, setDraftWorkType] = useState('routine')
   const [conditions, setConditions] = useState<MethodConditions | null>(null)
   const [draftMethodId, setDraftMethodId] = useState<number | null>(null)
   const [composer, setComposer] = useState<'create' | 'copy' | null>(null)
@@ -93,7 +91,7 @@ export function MethodsPage({
   const [allowAutoRequests, setAllowAutoRequests] = useState(true)
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<{ message: string; issues: MethodValidationIssue[] } | null>(null)
   const actionPending = useRef(false)
   const canWrite = currentUser.permissions.includes('methods.write')
   const methodPicker = useRef<HTMLSelectElement>(null)
@@ -168,7 +166,8 @@ export function MethodsPage({
   }, [load])
   const selected = methods.find((item) => item.id === selectedId) ?? null
   const selectedVersion = selected?.version ?? null
-  const issues = selectedVersion?.validation_errors ?? []
+  const storedIssues = selectedVersion?.validation_errors ?? []
+  const issues = saveError?.issues.length ? saveError.issues : storedIssues
   const conditionProblem = selectedVersion && (
     !selectedVersion.conditions || !Array.isArray(selectedVersion.conditions.selected_ccds) ||
     !Array.isArray(selectedVersion.conditions.angle_exposures)
@@ -176,21 +175,24 @@ export function MethodsPage({
   const baseline = useMemo(() => selectedVersion && !conditionProblem ? {
     ...selectedVersion.conditions, exposure_mode: methodExposureMode(selectedVersion.conditions, selectedVersion.lines)
   } : null, [selectedVersion, conditionProblem])
-  const edited = methodFormIsDirty(draftMethodId === selected?.id ? {
-    name: draftName, description: draftDescription, work_type: draftWorkType, conditions
-  } : null, selected && { ...selected, conditions: baseline }, null, '')
+  const edited = methodFormIsDirty(draftMethodId === selected?.id ? conditions : null, baseline, null, '')
   const formDirty = edited || methodFormIsDirty(null, null, composer, composerName)
   const unsaved = selectedVersion?.state === 'draft' || edited
 
   const resetDraft = useCallback(() => {
     if (!selected?.version) return
-    setDraftName(selected.name)
-    setDraftDescription(selected.description)
-    setDraftWorkType(selected.work_type)
     setConditions(baseline ? structuredClone(baseline) : null)
     setDraftMethodId(selected.id)
   }, [selected, baseline])
-  useLayoutEffect(resetDraft, [resetDraft])
+  const draftBaseline = JSON.stringify([
+    selected?.id, selectedVersion?.id, selectedVersion?.content_sha256,
+  ])
+  const previousDraftBaseline = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (previousDraftBaseline.current === draftBaseline) return
+    previousDraftBaseline.current = draftBaseline
+    resetDraft()
+  }, [draftBaseline, resetDraft])
   const readDirtyGuard: DirtyGuard = useCallback(() => {
     if (!formDirty && !lineDirty) return null
     const reason = formDirty && lineDirty ? '方法表单和谱线有未保存的修改，确定放弃并继续？'
@@ -261,7 +263,7 @@ export function MethodsPage({
     }
   }, [shortcut, visit, loadedVisit, loadError, busy, canWrite, selected, draftMethodId, composer, unsaved, onShortcutHandled, onToast])
 
-  useEffect(() => setSaveError(null), [selectedId, draftName, draftDescription, draftWorkType, conditions])
+  useEffect(() => setSaveError(null), [selectedId, selectedVersion?.id, conditions])
 
   const setCondition = <K extends keyof MethodConditions>(key: K, value: MethodConditions[K]) => {
     setAllowAutoRequests(true)
@@ -304,7 +306,8 @@ export function MethodsPage({
     )
   const notifyError = (error: unknown, fallback: string) => onToast(error instanceof Error ? error.message : fallback)
 
-  const runAction = async (action: () => Promise<unknown>, success: string) => {
+  const runAction = async (action: () => Promise<unknown>, success: string,
+    onError = (error: unknown) => notifyError(error, '方法操作失败')) => {
     if (actionPending.current) return
     actionPending.current = true
     setBusy(true)
@@ -313,7 +316,7 @@ export function MethodsPage({
       await load()
       onToast(success)
     } catch (error) {
-      notifyError(error, '方法操作失败')
+      onError(error)
     } finally {
       actionPending.current = false
       setBusy(false)
@@ -323,21 +326,27 @@ export function MethodsPage({
   const saveMethod = () => {
     if (!selected || !conditions || actionPending.current) return
     if (!reportInvalidNumericInput(document.querySelector('.methods-page'))) return onToast('请先修正方法中的无效数值')
+    setSaveError(null)
     // 本界面只维护存储方式；兼容字段在新草稿中统一为全帧，已有发布快照不变。
     void runAction(
       () =>
         api.saveMethod(token, selected.id, {
           expected_latest_version: selected.latest_version ?? undefined,
-          name: draftName,
-          description: draftDescription,
-          work_type: draftWorkType,
           conditions: { ...conditions, angle_exposures: conditions.angle_exposures.map((angle) =>
             ({ ...angle, start_frame: 1, end_frame: conditions.frame_count })) }
-        }).catch((error) => {
-          setSaveError(error instanceof Error ? error.message : '方法保存失败')
-          throw error
         }),
-      selected.is_current && selected.status === 'active' ? '方法已保存，当前方法已更新' : '方法已保存，可打开使用'
+      selected.is_current && selected.status === 'active' ? '方法已保存，当前方法已更新' : '方法已保存，可打开使用',
+      (error) => {
+        const validation = methodValidationIssues(error)
+        const issue = validation[0]
+        const index = issue ? lineIssueIndex(issue.field) : undefined
+        const line = index === undefined ? undefined : selectedVersion?.lines[index]
+        const imported = selectedVersion?.legacy_imported === true || conditions.storage_profile === 'legacy_specdirect_202'
+        const message = line && index !== undefined
+          ? `${line.element} ${line.wavelength_nm.toFixed(4)} nm · ${describeLineIssue(issue, index, line, imported).message}`
+          : error instanceof Error ? error.message : '方法保存失败'
+        setSaveError({ message, issues: validation })
+      }
     )
   }
 
@@ -391,7 +400,7 @@ export function MethodsPage({
     )
   }
 
-  return (
+  const workbench = (
     <div
       className="page-content methods-page refined-page"
       data-testid="methods-page"
@@ -437,19 +446,6 @@ export function MethodsPage({
                   {issues.length} 项待修正
                 </span>
               )}
-              <details className="method-version-details">
-                <summary>版本信息</summary>
-                <div>
-                  <span>工作类型：{selected.work_type}</span>
-                  <span>已保存版本：{selected.current_version ? `v${selected.current_version}` : '—'}</span>
-                  <span>编辑版本：{selectedVersion ? `v${selectedVersion.version}` : '—'}</span>
-                  <span>
-                    最新内容摘要：
-                    <CopyableCode value={selectedVersion?.content_sha256} visibleLength={10} />
-                  </span>
-                  <small>保存时自动保留历史版本，已有任务和结果继续引用原版本。</small>
-                </div>
-              </details>
             </div>
           )}
         </div>
@@ -459,18 +455,6 @@ export function MethodsPage({
 
             {canWrite && selected && (
               <>
-                <button
-                  className="secondary-button"
-                  onClick={() => {
-                    setComposer('copy')
-                    setComposerName(`${selected.name}-副本`)
-                  }}
-                  disabled={busy || unsaved}
-                  title={unsaved ? '请先保存当前修改，再另存为' : undefined}
-                >
-                  <Copy size={15} />
-                  另存为
-                </button>
                 <button
                   className="primary-button"
                   onClick={saveMethod}
@@ -494,7 +478,11 @@ export function MethodsPage({
                   className="icon-button danger"
                   title="删除方法"
                   onClick={async () => {
-                    if (await confirmAction(`确认删除方法“${selected.name}”？历史版本仍会保留。`))
+                    if (await confirm({
+                      title: '删除方法',
+                      message: `确认删除方法“${selected.name}”？历史版本仍会保留。`,
+                      confirmLabel: '删除',
+                    }))
                       void runAction(() => api.deleteMethod(token, selected.id), '方法已删除，历史版本已保留')
                   }}
                   disabled={busy}
@@ -581,38 +569,23 @@ export function MethodsPage({
             </section>
           ) : (
             <>
-              <div className="method-editor-tabs" role="tablist">
-                <button
-                  className={editorSection === 'conditions' ? 'active' : ''}
-                  onClick={() => chooseSection('conditions')}
-                >
-                  方法管理与参数
-                </button>
-                <button
-                  className={editorSection === 'lines' ? 'active' : ''}
-                  onClick={() => chooseSection('lines')}
-                >
-                  分析谱线 <span>{selectedVersion?.lines?.length ?? 1}</span>
-                </button>
-                <button
-                  className={editorSection === 'print' ? 'active' : ''}
-                  onClick={() => chooseSection('print')}
-                >
-                  <Printer size={13} />
-                  预览与打印
-                </button>
-              </div>
+              {saveError && (
+                <div className="auth-error" role="alert">
+                  <AlertTriangle size={15} aria-hidden="true" />
+                  <span>{saveError.message}</span>
+                </div>
+              )}
               {editorSection === 'conditions' && (
                 <>
-                  {(issues.length > 0 || saveError) && (
+                  {storedIssues.length > 0 && !saveError && (
                     <section className="surface method-issues">
                       <div>
                         <AlertTriangle size={17} />
-                        <strong>{saveError ?? '方法存在待修正项'}</strong>
+                        <strong>方法存在待修正项</strong>
                         <span>修正后点击保存；原有效版本保持不变。</span>
                       </div>
                       <ul>
-                        {issues.map((issue, index) => (
+                        {storedIssues.map((issue, index) => (
                           <li key={`${issue.field}-${index}`}>
                             <code>{issue.field}</code>
                             <span>{issue.message}</span>
@@ -621,13 +594,6 @@ export function MethodsPage({
                       </ul>
                     </section>
                   )}
-                  <MethodIdentity
-                    draftName={draftName}
-                    setDraftName={setDraftName}
-                    canWrite={canWrite && !busy}
-                    draftDescription={draftDescription}
-                    setDraftDescription={setDraftDescription}
-                  />
                   <div className="method-parameters-grid">
                     <MethodGeometry
                       token={token}
@@ -668,6 +634,7 @@ export function MethodsPage({
                   key={`${selected.id}:${lineEditorRevision}`}
                   methodId={selected.id}
                   conditions={conditions}
+                  importedStandards={selectedVersion?.legacy_imported === true || conditions?.storage_profile === 'legacy_specdirect_202'}
                   methodOptions={options}
                   initialLineId={selectedLineId}
                   onSelectedLineChange={setSelectedLineId}
@@ -694,5 +661,28 @@ export function MethodsPage({
         </main>
       </div>
     </div>
+  )
+
+  return (
+    <>
+      <PageHeading title="光谱方法" icon="conditions" navigation={selected && conditions && (
+        <nav className="page-heading-switcher method-editor-tabs" aria-label="方法视图">
+          <button type="button" aria-current={editorSection === 'conditions' ? 'page' : undefined}
+            onClick={() => chooseSection('conditions')}>
+            方法管理与参数
+          </button>
+          <button type="button" aria-current={editorSection === 'lines' ? 'page' : undefined}
+            onClick={() => chooseSection('lines')}>
+            分析谱线 <span className="method-line-count">{selectedVersion?.lines?.length ?? 1}</span>
+          </button>
+          <button type="button" aria-current={editorSection === 'print' ? 'page' : undefined}
+            onClick={() => chooseSection('print')}>
+            <Printer size={13} aria-hidden="true" />
+            预览与打印
+          </button>
+        </nav>
+      )} />
+      {workbench}
+    </>
   )
 }

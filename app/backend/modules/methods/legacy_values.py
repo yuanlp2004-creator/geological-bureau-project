@@ -4,6 +4,29 @@ from typing import Any
 from .units import UNIT_POWERS, unit_scale
 
 
+def restore_imported_exposure(payload: dict[str, Any]) -> bool:
+    """Repair the old import combination: full-interval storage with the flag decoded as false."""
+    conditions = payload['conditions']
+    evidence = payload.get('legacy_migration', {}).get('evidence', {})
+    flag = evidence.get('primary', {}).get('ExpSegMode')
+    if isinstance(flag, dict):
+        flag = flag.get('value')
+    if (conditions.get('storage_profile') != 'legacy_specdirect_202'
+        or conditions.get('exposure_mode') or conditions.get('legacy_exposure_mode') is not False
+        or flag not in (True, -1, 1, '-1', '1')
+        or not any(row['storage_mode'] == 'full_interval' for row in conditions.get('angle_exposures', []))):
+        return False
+    conditions['legacy_exposure_mode'] = True
+    max_frame = int(conditions['frame_count'])
+    source_lines = {row['normalized_id']: row for row in evidence.get('lines', [])}
+    for line in payload['lines']:
+        row = source_lines.get(line['id'], {})
+        start, end = row.get('exposure_start_frame'), row.get('exposure_end_frame')
+        if start and end and 1 <= start <= end <= max_frame and line.get('exposure_start_frame') is None and line.get('exposure_end_frame') is None:
+            line['exposure_start_frame'], line['exposure_end_frame'] = start, end
+    return True
+
+
 def legacy_payload(payload: dict[str, Any], connection=None, method_id: int | None = None) -> dict[str, Any]:
     result = deepcopy(payload)
     provenance = result.get('legacy_migration', {})
@@ -27,7 +50,7 @@ def legacy_payload(payload: dict[str, Any], connection=None, method_id: int | No
     by_id = {line.get('normalized_id'): line for line in evidence.get('lines', [])}
     for line in result.get('lines', []):
         source = by_id.get(line.get('id'), {})
-        if conditions.get('legacy_exposure_mode') and 1 <= int(source.get('exposure_start_frame') or 0) < int(source.get('exposure_end_frame') or 0) <= count:
+        if conditions.get('legacy_exposure_mode') and 1 <= int(source.get('exposure_start_frame') or 0) <= int(source.get('exposure_end_frame') or 0) <= count:
             line.setdefault('exposure_start_frame', source['exposure_start_frame'])
             line.setdefault('exposure_end_frame', source['exposure_end_frame'])
         standards = {f"S{record['index'] + 1}": record for record in source.get('standards_blob', {}).get('records', [])}

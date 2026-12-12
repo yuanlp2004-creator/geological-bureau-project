@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { waitForSpectrumInk, assertSpectrumCleared } from './legacy_desk_test_support.mjs'
+import { spectrumCanvas, waitForSpectrumInk, assertSpectrumCleared } from './legacy_desk_test_support.mjs'
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { call, navigate } from './contract_browser_support.mjs'
@@ -98,19 +98,28 @@ export async function checkViewerOperations(page, result, output) {
     await chart.getByRole('button', { name: '下一 CCD', exact: true }).click()
     await waitForSpectrumInk(svg); assert.equal(await host.getByLabel('蒸发曲线CCD').inputValue(), '1')
     await chart.getByRole('button', { name: '上一 CCD', exact: true }).click(); await waitForSpectrumInk(svg)
-    const before = writes, full = await chart.getByLabel('蒸发曲线视野').textContent()
+    let paint = await waitForSpectrumInk(svg)
+    const viewport = async (after = 0) => {
+      paint = await waitForSpectrumInk(svg, { after })
+      return spectrumCanvas(svg).evaluate(({ dataset }) => [dataset.xStart, dataset.xEnd, dataset.yStart, dataset.yEnd])
+    }
+    const before = writes, full = await viewport()
+    assert.equal(await chart.getByLabel('蒸发曲线视野').count(), 0)
     await chart.getByRole('button', { name: '横向放大', exact: true }).click()
-    assert.notEqual(await chart.getByLabel('蒸发曲线视野').textContent(), full)
-    const xZoom = await chart.getByLabel('蒸发曲线视野').textContent()
+    const xZoom = await viewport(paint.seq)
+    assert.notDeepEqual(xZoom, full)
     await chart.getByRole('button', { name: '纵向放大', exact: true }).click()
+    await viewport(paint.seq)
     await chart.getByRole('button', { name: '纵向还原', exact: true }).click()
-    assert.equal(await chart.getByLabel('蒸发曲线视野').textContent(), xZoom)
+    assert.deepEqual(await viewport(paint.seq), xZoom)
     await chart.getByRole('button', { name: '适合图像', exact: true }).click()
+    assert.deepEqual(await viewport(paint.seq), full)
     await chart.getByRole('button', { name: '区域放大', exact: true }).click(); await drag(svg)
-    assert.notEqual(await chart.getByLabel('蒸发曲线视野').textContent(), full)
+    const boxed = await viewport(paint.seq)
+    assert.notDeepEqual(boxed, full)
     await chart.getByRole('button', { name: '滚动工具', exact: true }).click()
-    const boxed = await chart.getByLabel('蒸发曲线视野').textContent(); await drag(svg)
-    assert.notEqual(await chart.getByLabel('蒸发曲线视野').textContent(), boxed)
+    await drag(svg)
+    assert.notDeepEqual(await viewport(paint.seq), boxed)
     await chart.getByRole('button', { name: '适合图像', exact: true }).click()
     await chart.getByRole('button', { name: '十字线', exact: true }).click()
     const box = await svg.locator('.plot-background').boundingBox()

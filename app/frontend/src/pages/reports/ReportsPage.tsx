@@ -1,4 +1,6 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { PageFileActions } from '../../components/PageFileActions'
+import { useFormFeedback } from '../../components/FormFeedback'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
@@ -20,6 +22,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
   const [selected, setSelected] = useState<ReportSummary | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
+  const createFeedback = useFormFeedback()
   const [busy, setBusy] = useState(false)
   const [outputBusy, setOutputBusy] = useState(false)
   const [previewState, setPreviewState] = useState<SelectedPreview | null>(null)
@@ -46,6 +49,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     setSelected(null)
     setDetailLoading(false)
     setDetailError(null)
+    createFeedback.clear()
   }, [currentSource?.kind, currentSource?.id])
 
   useLayoutEffect(() => {
@@ -53,14 +57,10 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     if (!actionsActive) closePreview()
   }, [actionsActive])
 
-  const loadReports = useCallback(async () => {
+  const loadReports = useCallback(() => {
     const request = ++listRequest.current
-    try {
-      const next = await api.reports(token)
-      if (request === listRequest.current) setReports(next)
-    } catch (error) {
-      if (request === listRequest.current) onToast(error instanceof Error ? error.message : '无法加载报告列表')
-    }
+    return runPageAction(onToast, '无法加载报告列表', () => api.reports(token), setReports,
+      { isCurrent: () => request === listRequest.current })
   }, [token, onToast])
   const load = useCallback(async () => {
     const request = ++resourcesRequest.current
@@ -102,6 +102,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
   const create = async (input: ReportDraft) => {
     if (!currentSource) return onToast('请先打开要建立报告的数据')
     if (!canWrite || busy || creating.current || !actionsActiveRef.current) return
+    createFeedback.clear()
     creating.current = true
     setBusy(true)
     const requestId = ++detailRequest.current
@@ -118,7 +119,11 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
         await preview(next)
       }
     } catch (error) {
-      if (requestId === detailRequest.current) onToast(error instanceof Error ? error.message : '报告建立失败')
+      if (requestId === detailRequest.current) createFeedback.report(error, '报告建立失败', {
+        report_template_not_found: 'template_key', report_arrangement_invalid: 'arrangement',
+        report_dat_selection_invalid: 'legacy_result_ids', report_runs_invalid: 'analysis_run_ids',
+        report_rows_empty: Object.entries(input.filters).filter(([, value]) => value.trim()).map(([key]) => `filters.${key}`),
+      })
     } finally {
       creating.current = false
       setBusy(false)
@@ -167,7 +172,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     <div className="reports-grid">
       <ReportBuilder key={currentSource ? `${currentSource.kind}-${currentSource.id}` : 'empty'} source={currentSource}
         templates={templates}
-        canWrite={canWrite} busy={busy || outputBusy} onCreate={create} onToast={onToast} />
+        canWrite={canWrite} busy={busy || outputBusy} onCreate={create} onToast={onToast} feedback={createFeedback} />
       <ReportOutput reports={reports} active={active} selectedId={selected?.id}
         loading={detailLoading} error={detailError} retry={() => selected ? selectReport(selected) : Promise.resolve()}
         disabled={busy}

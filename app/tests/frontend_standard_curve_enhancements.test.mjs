@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  buildResidualSeries, canToggleCurvePoint, computeCurveKpis, findPreviousCurveSnapshot, formatCurveNumber, relativeErrorTier,
+  buildResidualSeries, canToggleCurvePoint, computeCurveKpis, currentCurveFit, findPreviousCurveSnapshot, formatCurveNumber,
+  hasCurrentMergedResults, nextReviewLine, relativeErrorTier,
 } from '../frontend/src/pages/analysis/standardCurveModel.ts'
 
 const point = (point_index, overrides = {}) => ({
@@ -20,6 +21,31 @@ const snapshot = (overrides = {}) => ({
   result_sha256: 'current',
   diagnostics: { correlation: 0.991234567, points: [] },
   ...overrides,
+})
+
+test('advancing checks each latest fit and reuses only a merge for those reviewed snapshots', () => {
+  const line = id => ({
+    line_id: String(id), active_curve_snapshot_id: id,
+    workspace: { fit_mode: 'linear', coordinate_type: 'logarithmic', adjustment_set_id: 3 },
+    snapshots: [{ id, fit_mode: 'linear', coordinate_type: 'logarithmic', adjustment_set_id: 3, qc_snapshot_id: 7 }],
+  })
+  const lines = [line(1), line(2)]
+  const run = { quality: { latest_snapshot: { id: 7, publishable: true } }, curves: { lines, merges: [{ curve_snapshot_ids: [1, 2] }] } }
+  assert.equal(nextReviewLine(run, 0), lines[1])
+  assert.equal(nextReviewLine(run, 1), undefined)
+  assert.equal(hasCurrentMergedResults(run), true)
+  assert.equal(currentCurveFit(lines[0], 8), undefined)
+  lines[0].snapshots[0].qc_current = true
+  assert.equal(currentCurveFit(lines[0], 8), lines[0].snapshots[0])
+  delete lines[0].snapshots[0].qc_current
+  lines[0].snapshots.push({ ...lines[0].snapshots[0], id: 3 })
+  assert.equal(nextReviewLine(run, 1), lines[0])
+  assert.equal(hasCurrentMergedResults(run), false)
+  lines[0].active_curve_snapshot_id = 3
+  assert.equal(hasCurrentMergedResults(run), false)
+  assert.equal(currentCurveFit(lines[0], 8), undefined)
+  lines[0].workspace.coordinate_type = 'normal'
+  assert.equal(currentCurveFit(lines[0], 7), undefined)
 })
 
 test('KPIs report six-place R, usable points and the magnitude of the largest active relative error', () => {

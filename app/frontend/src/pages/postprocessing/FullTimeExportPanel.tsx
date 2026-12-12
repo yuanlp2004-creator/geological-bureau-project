@@ -1,7 +1,9 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
 import { request, requestRaw } from '../../api/client'
 import { NumericInput } from '../../components/NumericInput'
+import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { saveFile } from '../../platform/files'
 
@@ -21,25 +23,24 @@ export function FullTimeExportPanel({ token, canExport, onToast }: {
   const [end, setEnd] = useState(1)
   const [busy, setBusy] = useState(false)
   const [opening, setOpening] = useState(false)
-  const [error, setError] = useState('')
+  const feedback = useFormFeedback()
+  const { show, clear, report } = feedback
   const generation = useRef(0)
   const saving = useRef(false)
   const source = options?.sources.find(item => item.id === sourceId)
   const maxFrame = source?.burn_count ?? 0
   const method = options?.current_method
 
-  const refresh = useCallback(async (preferred?: string) => {
+  const refresh = useCallback((preferred?: string) => {
     const current = ++generation.current
-    setError('')
-    try {
-      const result = await request<FullTimeOptions>(endpoint, { headers: { Authorization: `Bearer ${token}` } })
-      if (current !== generation.current) return
-      setOptions(result)
-      setSourceId(prior => [preferred, prior].find(id => result.sources.some(item => item.id === id)) ?? result.sources[0]?.id ?? '')
-    } catch (failure) {
-      if (current === generation.current) setError(failure instanceof Error ? failure.message : '无法读取全时数据来源')
-    }
-  }, [token])
+    clear()
+    return runPageAction(show, '无法读取全时数据来源',
+      () => request<FullTimeOptions>(endpoint, { headers: { Authorization: `Bearer ${token}` } }),
+      result => {
+        setOptions(result)
+        setSourceId(prior => [preferred, prior].find(id => result.sources.some(item => item.id === id)) ?? result.sources[0]?.id ?? '')
+      }, { isCurrent: () => current === generation.current })
+  }, [token, clear, show])
 
   useEffect(() => {
     void refresh()
@@ -56,7 +57,7 @@ export function FullTimeExportPanel({ token, canExport, onToast }: {
     if (saving.current || !canSave || opening) return
     saving.current = true
     setBusy(true)
-    setError('')
+    clear()
     try {
       const response = await requestRaw(`${endpoint}/export`, {
         method: 'POST',
@@ -71,14 +72,14 @@ export function FullTimeExportPanel({ token, canExport, onToast }: {
       const path = await saveFile(await response.blob(), `${name || '批次'}-全时数据.xlsx`)
       onToast(path ? `已导出 ${source.record_count} 条记录的全时数据` : '已取消保存')
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '全时数据导出失败')
+      report(failure, '全时数据导出失败', { full_time_source_missing: 'source_id', full_time_interval_invalid: ['start_frame', 'end_frame'] })
     } finally {
       saving.current = false
       setBusy(false)
     }
   }
 
-  return <section className="surface report-export">
+  return <section className="surface report-export" onChangeCapture={clear}>
     <div className="surface-heading">
       <h2>全时数据</h2>
       <OpenLegacyFile token={token} purpose="full-time" label="打开 CMT" disabled={busy}
@@ -86,7 +87,7 @@ export function FullTimeExportPanel({ token, canExport, onToast }: {
     </div>
     <div className="report-export-form">
       <label className="field"><span>全时批次</span>
-        <select aria-label="全时批次" value={sourceId} disabled={busy || opening || !options?.sources.length}
+        <select {...feedback.field('source_id')} aria-label="全时批次" value={sourceId} disabled={busy || opening || !options?.sources.length}
           onChange={event => setSourceId(event.target.value)}>
           {!options?.sources.length && <option value="">{options ? '暂无全时批次' : '正在读取批次…'}</option>}
           {options?.sources.map(item => <option key={item.id} value={item.id}>
@@ -94,15 +95,15 @@ export function FullTimeExportPanel({ token, canExport, onToast }: {
           </option>)}
         </select>
       </label>
-      <label className="field"><span>起始帧</span><NumericInput aria-label="全时起始帧" min={1} max={maxFrame || 1} step={1}
+      <label className="field"><span>起始帧</span><NumericInput {...feedback.field('start_frame')} aria-label="全时起始帧" min={1} max={maxFrame || 1} step={1}
         value={start} disabled={!maxFrame || busy || opening} onValueChange={setStart} /></label>
-      <label className="field"><span>结束帧</span><NumericInput aria-label="全时结束帧" min={1} max={maxFrame || 1} step={1}
+      <label className="field"><span>结束帧</span><NumericInput {...feedback.field('end_frame')} aria-label="全时结束帧" min={1} max={maxFrame || 1} step={1}
         value={end} disabled={!maxFrame || busy || opening} onValueChange={setEnd} /></label>
     </div>
     {source?.kind === 'cmt' && <p>{method ? `当前方法 ${method.name}（版本 ${method.version}）` : '请先打开用于解析 CMT 谱线的光谱方法。'}</p>}
     {source?.kind === 'sample' && <p>使用采集时绑定的方法版本。</p>}
     {source && !validInterval && <p role="status">{maxFrame ? `请输入 1 至 ${maxFrame} 之间的有效曝光区间。` : '此批次缺少完整燃烧帧。'}</p>}
-    {error && <p className="auth-error" role="alert">{error}</p>}
+    <FormFeedback feedback={feedback} />
     <div className="report-format-actions">
       <button type="button" className="primary-button" disabled={!canSave || busy || opening} onClick={() => void exportBatch()}>
         <Download size={15}/>{busy ? '正在生成 Excel…' : '导出 Excel'}

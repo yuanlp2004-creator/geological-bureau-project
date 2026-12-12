@@ -91,12 +91,16 @@ def test_generated_manifest_matches_registered_modules() -> None:
         "migration.read", "spectrum-migration.read", "result-migration.read"
     }
     assert not any(entry['page'] == 'hardware-acquisition' for entry in entries)
-    connection_entry = next(entry for entry in entries if entry['key'] == 'tools.device-connection')
-    assert connection_entry['view'] == 'connection' and connection_entry['required_any'] == ['devices.read']
+    assert not any(entry['key'] == 'tools.device-connection' for entry in entries)
     prepared_entry = next(entry for entry in entries if entry['key'] == 'tools.prepared-import')
     assert prepared_entry['page'] == 'prepared-import' and prepared_entry['required_context'] == 'current_method'
     device_entry = next(entry for entry in entries if entry["key"] == "tools.devices")
+    assert (device_entry["label"], device_entry["view"]) == ("设备连接", "device")
     assert set(device_entry["required_any"]) == {"devices.read", "settings.read"}
+    alignment = next(entry for entry in entries if entry["key"] == "tools.alignment")
+    assert (alignment["label"], alignment["view"]) == ("调试对中", "alignment")
+    assert alignment["page"] == device_entry["page"] == "acquisition"
+    assert alignment["required_any"] == ["devices.read"]
     assert not any(entry["key"] == "tools.mercury" for entry in entries)
     assert next(entry for entry in entries if entry["key"] == "analysis-tests.dispersion-curves")["view"] == "curve"
     assert next(entry for entry in entries if entry["key"] == "analysis-tests.evaporation-curves")["page"] == "evaporation-curves"
@@ -113,18 +117,47 @@ def test_generated_manifest_matches_registered_modules() -> None:
     } <= {entry["group"] for entry in entries}
 
 
-def test_manifest_navigation_targets_are_rendered_by_frontend() -> None:
-    frontend = APP_ROOT / "frontend" / "src"
-    workspace = (frontend / "layout" / "WorkspaceApp.tsx").read_text(encoding="utf-8")
-    spectroscopy = (frontend / "pages" / "acquisition" / "spectroscopySession.ts").read_text(encoding="utf-8")
-    navigation = (frontend / "navigation.ts").read_text(encoding="utf-8")
-    page_type = navigation.split("export type Page =", 1)[1].split("export type ", 1)[0]
-    page_names = set(re.findall(r"'([a-z-]+)'", page_type))
-    rendered_pages = set(re.findall(r"\bpage === '([a-z-]+)'", workspace))
-    rendered_pages.update(re.findall(r"\bpage: '([a-z-]+)'", spectroscopy))
+def test_frontend_page_types_are_current() -> None:
+    from tools.generate_manifest import main
+
+    assert main(check=True) == 0
+
+
+def test_module_api_registers_manifest_probes_and_compatibility_routes() -> None:
+    from urllib.parse import urlsplit
+
+    from fastapi.routing import APIRoute, APIWebSocketRoute
+
+    from backend.main import create_app
+
+    application = create_app()
+    methods_by_path: dict[str, set[str]] = {}
+    for route in application.routes:
+        if isinstance(route, APIRoute):
+            methods_by_path.setdefault(route.path, set()).update(route.methods)
     for manifest in registered_manifests():
-        for entry in manifest.navigation_entries:
-            assert entry.page in page_names & rendered_pages, entry
+        if manifest.diagnostic_path:
+            assert 'GET' in methods_by_path[urlsplit(manifest.diagnostic_path).path], manifest.key
+    assert methods_by_path['/api/v1/hardware-acquisitions/tasks'] == {'GET'}
+    assert methods_by_path['/api/v1/mercury-calibrations/sessions'] == {'GET'}
+    assert methods_by_path['/api/v1/hardware-acquisitions/tasks/{task_id}/analysis-sample'] == {'POST'}
+    assert any(isinstance(route, APIWebSocketRoute) and route.path == '/ws/events' for route in application.routes)
+
+
+def test_module_api_rejects_missing_router_or_probe(monkeypatch) -> None:
+    from fastapi import APIRouter, FastAPI
+
+    from backend import api
+
+    manifest = ModuleManifest(key='fixture', version='1', title='Fixture', api_prefix='/api/v1', route='/fixture',
+                              diagnostic_path='/api/v1/fixture')
+    monkeypatch.setattr(api, 'registered_manifests', lambda: (manifest,))
+    monkeypatch.setattr(api, '_MODULE_ROUTERS', {})
+    with pytest.raises(ValueError, match='API bindings differ from module manifests'):
+        api.register_api(FastAPI())
+    monkeypatch.setattr(api, '_MODULE_ROUTERS', {'fixture': (APIRouter(),)})
+    with pytest.raises(ValueError, match='diagnostic GET is missing from API bindings'):
+        api.register_api(FastAPI())
 
 
 def test_invalid_navigation_contracts_are_rejected() -> None:
@@ -380,7 +413,9 @@ def test_sidecar_entry_passes_host_and_port_to_uvicorn(tmp_path, monkeypatch) ->
 
     captured: dict[str, object] = {}
     monkeypatch.setenv("SPECTRUM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(sidecar_entry.uvicorn, "run", lambda app, **kwargs: captured.update(kwargs))
+    monkeypatch.delenv("GEOSPECTRUM_SIDECAR_GENERATION", raising=False)
+    monkeypatch.setattr(sidecar_entry.uvicorn.Server, "run",
+                        lambda server: captured.update(host=server.config.host, port=server.config.port))
     monkeypatch.setattr(sidecar_entry, "_read_process_key", lambda: "0123456789abcdef0123456789abcdef")
     monkeypatch.setattr(sys, "argv", ["sidecar_entry", "--host", "0.0.0.0", "--port", "9876"])
     sidecar_entry.main()

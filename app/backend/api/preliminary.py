@@ -9,6 +9,17 @@ from ..schemas.dispersion import DispersionTaskCreate
 from ..schemas.system import PreliminaryConditions
 
 
+def capture_band_name(value: str | None, permission: str, session) -> str | None:
+    if value is None:
+        return None
+    if permission not in session.permissions:
+        raise HTTPException(403, detail='permission denied')
+    value = value.strip()
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise HTTPException(422, detail={'code': 'band_name_invalid', 'field': 'band_name', 'message': '谱带名称不能包含控制字符'})
+    return value
+
+
 def create_preliminary_session(kind, payload: PreliminaryCaptureCreate, runtime, session):
     devices = runtime.devices_service()
     profile = devices.current_profile()

@@ -1,7 +1,8 @@
+import { runPageAction } from '../../layout/runPageAction'
 import { convertLineUnit } from '../../components/analysisUnits'
-import { confirmAction } from '../../platform/dialogs'
-import { AlertTriangle } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useConfirmation } from '../../components/ActionConfirmation'
+import { AlertTriangle, X } from 'lucide-react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
   type LineDetectability,
@@ -15,15 +16,18 @@ import {
 import { reportInvalidNumericInput } from '../../components/NumericInput'
 import { SpectralLineEditor } from './SpectralLineEditor'
 import { SpectralLineList } from './SpectralLineList'
-import { SpectralCcdCoverage } from './SpectralCcdCoverage'
 import { defaultLine, lineToInput, methodExposureMode } from './spectralLineDraft'
-import { buildCcdCoverageSummary, defaultSpectralLineFilters, filterSpectralLines, locateSpectralLine } from './spectralLineFilters'
+import { defaultSpectralLineFilters, filterSpectralLines, locateSpectralLine } from './spectralLineFilters'
 import { availableId } from '../../stores/workbenchRestore'
 import { lineFormIsDirty } from '../../layout/navigationGuard'
+import { describeLineIssue, lineIssueFields, lineIssueIndex, methodValidationIssues } from './methodValidation'
+
+type LineValidationNotice = ReturnType<typeof describeLineIssue> & { draft: SpectralLineInput }
 
 export function SpectralLinesPanel({
   methodId,
   conditions,
+  importedStandards,
   methodOptions,
   initialLineId,
   onSelectedLineChange,
@@ -35,6 +39,7 @@ export function SpectralLinesPanel({
 }: {
   methodId: number
   conditions: MethodConditions | null
+  importedStandards: boolean
   methodOptions: MethodOptions | null
   initialLineId?: string | null
   onSelectedLineChange?: (lineId: string | null) => void
@@ -44,6 +49,7 @@ export function SpectralLinesPanel({
   onChanged: () => Promise<void>
   onToast: (message: string) => void
 }) {
+  const confirm = useConfirmation()
   const [listCollapsed, setListCollapsed] = useState(false)
   const [collection, setCollection] = useState<MethodLineCollection | null>(null)
   const [options, setOptions] = useState<SpectralLineOptions | null>(null)
@@ -53,61 +59,68 @@ export function SpectralLinesPanel({
   const [createBaseline, setCreateBaseline] = useState<SpectralLineInput | null>(null)
   const [detectability, setDetectability] = useState<LineDetectability | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | LineValidationNotice | null>(null)
   const [filters, setFilters] = useState(defaultSpectralLineFilters)
   const [batchSelectedIds, setBatchSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [location, setLocation] = useState<{ id: string; focus: boolean } | null>(null)
 
   const workbench = useRef<HTMLDivElement>(null)
+  const errorId = useId()
   const linesRequest = useRef(0)
   const initialSelection = useRef(initialLineId)
   const lineSelection = useRef<string | null>(null)
+  const lastLines = useRef<MethodLineCollection | null>(null)
   const currentMethod = useRef({ methodId, token })
   currentMethod.current = { methodId, token }
   useLayoutEffect(() => {
     lineSelection.current = selectedId
   }, [selectedId])
   useLayoutEffect(() => () => { linesRequest.current++ }, [methodId, token])
-  const loadLines = useCallback(async (preserveEditor = false) => {
-    if (currentMethod.current.methodId !== methodId || currentMethod.current.token !== token) return
+  const loadLines = useCallback((preserveEditor = false, compareWith?: MethodLineCollection) => {
+    if (currentMethod.current.methodId !== methodId || currentMethod.current.token !== token) return Promise.resolve()
     const requestId = ++linesRequest.current
     const isCurrent = () =>
       requestId === linesRequest.current &&
       currentMethod.current.methodId === methodId &&
       currentMethod.current.token === token
-    try {
-      const [nextCollection, nextOptions] = await Promise.all([
+    return runPageAction(setError, '无法读取谱线',
+      () => Promise.all([
         api.methodLines(token, methodId),
         api.spectralLineOptions(token)
-      ])
-      if (!isCurrent()) return
-      const nextId = availableId(nextCollection.lines.map(line => line.id), initialSelection.current ?? lineSelection.current)
-      const nextLine = nextCollection.lines.find(line => line.id === nextId)
-      initialSelection.current = undefined
-      setCollection(nextCollection)
-      setOptions(nextOptions)
-      setError(null)
-      if (preserveEditor && (!lineSelection.current || nextLine?.id === lineSelection.current)) return
-      setCreating(false)
-      setSelectedId(nextId ?? null)
-      setDraft(nextLine ? lineToInput(nextLine) : defaultLine())
-      setDetectability(nextLine?.detectability ?? null)
-    } catch (cause) {
-      if (isCurrent()) setError(cause instanceof Error ? cause.message : '无法读取谱线')
-    }
+      ]),
+      ([nextCollection, nextOptions]) => {
+        const nextId = availableId(nextCollection.lines.map(line => line.id), initialSelection.current ?? lineSelection.current)
+        const nextLine = nextCollection.lines.find(line => line.id === nextId)
+        const unchanged = compareWith?.version === nextCollection.version
+          && compareWith.state === nextCollection.state
+          && JSON.stringify(compareWith.lines.map(lineToInput)) === JSON.stringify(nextCollection.lines.map(lineToInput))
+        initialSelection.current = undefined
+        lastLines.current = nextCollection
+        setCollection(nextCollection)
+        setOptions(nextOptions)
+        setError(null)
+        if ((preserveEditor || unchanged) && (!lineSelection.current || nextLine?.id === lineSelection.current)) return
+        setCreating(false)
+        setSelectedId(nextId ?? null)
+        setDraft(nextLine ? lineToInput(nextLine) : defaultLine())
+        setDetectability(nextLine?.detectability ?? null)
+      }, { isCurrent })
   }, [methodId, token])
 
   useEffect(() => {
-    setCollection(null)
-    void loadLines()
-  }, [loadLines])
+    const previous = lastLines.current?.method_id === methodId ? lastLines.current : undefined
+    if (!previous) setCollection(null)
+    void loadLines(false, previous)
+  }, [loadLines, methodId])
   useEffect(() => {
     setCreating(false)
     setSelectedId(null)
-    setBusy(false)
     setFilters(defaultSpectralLineFilters)
     setBatchSelectedIds(new Set())
     setLocation(null)
+  }, [methodId])
+  useEffect(() => {
+    setBusy(false)
     saving.current = null
   }, [methodId, token])
 
@@ -124,15 +137,15 @@ export function SpectralLinesPanel({
   const visibleLines = useMemo(() => filterSpectralLines(collection?.lines ?? [], filters), [collection, filters])
   const ccdLayout = methodOptions?.ccd_layouts.find(layout =>
     String(layout.id) === String(conditions?.ccd_layout_id) || layout.name === conditions?.ccd_layout_id)
-  const calibration = methodOptions?.dispersion_calibrations.find(item =>
-    item.ccd_layout_id === ccdLayout?.id && (
-      String(item.id) === String(conditions?.dispersion_calibration_id) || item.name === conditions?.dispersion_calibration_id
-    ))
-  const coverage = useMemo(() => conditions && collection
-    ? buildCcdCoverageSummary({ lines: collection.lines, conditions, calibration, ccdLayout }) : null,
-  [collection, conditions, calibration, ccdLayout])
   const savedInput = useMemo(() => selected ? lineToInput(selected) : null, [selected])
   const dirty = lineFormIsDirty(draft, creating ? createBaseline : savedInput)
+  const validation = error && typeof error !== 'string' ? error : null
+  const validationIsCurrent = validation !== null && !lineFormIsDirty(draft, validation.draft)
+  const message = typeof error === 'string' ? error : validationIsCurrent ? validation.message : null
+  const invalidFields = validationIsCurrent ? validation.fields : []
+  useEffect(() => {
+    if (validation && !validationIsCurrent) setError(null)
+  }, [validation, validationIsCurrent])
   useLayoutEffect(() => {
     if (collection) onSelectedLineChange?.(selected?.id ?? null)
   }, [collection, selected?.id, onSelectedLineChange])
@@ -178,6 +191,7 @@ export function SpectralLinesPanel({
     setDraft((previous) => ({ ...previous, [key]: value }))
   const edit = (line: SpectralLine) => {
     if (line.id === selectedId && !creating) return
+    setError(null)
     setCreating(false)
     setSelectedId(line.id)
     setDraft(lineToInput(line))
@@ -190,7 +204,7 @@ export function SpectralLinesPanel({
     setLocation({ id, focus })
     return target.line
   }
-  const locateFromOverview = (id: string) => {
+  const locateInList = (id: string) => {
     const line = revealLine(id, true)
     if (!line) return
     setListCollapsed(false)
@@ -209,6 +223,7 @@ export function SpectralLinesPanel({
   const beginCreate = () => {
     const next = convertLineUnit(defaultLine(), collection?.lines.find((line) => line.line_type === 'baseline')?.unit ?? 'ug/g')
     setCreating(true)
+    setError(null)
     setSelectedId(null)
     setCreateBaseline(next)
     setDraft(next)
@@ -216,17 +231,12 @@ export function SpectralLinesPanel({
   }
 
   const mutate = async (action: () => Promise<unknown>, success: string, preserveEditor = false) => {
-    setBusy(true)
-    try {
+    return runPageAction(setError, '谱线操作失败', async () => {
       await action()
       await Promise.all([loadLines(preserveEditor), onChanged()])
       onToast(success)
       setError(null)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '谱线操作失败')
-    } finally {
-      setBusy(false)
-    }
+    }, undefined, { setBusy })
   }
 
   const saving = useRef<object | null>(null)
@@ -243,6 +253,7 @@ export function SpectralLinesPanel({
     const submission = {}
     saving.current = submission
     setBusy(true)
+    setError(null)
     try {
       // 背景内标自动引用唯一参考基线；已有引用和其他隐藏值保持原样。
       const input = draft.internal_standard_mode === 'background' && !draft.background_line_id
@@ -275,7 +286,22 @@ export function SpectralLinesPanel({
       onToast(creatingNow ? '谱线已添加，请保存方法使修改生效' : '谱线已更新，请保存方法使修改生效')
       await onChanged()
     } catch (cause) {
-      if (valid()) setError(cause instanceof Error ? cause.message : '谱线保存失败')
+      if (!valid()) return
+      const lines = collection?.lines ?? []
+      const lineIndex = creatingNow ? lines.length : lines.findIndex(line => line.id === selectedId)
+      const issues = methodValidationIssues(cause)
+      const issue = issues.find(item => lineIssueFields(item, lineIndex).length > 0) ?? issues[0]
+      if (!issue) {
+        setError(cause instanceof Error ? cause.message : '谱线保存失败')
+      } else if (lineIssueFields(issue, lineIndex).length > 0) {
+        setError({ ...describeLineIssue(issue, lineIndex, draft, importedStandards), draft })
+      } else {
+        const index = lineIssueIndex(issue.field)
+        const line = index === undefined ? undefined : lines[index]
+        setError(line && index !== undefined
+          ? `${line.element} ${line.wavelength_nm.toFixed(4)} nm · ${describeLineIssue(issue, index, line, importedStandards).message}`
+          : issue.message)
+      }
     } finally {
       if (saving.current === submission) saving.current = null
       if (valid()) setBusy(false)
@@ -289,7 +315,11 @@ export function SpectralLinesPanel({
   }
 
   const remove = async (line: SpectralLine) => {
-    if (!(await confirmAction(`确认删除 ${line.element} ${line.wavelength_nm.toFixed(4)} nm？`))) return
+    if (!(await confirm({
+      title: '删除谱线',
+      message: `确认删除 ${line.element} ${line.wavelength_nm.toFixed(4)} nm？`,
+      confirmLabel: '删除',
+    }))) return
     void mutate(() => api.deleteLine(token, methodId, line.id), '谱线已删除')
   }
 
@@ -353,13 +383,18 @@ export function SpectralLinesPanel({
 
   return (
     <div ref={workbench} className={`spectral-workbench ${listCollapsed ? 'list-collapsed' : ''}`} data-testid="spectral-lines-panel">
-      {error && (
-        <div className="auth-error">
-          <AlertTriangle size={15} />
-          {error}
+      {message && (
+        <div className="auth-error spectral-error">
+          <div className="spectral-error-message">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span id={errorId} role="alert">{message}</span>
+          </div>
+          <button type="button" className="spectral-error-dismiss" aria-label="关闭谱线提示" title="关闭谱线提示"
+            onClick={() => setError(null)}>
+            <X size={12} aria-hidden="true" />
+          </button>
         </div>
       )}
-      {coverage && <SpectralCcdCoverage coverage={coverage} onLocate={locateFromOverview} />}
       <SpectralLineList
         listCollapsed={listCollapsed}
         collection={collection}
@@ -379,10 +414,14 @@ export function SpectralLinesPanel({
         toggleBatchSelection={toggleBatchSelection}
         clearBatchSelection={() => setBatchSelectedIds(new Set())}
         location={location}
-        onLocate={locateFromOverview}
+        onLocate={locateInList}
       />
 
       <SpectralLineEditor
+        invalidFields={invalidFields}
+        errorId={errorId}
+        singleFrameExposure={conditions?.storage_profile === 'legacy_specdirect_202'}
+        importedStandards={importedStandards}
         exposureEnabled={collection?.exposure_mode === 'line_interval'}
         frameCount={collection?.frame_count ?? 20}
         listCollapsed={listCollapsed}

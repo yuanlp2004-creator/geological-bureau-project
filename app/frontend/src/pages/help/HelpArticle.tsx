@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { FunctionIcon, type FunctionIconName } from '../../components/FunctionIcon'
 import { helpIllustrations } from './helpIllustrations'
 
-type Block = { type: 'heading' | 'paragraph' | 'ordered' | 'unordered' | 'table' | 'image'; lines: string[] }
+type Block = { type: 'heading' | 'paragraph' | 'ordered' | 'unordered' | 'table' | 'image'; lines: string[]; start?: number }
 
 // Only allow bundled illustrations by key. Help content cannot select a URL,
 // local file or remote resource, and all other text is escaped by React.
@@ -28,7 +29,7 @@ function blocks(body: string): Block[] {
     if (ordered || unordered) {
       const pattern = ordered ? /^\d+\. / : /^- /, items: string[] = []
       while (i < lines.length && pattern.test(lines[i].trim())) items.push(lines[i++].trim().replace(pattern, ''))
-      result.push({ type: ordered ? 'ordered' : 'unordered', lines: items }); continue
+      result.push({ type: ordered ? 'ordered' : 'unordered', lines: items, start: ordered ? parseInt(line, 10) : undefined }); continue
     }
     const paragraph = [line]; i++
     while (i < lines.length && lines[i].trim() && !/^(#{2,3} |\d+\. |- |\||!\[)/.test(lines[i].trim())) paragraph.push(lines[i++].trim())
@@ -37,10 +38,19 @@ function blocks(body: string): Block[] {
   return result
 }
 
+const inlineIcons: Record<string, FunctionIconName> = {
+  'open-method': 'open-method', samples: 'samples', acquisition: 'acquisition', analysis: 'analysis'
+}
+
 function inline(text: string) {
-  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, i) =>
-    part.startsWith('`') ? <code key={i}>{part.slice(1, -1)}</code> :
-      part.startsWith('**') ? <strong key={i}>{part.slice(2, -2)}</strong> : <Fragment key={i}>{part}</Fragment>)
+  return text.split(/(`[^`]+`|\*\*[^*]+\*\*|!\[[^\]]+\]\(icon:[a-z-]+\))/g).map((part, i) => {
+    const icon = /^!\[[^\]]+\]\(icon:([a-z-]+)\)$/.exec(part)
+    if (icon && Object.prototype.hasOwnProperty.call(inlineIcons, icon[1]))
+      return <FunctionIcon key={i} name={inlineIcons[icon[1]]} size={20} className="help-inline-icon" />
+    if (part.startsWith('`')) return <code key={i}>{part.slice(1, -1)}</code>
+    if (part.startsWith('**')) return <strong key={i}>{part.slice(2, -2)}</strong>
+    return <Fragment key={i}>{part}</Fragment>
+  })
 }
 
 export function HelpArticle({ body, slug }: { body: string; slug: string }) {
@@ -48,17 +58,7 @@ export function HelpArticle({ body, slug }: { body: string; slug: string }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [enlarged, setEnlarged] = useState<{ caption: string; key: string } | null>(null)
   useEffect(() => { dialog.current?.close() }, [slug])
-  const headings = content.flatMap((block, i) => block.type === 'heading' ? [{ title: block.lines[0], id: `help-${slug}-${i}` }] : [])
   return <div className="help-manual" aria-label="使用说明正文">
-    {headings.length > 1 && <nav className="help-contents" aria-label="本节目录">
-      <strong>本节目录</strong>
-      {headings.map(item => <a key={item.id} href={`#${item.id}`} onClick={event => {
-        event.preventDefault()
-        const heading = document.getElementById(item.id)
-        heading?.scrollIntoView({ block: 'start' })
-        heading?.focus({ preventScroll: true })
-      }}>{item.title}</a>)}
-    </nav>}
     {content.map((block, i) => {
       if (block.type === 'image') {
         const [caption, key] = block.lines, picture = helpIllustrations[key]
@@ -75,7 +75,7 @@ export function HelpArticle({ body, slug }: { body: string; slug: string }) {
       if (block.type === 'heading') return <h3 key={i} id={`help-${slug}-${i}`} tabIndex={-1}>{block.lines[0]}</h3>
       if (block.type === 'ordered' || block.type === 'unordered') {
         const List = block.type === 'ordered' ? 'ol' : 'ul'
-        return <List key={i}>{block.lines.map((line, j) => <li key={j}>{inline(line)}</li>)}</List>
+        return <List key={i} start={block.start}>{block.lines.map((line, j) => <li key={j}>{inline(line)}</li>)}</List>
       }
       if (block.type === 'table') {
         const rows = block.lines.map(line => line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim()))

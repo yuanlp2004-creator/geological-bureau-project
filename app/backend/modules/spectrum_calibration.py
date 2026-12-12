@@ -1,6 +1,10 @@
 """Read-only peak positions shared by the spectrum viewer and full-time output."""
+from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import cache
 import math
+
+from .spectrum_observation import single
 
 
 def legacy_location(layout, wavelength):
@@ -16,6 +20,41 @@ def legacy_location(layout, wavelength):
         if 0 <= point < count:
             return slot, point
     return None
+
+
+def legacy_detector_location(layout, wave, reference_shift=0):
+    """Delphi Wave2Point rounds stored wavelengths and CCD geometry to Single."""
+    coefficients = layout.get('ws_cof') or []
+    if len(coefficients) < 3:
+        return None
+    a, b, c = coefficients[:3]
+    wave = single(wave)
+    step = single(single((a * wave + b) * wave + c) + reference_shift)
+    if not math.isfinite(step) or step < 0:
+        return None
+    count = layout['points_per_ccd']
+    gaps = layout.get('gap_points') or []
+    for slot, index in enumerate(layout.get('ccd_indices') or range(layout['ccd_count'])):
+        gap_left = 0.0
+        for gap in gaps[:index]:
+            gap_left = single(gap_left + gap)
+        left = single(index * count + gap_left)
+        if step <= single(left + count - 1):
+            point = round(step - left)
+            if point >= 0:
+                return slot, point
+    return None
+
+
+def legacy_reference_offset(layout, theoretical_wave, actual_wave) -> int:
+    """Point2Wave uses the difference of two rounded points on the reference CCD."""
+    if not theoretical_wave or not actual_wave:
+        return 0
+    theoretical = legacy_detector_location(layout, theoretical_wave)
+    actual = legacy_detector_location(layout, actual_wave)
+    if theoretical is None or actual is None or theoretical[0] != actual[0]:
+        return 0
+    return theoretical[1] - actual[1]
 
 
 def find_peak(values, center, line):
@@ -57,6 +96,71 @@ def locate_peaks(lines, locate, values_for, interval_for=lambda line: None, grou
                 if line.get('reference_baseline'):
                     reference_offsets[group] = peak - expected
         yield line, target, peak
+
+
+@dataclass
+class _WorkbenchPosition:
+    line: dict
+    target: tuple[int, int] | None
+    point: int | None
+    values: Sequence[float] = ()
+    found: bool | None = None
+
+    def search(self) -> int:
+        center = self.point
+        if center is None or not 0 <= center < len(self.values):
+            self.found = False
+            return 0
+        width = max(1, min(len(self.values), int(self.line.get('scan_width_points', 9))))
+        left = max(0, min(center - width // 2, len(self.values) - width))
+        peak = max(range(left, left + width), key=self.values.__getitem__)
+        self.found = self.values[peak] > 0
+        if self.found:
+            self.point = peak
+            return peak - center
+        return 0
+
+
+def correct_workbench_positions(
+    lines, locate, values_for, *, reference_only=False, prior_positions=None, interval_for=lambda line: None
+):
+    """Apply the legacy calibration buttons to the current detector coordinates.
+
+    The reference displacement is in detector points. It moves all other line
+    markers before they are searched, including markers on a different CCD.
+    A line that would leave its CCD retains its point.
+    """
+    values_for = cache(values_for)
+    prior_positions = prior_positions or {}
+    positions = []
+    for line in lines:
+        target = locate(line)
+        if target is None:
+            positions.append(_WorkbenchPosition(line, None, None))
+            continue
+        slot, original = target
+        values = values_for(slot, interval_for(line))
+        center = prior_positions.get(str(line['id']), original)
+        if not 0 <= center < len(values):
+            center = original if 0 <= original < len(values) else None
+        positions.append(_WorkbenchPosition(line, target, center, values))
+
+    reference = next((position for position in positions if position.line.get('reference_baseline')), None)
+    if reference is not None:
+        delta = reference.search()
+        if delta:
+            for position in positions:
+                if position is reference or position.point is None:
+                    continue
+                shifted = position.point + delta
+                if 0 <= shifted < len(position.values):
+                    position.point = shifted
+
+    if not reference_only:
+        for position in positions:
+            if position is not reference:
+                position.search()
+    return [(position.line, position.target, position.point, position.found) for position in positions]
 
 
 def acquired_locations(snapshot, locator):

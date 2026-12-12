@@ -12,6 +12,7 @@ export type DeviceProfile = {
   ccds_per_frame: number
   points_per_ccd: number
   ccd_indices: number[]
+  allow_ccd_drift_um?: number
   point_width_um: number
   protection_time_ms: number
   screen_width_mm: number
@@ -80,6 +81,7 @@ export type DeviceDiagnostics = {
     angle_deg?: number | null
     turning?: boolean
     last_error?: { code: string; message: string } | null
+    connection_test_recovery?: { id: string; port: string | null }
     contract: Record<string, number>
   }
   profiles: DeviceProfile[]
@@ -89,26 +91,6 @@ export type DeviceDiagnostics = {
 
 export type DevicePort = { device: string; port: number; description: string; is_bluetooth: boolean
   bluetooth_address?: string | null; direction?: 'outgoing' | 'incoming' | null }
-export type BluetoothDevice = { address: string; name: string; connected: boolean; paired: boolean; ports: DevicePort[] }
-export type MotorPositionEvidence = {
-  reference_source: string
-  reference_file: string
-  observed_file: string
-  reference_sha256?: string
-  observed_sha256?: string
-  ccd_index: number
-  reference_angle_deg: number
-  reference_peak: number
-  observed_peak: number
-  target_angle_deg: number
-}
-export type MotorBinding = {
-  bluetooth_address: string
-  motor_port: number
-  api_port: number
-  calibration_id: string
-  angles: { method_angle_deg: number; motor_angle_deg: number; evidence?: MotorPositionEvidence | null }[]
-}
 
 export type DeviceDebugResult = {
   session_id: string | null
@@ -131,17 +113,9 @@ export const devicesApi = {
   switchDeviceDebugTurn: (token: string, profileId: number, angle: number) =>
     request<DeviceDebugTurn>('/api/v1/devices/debug/turn', { method: 'POST', timeoutMs: 390000,
       headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ profile_id: profileId, angle_deg: angle }) }),
-  motorBinding: (token: string, profileId: number) =>
-    request<MotorBinding | null>(`/api/v1/devices/profiles/${profileId}/motor-binding`, { headers: { Authorization: `Bearer ${token}` } }),
-  saveMotorBinding: (token: string, profileId: number, binding: MotorBinding) =>
-    request<MotorBinding>(`/api/v1/devices/profiles/${profileId}/motor-binding`, {
-      method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(binding),
-    }),
-  deleteBluetoothDevice: (token: string, address: string) => request<{ deleted: boolean }>(`/api/v1/devices/bluetooth/${encodeURIComponent(address)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }),
-  bluetoothDevices: (token: string) => request<{ devices: BluetoothDevice[] }>('/api/v1/devices/bluetooth', { headers: { Authorization: `Bearer ${token}` } }),
-  selectDevicePort: (token: string, transport: 'serial' | 'simulator', port?: number, bluetoothAddress?: string) =>
+  selectDevicePort: (token: string, transport: 'serial' | 'simulator', port?: number) =>
     request<DeviceProfile>('/api/v1/devices/port', {
-      method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ transport, port, bluetooth_address: bluetoothAddress }) }),
+      method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ transport, port }) }),
   devicePorts: (token: string) => request<DevicePort[]>('/api/v1/devices/ports', { headers: { Authorization: `Bearer ${token}` } }),
   currentDeviceProfile: (token: string) => request<DeviceProfile | null>('/api/v1/devices/current', { headers: { Authorization: `Bearer ${token}` } }),
   selectDeviceProfile: (token: string, profileId: number) => request<DeviceProfile>('/api/v1/devices/current', {
@@ -178,8 +152,11 @@ export const devicesApi = {
       '/api/v1/devices/connect',
       { method: 'POST', timeoutMs: 25000, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ profile_id: profileId }) }
     ),
-  disconnectDevice: (token: string) =>
-    request<{ diagnostics: DeviceDiagnostics['adapter']; event: DeviceEvent }>('/api/v1/devices/disconnect', {
+  disconnectDevice: (token: string, confirmedConnectionTestId?: string) =>
+    request<{ diagnostics: DeviceDiagnostics['adapter']; event: DeviceEvent }>(
+      confirmedConnectionTestId
+        ? `/api/v1/devices/disconnect?confirmed_connection_test_id=${encodeURIComponent(confirmedConnectionTestId)}`
+        : '/api/v1/devices/disconnect', {
       method: 'POST',
       timeoutMs: 70000,
       headers: { Authorization: `Bearer ${token}` }

@@ -79,10 +79,8 @@
   padding: 8px 10px;
   outline: none;
 }
-.analysis-legacy-list:focus-within {
+.analysis-legacy-list:has(select:focus-visible) {
   border-color: var(--ui-accent);
-  outline: 2px solid var(--ui-accent);
-  outline-offset: 3px;
 }
 .analysis-legacy-import .primary-button {
   justify-self: start;

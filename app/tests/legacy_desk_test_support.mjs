@@ -27,6 +27,7 @@ const readSpectrumPixels = (canvas, expected) => {
   const hit = canvas.nextElementSibling.querySelector('.plot-background')
   const overlay = getComputedStyle(hit).fill
   const frame = hit.getBoundingClientRect(), bounds = canvas.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return { ready: false, width: bounds.width, height: bounds.height }
   const scaleX = canvas.width / bounds.width, scaleY = canvas.height / bounds.height
   const left = Math.ceil((frame.left - bounds.left) * scaleX)
   const top = Math.ceil((frame.top - bounds.top) * scaleY)
@@ -131,9 +132,26 @@ export async function selectViewerFile(scope, group, dispersion = false) {
   await dialog.waitFor({ state: 'hidden' })
 }
 
-export async function openViewerPlotAction(scope, name) {
+export async function setViewerDisplayMode(scope, mode) {
+  const selected = scope.locator(mode === 'single' ? '.legacy-grayscale' : '.legacy-multi-point-table')
+  const alternate = scope.locator(mode === 'single' ? '.legacy-multi-point-table' : '.legacy-grayscale')
+  await selected.or(alternate).waitFor()
+  if (await selected.count()) return
+  await scope.locator('.legacy-view-rail > header').first().click({ button: 'right' })
+  await scope.page().getByRole('menu', { name: '谱文件菜单', exact: true })
+    .getByRole('menuitem', { name: mode === 'single' ? '切换单样品查看' : '切换多样品查看', exact: true }).click()
+  await selected.waitFor()
+}
+
+export async function openViewerPlotMenu(scope) {
   const chart = scope.locator('svg.spectrum-plot .plot-background').first()
   await chart.click({ button: 'right', position: { x: 40, y: 35 }, force: true })
-  await scope.page().getByRole('menu', { name: '谱图菜单', exact: true })
-    .getByRole('menuitem', { name, exact: true }).click()
+  const menu = scope.page().getByRole('menu', { name: '谱图菜单', exact: true })
+  await menu.waitFor()
+  return menu
+}
+
+export async function openViewerPlotAction(scope, name) {
+  const menu = await openViewerPlotMenu(scope)
+  await menu.getByRole('menuitem', { name, exact: true }).click()
 }

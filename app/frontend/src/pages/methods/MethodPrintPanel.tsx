@@ -182,7 +182,7 @@ export function MethodPrintPanel({
           <Printer size={17} />
         </div>
         <div className="print-setting-grid">
-          <label className="field span-2">
+          <label className="field print-choice-row">
             <span>打印机</span>
             <select
               aria-label="打印机"
@@ -198,7 +198,7 @@ export function MethodPrintPanel({
               ))}
             </select>
           </label>
-          <label className="field print-paper-field">
+          <label className="field print-choice-row">
             <span>纸张</span>
             <select
               aria-label="纸张"
@@ -224,6 +224,7 @@ export function MethodPrintPanel({
           <label className="field">
             <span>版式</span>
             <select
+              aria-label="版式"
               value={settings.layout}
               onChange={(event) => update('layout', event.target.value as MethodPrintSettings['layout'])}
             >

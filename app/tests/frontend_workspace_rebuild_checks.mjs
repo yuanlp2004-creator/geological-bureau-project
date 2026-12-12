@@ -36,7 +36,7 @@ export async function checkWorkspaceLayout(page,call,output) {
  checks.push('original method, messages, four diagnostics and two workspace shortcuts; sample queue remains available in the top bar')
  for(const [theme,density] of [['light','comfortable']]){
   await call(page,'/api/v1/settings',{display:{theme,density}},'PATCH')
-  await page.getByRole('button',{name:'刷新服务状态',exact:true}).click()
+  await page.getByRole('button',{name:'刷新页面',exact:true}).click()
   await page.waitForFunction(({theme,density})=>document.documentElement.dataset.theme===theme&&document.documentElement.dataset.density===density,{theme,density})
   for(const width of [1060,1440,1920]){
    await page.setViewportSize({width,height:900})

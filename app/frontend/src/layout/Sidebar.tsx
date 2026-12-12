@@ -32,7 +32,6 @@ export function Sidebar({
   entries,
   onNavigate,
   currentMethod,
-  health,
   showStatusBar,
   collapsed,
   focusMode,
@@ -43,7 +42,6 @@ export function Sidebar({
   entries: NavigationEntry[]
   onNavigate: (entry: NavigationEntry) => void | Promise<boolean>
   currentMethod: CurrentMethodState | null
-  health: 'online' | 'offline'
   showStatusBar: boolean
   collapsed: boolean
   focusMode: boolean
@@ -183,7 +181,6 @@ export function Sidebar({
     }
   }, [clearTimers, closeMenu])
 
-  const serviceLabel = `本地服务 · ${health === 'online' ? '已连接' : '等待连接'}`
   const toggleLabel = collapsed ? '展开导航栏' : '折叠导航栏'
   return (
     <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed} ref={sidebarRef}>
@@ -250,6 +247,7 @@ export function Sidebar({
                         const previous = group.entries[index - 1]
                         const availability = navigationAvailability(entry, currentMethod)
                         const sectionChanged = entry.section_label && entry.section_label !== previous?.section_label
+                        const subtitle = availability.reason ?? entry.description
                         return (
                           <div key={entry.key}>
                             {sectionChanged && <div className="navigation-section-label">{entry.section_label}</div>}
@@ -259,7 +257,7 @@ export function Sidebar({
                               className={`navigation-entry ${activeEntry?.key === entry.key ? 'active' : ''} ${availability.disabled ? 'disabled' : ''}`}
                               aria-current={activeEntry?.key === entry.key ? 'page' : undefined}
                               aria-disabled={availability.disabled}
-                              title={availability.reason ?? entry.description}
+                              title={subtitle}
                               onMouseDown={resetKeyboardFocusOnMouseDown}
                               onKeyDown={handleEntryKey}
                               onClick={() => activate(entry)}
@@ -267,7 +265,7 @@ export function Sidebar({
                               <FunctionIcon name={iconForEntry(entry)} size={20} />
                               <span>
                                 <strong>{entry.label}</strong>
-                                <small>{availability.reason ?? entry.description}</small>
+                                {subtitle && <small>{subtitle}</small>}
                               </span>
                               {entry.status === 'deferred_external' && <em>需真实设备</em>}
                               <ChevronRight size={13} />
@@ -284,17 +282,6 @@ export function Sidebar({
         </nav>
       </div>
       <div className="sidebar-spacer" />
-      {showStatusBar && (
-        <div className="side-status" role={collapsed ? 'img' : undefined}
-          aria-label={collapsed ? serviceLabel : undefined} title={collapsed ? `${serviceLabel} · v0.1.0` : undefined}>
-          <span className={`status-dot ${health}`} />
-          <div>
-            <span>本地服务</span>
-            <strong>{health === 'online' ? '已连接' : '等待连接'}</strong>
-          </div>
-          <Activity size={15} />
-        </div>
-      )}
       {showStatusBar && (
         <div className="sidebar-footer">
           <span>桌面基础</span>

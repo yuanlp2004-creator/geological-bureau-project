@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import struct
 import sys
+import threading
 import time
 from collections import deque
 from importlib.resources import files
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,15 +28,19 @@ def transfer(value: int) -> bytes:
 
 class Wire:
     """Fragmented byte stream at the Serial boundary, never the simulator."""
-    def __init__(self, payloads, *, write_limit=None):
+    def __init__(self, payloads, *, write_limit=None, stop_replies=None):
         self.payload = bytearray(b"".join(payloads))
         self.writes = []
         self.resets = []
+        self.buffer_requests = []
         self.closed = False
         self.write_limit = write_limit
+        self.stop_replies = deque(stop_replies) if stop_replies is not None else None
 
     def write(self, data):
         self.writes.append(bytes(data))
+        if data == b"\x00" and self.stop_replies is not None:
+            self.payload.extend(self.stop_replies.popleft())
         return min(len(data), self.write_limit) if self.write_limit is not None else len(data)
 
     def read(self, count):
@@ -51,12 +57,15 @@ class Wire:
     def reset_output_buffer(self):
         self.resets.append("tx")
 
+    def set_buffer_size(self, *, rx_size, tx_size):
+        self.buffer_requests.append((rx_size, tx_size))
+
     def close(self):
         self.closed = True
 
 
 @pytest.fixture
-def wire_factory(monkeypatch):
+def serial_wires(monkeypatch):
     scripts = deque()
     opened = []
     def open_wire(**settings):
@@ -65,10 +74,15 @@ def wire_factory(monkeypatch):
         opened.append(wire)
         return wire
     monkeypatch.setattr(serial_acq.serial, "Serial", open_wire)
+    return scripts, opened
+
+
+@pytest.fixture
+def wire_factory(serial_wires, monkeypatch):
     # Only scheduling waits are accelerated. Real framing, command encoding,
     # partial reads, database writes, state machines and errors execute normally.
     monkeypatch.setattr(SerialAcqAdapter, "_wait_until", lambda self, deadline: not self._cancel.is_set())
-    return scripts, opened
+    return serial_wires
 
 
 def connected(wire_factory, wire, *, on_notice=None):
@@ -147,12 +161,13 @@ def test_invalid_physical_conditions_send_no_commands(wire_factory, changes):
     assert wire.writes == [] and wire.closed
 
 
-def test_truncated_frame_failure_sends_end_and_never_fills_missing_points(wire_factory):
+@pytest.mark.parametrize("continuous", [False, True])
+def test_truncated_frame_failure_sends_end_and_never_fills_missing_points(wire_factory, continuous):
     wire = Wire([transfer(100)[:123]])
     notices = []
     adapter = connected(wire_factory, wire, on_notice=lambda kind, message, severity, details: notices.append(kind))
     adapter.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=2, dark_seconds=1,
-                            dark_count=0, correlation_id="truncated")
+                            dark_count=0, correlation_id="truncated", continuous=continuous)
     adapter.begin_capture()
     adapter._worker.join(4)
     with pytest.raises(DeviceError) as error:
@@ -282,9 +297,40 @@ def test_desktop_exit_failure_is_reported_and_browser_cannot_invoke_exit(tmp_pat
         result = client.post('/api/v1/devices/prepare-exit', headers={'X-GeoSpectrum-Process-Key': 'paired-desktop-key'})
         assert result.json()['safe_to_exit'] is False
         assert result.json()['errors'][0]['code'] == 'serial_stop_unconfirmed'
-        assert not runtime.device_exit_gate.is_set()
+        assert runtime.device_exit_gate.is_set()
     with TestClient(create_app(AppConfig(data_dir=tmp_path/'browser'))) as client:
         assert client.post('/api/v1/devices/prepare-exit').status_code == 403
+
+
+@pytest.mark.parametrize("retry_on_exit", [False, True])
+def test_desktop_exit_accepts_complete_alignment_stop_response(tmp_path, wire_factory, retry_on_exit):
+    from fastapi.testclient import TestClient
+    from backend.main import create_app
+
+    runtime = Runtime(AppConfig(data_dir=tmp_path), process_key="paired-desktop-key")
+    end_response = b"\x05" + transfer(0)[1:]
+    replies = [b"", end_response] if retry_on_exit else [end_response]
+    wire = Wire([transfer(120), transfer(130)[:23960]], stop_replies=replies)
+    wire_factory[0].append(wire)
+    with TestClient(create_app(runtime=runtime)) as client:
+        device = runtime.devices_service()
+        device.connect(serial_profile(runtime.database)["id"])
+        device.start_debug({})
+        device.adapter._worker.join(5)
+        assert not device.adapter._worker.is_alive()
+        assert device.step_debug()["event"]["ccds"][0]["points"][0] == 120
+        with pytest.raises(DeviceError) as fault:
+            device.step_debug()
+        assert fault.value.code == "serial_frame_incomplete"
+        assert device.diagnostics()["stop_confirmed"] is not retry_on_exit
+
+        result = client.post("/api/v1/devices/prepare-exit",
+                             headers={"X-GeoSpectrum-Process-Key": "paired-desktop-key"})
+        assert result.status_code == 200
+        assert result.json()["safe_to_exit"] is True
+        assert result.json()["errors"] == []
+        assert wire.closed and not wire.stop_replies
+        assert wire.writes == [bytes.fromhex("f0000400f0")] + [b"\x00"] * len(replies)
 
 
 def test_real_dispersion_transition_is_not_saved_as_dark(database, wire_factory):
@@ -305,6 +351,55 @@ def test_real_dispersion_transition_is_not_saved_as_dark(database, wire_factory)
     assert [(row["details"]["phase"], row["details"]["frame_index"]) for row in transfer_logs(runtime)] == [
         ("burn", 0), ("dark", 0),
     ]
+
+
+@pytest.mark.parametrize("stop_confirmed", [True, False])
+def test_dispersion_short_frame_publishes_failure_after_serial_cleanup(database, wire_factory, monkeypatch, stop_confirmed):
+    profile = serial_profile(database)
+    short_frame = transfer(250)[:123]
+    wire = Wire([transfer(120), short_frame], stop_replies=[transfer(0) if stop_confirmed else b""])
+    close_started = threading.Event()
+    allow_close = threading.Event()
+    close = wire.close
+
+    def delayed_close():
+        close_started.set()
+        assert allow_close.wait(8)
+        close()
+
+    monkeypatch.setattr(wire, "close", delayed_close)
+    wire_factory[0].append(wire)
+    runtime = Runtime(AppConfig(data_dir=database.path.parent), database=database)
+    service = runtime.dispersion_service()
+    task_id = service.create_task(dict(name="short frame", device_profile_id=profile["id"], ccd_indices=[0],
+                                       frame_count=3, dark_frame_count=0))["id"]
+    try:
+        service.start_task(task_id)
+        try:
+            assert close_started.wait(8)
+            assert service.get_task(task_id)["status"] == "burn"
+            assert runtime.active_serial_captures()[0]["task_id"] == task_id
+        finally:
+            allow_close.set()
+        wait_for(lambda: service.get_task(task_id)["status"] == "failed")
+        assert wire.closed
+        assert wire.buffer_requests == [(64 * 1024, 4096)]
+        assert len(service.frames(task_id)) == 1
+        if stop_confirmed:
+            assert runtime.active_serial_captures() == []
+        else:
+            assert runtime.active_serial_captures()[0]["state"] == "stop_unconfirmed"
+            retry_wire = Wire([], stop_replies=[transfer(0)])
+            wire_factory[0].append(retry_wire)
+            assert service.stop_task(task_id)["stop_confirmed"] is True
+            assert retry_wire.closed and runtime.active_serial_captures() == []
+    finally:
+        runtime.messages.close()
+    fault = next(row for row in stage_logs(runtime) if row["details"]["event_type"] == "communication_fault")
+    assert "第 2 次 · 应收 24579 字节，实收 123 字节" in fault["message"]
+    details = fault["details"]["error_details"]
+    assert (details["frame_index"], details["expected"], details["actual"]) == (1, 24579, 123)
+    assert details["receive_start_ms"] <= details["receive_end_ms"]
 
 
 def test_real_repeat_waits_for_manual_start_and_preheat_creates_no_band(database, wire_factory):
@@ -357,11 +452,13 @@ def test_real_pause_rejected_and_shutdown_cancels_before_excitation(database, wi
     assert wire.closed and not wire.writes
 
 
-def test_corrupt_transfer_preserves_previously_received_frames(database, wire_factory):
+@pytest.mark.parametrize("retry_at_shutdown", [False, True])
+def test_corrupt_transfer_preserves_previously_received_frames(database, wire_factory, retry_at_shutdown):
     profile = serial_profile(database)
     broken = bytearray(transfer(100))
     broken[8193] = 5
-    wire = Wire([transfer(120), bytes(broken), transfer(0)])
+    end_response = b"\xf9" + transfer(0)[1:]
+    wire = Wire([transfer(120), bytes(broken)], stop_replies=[b"" if retry_at_shutdown else end_response])
     wire_factory[0].append(wire)
     runtime = Runtime(AppConfig(data_dir=database.path.parent), database=database)
     service = runtime.acquisition_service()
@@ -372,12 +469,22 @@ def test_corrupt_transfer_preserves_previously_received_frames(database, wire_fa
     assert len(service.frames(task["id"])) == 1
     assert not service.get_task(task["id"])["samples"][0]["bands"]
     wait_for(lambda: wire.closed)
-    runtime.messages.close()
+    if retry_at_shutdown:
+        fallback = Wire([], stop_replies=[end_response])
+        wire_factory[0].append(fallback)
+        assert runtime.shutdown() == []
+        assert fallback.writes == [b"\x00"] and fallback.closed
+    else:
+        runtime.messages.close()
     assert wire.writes[-1] == b"\x00"
     assert [row["details"]["frame_index"] for row in transfer_logs(runtime)] == [0]
-    stages = {row["details"]["event_type"]: row for row in stage_logs(runtime)}
+    notices = stage_logs(runtime)
+    stages = {row["details"]["event_type"]: row for row in notices}
     assert stages["communication_fault"]["severity"] == "error"
-    assert "等待中止" in stages["stop_waiting"]["message"]
+    assert any(row["details"]["event_type"] == "stop_waiting" and "等待中止" in row["message"] for row in notices)
+    if retry_at_shutdown:
+        assert "重试停止" in stages["stop_waiting"]["message"]
+    assert ("stop_unconfirmed" in stages) == retry_at_shutdown
     assert "中止成功" in stages["stop_confirmed"]["message"]
     assert "measurement_ended" not in stages
 
@@ -397,10 +504,9 @@ def test_serial_session_loss_cannot_replay_or_seed_the_last_real_frame(database,
     assert service.frames(task["id"]) == [] and not wire_factory[1]
 
 
-def test_serial_single_burn_uses_real_minimum_preheat_clock(wire_factory, monkeypatch):
+def test_serial_single_burn_uses_real_minimum_preheat_clock(serial_wires):
     wire = Wire([transfer(1234)])
-    adapter = connected(wire_factory, wire)
-    monkeypatch.setattr(adapter, "_wait_until", lambda deadline: not adapter._cancel.wait(max(0, deadline - time.monotonic())))
+    adapter = connected(serial_wires, wire)
     adapter.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=1, dark_seconds=1,
                             dark_count=0, countdown_seconds=.2, correlation_id="clock")
     started = time.monotonic()
@@ -417,26 +523,168 @@ def test_serial_single_burn_uses_real_minimum_preheat_clock(wire_factory, monkey
     adapter.disconnect(correlation_id="done")
 
 
-def test_debug_service_serial_is_separate_from_simulator_and_still_creates_no_samples(database, wire_factory):
+@pytest.mark.parametrize("mode", ["capture", "dispersion", "alignment", "connection-test"])
+def test_early_receive_modes_keep_the_original_deadline(wire_factory, monkeypatch, mode):
+    continuous = mode == "alignment"
+    early = mode != "capture"
+    wire = Wire([transfer(1500)] * (2 if continuous else 1))
+    adapter = connected(wire_factory, wire)
+    adapter.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=1, dark_seconds=0,
+                            dark_count=0, correlation_id="read-clock", continuous=continuous,
+                            connection_test=mode == "connection-test", receive_early=mode == "dispersion")
+    deadlines = []
+    read_waits = []
+    original_read = adapter._read_transfer
+
+    def record_deadline(deadline):
+        deadlines.append(deadline)
+        return len(deadlines) <= 3
+
+    def record_read(*, extra_wait=0):
+        read_waits.append(extra_wait)
+        return original_read(extra_wait=extra_wait)
+
+    monkeypatch.setattr(adapter, "_wait_until", record_deadline)
+    monkeypatch.setattr(adapter, "_read_transfer", record_read)
+    adapter.begin_capture()
+    adapter.wait_for_capture_end()
+
+    read_start = deadlines[2] - deadlines[1]
+    assert read_start == pytest.approx(.5 if early else .5 + adapter._margin)
+    assert len(read_waits) == (2 if continuous else 1)
+    assert read_start + read_waits[0] == pytest.approx(.5 + adapter._margin)
+    assert wire.buffer_requests == ([(64 * 1024, 4096)] if early else [])
+    assert adapter.next_capture_event().ccds[0]["points"][0] == 1500
+    assert adapter.diagnostics()["stop_confirmed"] is True
+    adapter.disconnect(correlation_id="done")
+
+
+def test_continuous_alignment_corrects_receive_clock_from_last_complete_transfer(wire_factory, monkeypatch):
+    frame_count = 198
+    wire = Wire([transfer(1500)] * frame_count, stop_replies=[transfer(0)])
+    corrections = []
+
+    def notice(kind, message, severity, details):
+        if kind == "clock_corrected":
+            corrections.append((details["frame_index"], details["adjustment_ms"]))
+
+    adapter = connected(wire_factory, wire, on_notice=notice)
+    deadlines = []
+    now = 1000.0
+    read_transfer = adapter._read_transfer
+    parse = adapter._parse
+
+    def wait_until(deadline):
+        nonlocal now
+        deadlines.append(deadline)
+        now = max(now, deadline)
+        return len(deadlines) <= frame_count + 2  # countdown and pre-excitation
+
+    def receive(*, extra_wait=0):
+        nonlocal now
+        payload = read_transfer(extra_wait=extra_wait)
+        now += .650
+        return payload
+
+    def parse_after_receive(payload):
+        nonlocal now
+        now += .008
+        return parse(payload)
+
+    monkeypatch.setattr(serial_acq, "time", SimpleNamespace(
+        monotonic=lambda: now, perf_counter_ns=lambda: round(now * 1_000_000_000),
+    ))
+    monkeypatch.setattr(adapter, "_wait_until", wait_until)
+    monkeypatch.setattr(adapter, "_read_transfer", receive)
+    monkeypatch.setattr(adapter, "_parse", parse_after_receive)
+    adapter.start_debug(sample="", seed=0, fault_frame=None, correlation_id="clock")
+    adapter.wait_for_capture_end()
+
+    reads = deadlines[2:]
+    assert reads[0] == pytest.approx(1003)
+    assert reads[96] == pytest.approx(1099)
+    # 650 ms measured receive time minus 586 ms wire time and 100 ms lead.
+    assert reads[97] - reads[96] == pytest.approx(.964)
+    assert reads[196] - reads[97] == pytest.approx(99)
+    assert reads[197] - reads[196] == pytest.approx(.964)
+    assert corrections == [(96, -36.0), (196, -36.0)]
+    frame = adapter.next_capture_event()
+    assert frame.frame_index == 197
+    assert frame.details["exposure_started_at"] == pytest.approx(reads[197] - 1)
+    assert adapter.diagnostics()["stop_confirmed"]
+    adapter.disconnect(correlation_id="done")
+    assert wire.closed and wire.writes == [bytes.fromhex("f0000400f0"), b"\x00"]
+
+
+def test_debug_service_serial_is_separate_from_simulator_and_still_creates_no_samples(database, wire_factory, monkeypatch):
     device = DeviceService(database)
     original_profiles = device.profiles()
     profile = serial_profile(database)
-    wire = Wire([transfer(1500)] * 50)
+    wire = Wire([transfer(1500), transfer(1500)], stop_replies=[transfer(0)])
     wire_factory[0].append(wire)
     device.connect(profile["id"])
+    # Let the UI stop between cycles. Deliver the acknowledgement only in
+    # response to END, never by consuming an unused measurement frame.
+    between_cycles = threading.Event()
+
+    def wait_for_cycle(deadline):
+        if not wire.payload:
+            between_cycles.set()
+            device.adapter._cancel.wait(6)
+        return not device.adapter._cancel.is_set()
+
+    monkeypatch.setattr(device.adapter, "_wait_until", wait_for_cycle)
     device.start_debug({})
+    assert between_cycles.wait(6)
     frame = wait_for(lambda: (event if (event := device.step_debug()["event"])["ccds"] else None))
     assert frame["details"]["transport"] == "serial"
     assert frame["ccds"][0]["points"][0] == 1500
-    # The continuously filled stream can be stopped even when the last UI frame
-    # has not been fetched. A full transfer acknowledges the end command.
-    device.stop_debug()
+    assert device.stop_debug()["event"]["details"]["stop_confirmed"]
+    assert not wire.stop_replies and not wire.payload
     device.disconnect()
     assert wire.closed and b"\x00" in wire.writes
     assert device.profiles()[0] == original_profiles[0]
     with database.read() as db:
         assert db.execute("SELECT COUNT(*) FROM acquisition_samples").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM spectrum_bands").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("action", ["stop_debug", "disconnect"])
+def test_alignment_retries_stop_after_a_short_frame(database, wire_factory, action):
+    device = DeviceService(database)
+    profile = serial_profile(database)
+    wire = Wire([transfer(120), transfer(130)[:23960]], stop_replies=[b"", transfer(0)[:31], transfer(0)])
+    wire_factory[0].append(wire)
+    device.connect(profile["id"])
+    device.start_debug({})
+    device.adapter._worker.join(5)
+    assert not device.adapter._worker.is_alive()
+    assert device.step_debug()["event"]["ccds"][0]["points"][0] == 120
+    with pytest.raises(DeviceError) as fault:
+        device.step_debug()
+    assert fault.value.code == "serial_frame_incomplete"
+    assert fault.value.details["actual"] == 23960
+    assert wire.writes == [bytes.fromhex("f0000400f0"), b"\x00"]
+
+    stop = getattr(device, action)
+    with pytest.raises(DeviceError) as unconfirmed:
+        stop()
+    assert unconfirmed.value.code == "serial_stop_unconfirmed"
+    assert unconfirmed.value.details["response_error"]["details"]["actual"] == 31
+    assert wire.writes[-2:] == [b"\x00", b"\x00"]
+    assert not device.diagnostics()["stop_confirmed"] and not wire.closed
+    with pytest.raises(DeviceError):
+        device.start_debug({})
+
+    result = stop()
+    assert result["event"]["details"]["stop_confirmed"] is True
+    assert wire.writes == [bytes.fromhex("f0000400f0"), b"\x00", b"\x00", b"\x00"]
+    assert wire.resets[-4:] == ["rx", "tx", "rx", "tx"]
+    assert len(wire_factory[1]) == 1
+    assert result["diagnostics"]["state"] == ("connected" if action == "stop_debug" else "idle")
+    assert wire.closed == (action == "disconnect")
+    device.disconnect()
+    assert wire.closed and not wire.stop_replies and len(wire.writes) == 4
 
 
 @pytest.mark.parametrize("kind", ["sample", "dispersion"])
@@ -481,18 +729,86 @@ def test_connection_test_requires_a_valid_ccd_frame_and_closes_every_attempt(dat
     with pytest.raises(DeviceError) as blocked:
         device.test_connection(profile['id'])
     assert blocked.value.code == 'device_busy'
+
+    failed_stop = Wire([transfer(1500)[:30]])
+    wire_factory[0].append(failed_stop)
     assert device.shutdown()[0]['code'] == 'serial_stop_unconfirmed'
+    assert failed_stop.closed and failed_stop.writes == [b'\x00']
+    assert failed_stop.settings == silent.settings
+    assert device.diagnostics()["connection_test_recovery"]["port"] == "COM12"
+
+    finished_stop = Wire([transfer(1500)])
+    wire_factory[0].append(finished_stop)
+    assert not device.disconnect()['diagnostics']['connected']
+    assert finished_stop.closed and finished_stop.writes == [b'\x00']
+    assert "connection_test_recovery" not in device.diagnostics()
+
     valid = Wire([transfer(1500)])
     wire_factory[0].append(valid)
-    result = DeviceService(database).test_connection(profile['id'])
+    result = device.test_connection(profile['id'])
     assert result['passed'] and result['instrument_responded']
     assert result['connected'] is False and valid.closed
     assert valid.writes == [bytes([0xF0, 0, 4, 2, 0xF0]), b'\x00']
+    assert valid.buffer_requests == [(64 * 1024, 4096)]
     with database.read() as db:
         assert db.execute('SELECT COUNT(*) FROM acquisition_samples').fetchone()[0] == 0
         assert db.execute('SELECT COUNT(*) FROM spectrum_bands').fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='device.connection_test'").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='device.connection_test.failed'").fetchone()[0] == 1
+
+
+def test_operator_can_release_only_the_matching_stalled_connection_test(tmp_path, wire_factory):
+    from fastapi.testclient import TestClient
+    from backend.main import create_app
+
+    runtime = Runtime(AppConfig(data_dir=tmp_path))
+    with TestClient(create_app(runtime=runtime)) as client:
+        profile = serial_profile(runtime.database)
+        credentials = {"username": "operator", "password": "correct-horse"}
+        assert client.post("/api/v1/auth/bootstrap", json=credentials).status_code == 201
+        auth = client.post("/api/v1/auth/login", json=credentials)
+        headers = {"Authorization": f"Bearer {auth.json()['access_token']}"}
+        test_url = f"/api/v1/devices/profiles/{profile['id']}/connection-test"
+        diagnostics_url = "/api/v1/devices/diagnostics"
+        disconnect_url = "/api/v1/devices/disconnect"
+
+        wire_factory[0].append(Wire([]))
+        assert client.post(test_url, headers=headers).status_code == 409
+        recovery = client.get(diagnostics_url, headers=headers).json()["adapter"]["connection_test_recovery"]
+        params = {"confirmed_connection_test_id": recovery["id"]}
+        assert client.post(disconnect_url, params=params).status_code in {401, 403}
+        stale = client.post(disconnect_url, params={"confirmed_connection_test_id": "old-test"}, headers=headers)
+        assert stale.status_code == 409 and stale.json()["detail"]["code"] == "connection_test_changed"
+        assert client.post(test_url, headers=headers).json()["detail"]["code"] == "device_busy"
+
+        confirmed = client.post(disconnect_url, params=params, headers=headers)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["event"]["details"]["stop_confirmed_by"] == "operator"
+        assert client.get(diagnostics_url, headers=headers).json()["ownership"] is None
+        assert len(wire_factory[1]) == 1
+        assert client.post(disconnect_url, params=params, headers=headers).status_code == 409
+        wire_factory[0].append(Wire([transfer(1500)]))
+        assert client.post(test_url, headers=headers).json()["passed"]
+        with runtime.database.read() as db:
+            count = db.execute("SELECT COUNT(*) FROM audit_events WHERE action=?",
+                               ("device.connection_test.operator_confirmed_stop",)).fetchone()[0]
+        assert count == 1
+
+
+def test_failed_serial_open_does_not_require_stop_confirmation(database, wire_factory, monkeypatch):
+    def port_unavailable(**settings):
+        raise serial_acq.serial.SerialException("port not available")
+
+    device = DeviceService(database)
+    profile = serial_profile(database)
+    with monkeypatch.context() as patch:
+        patch.setattr(serial_acq.serial, "Serial", port_unavailable)
+        with pytest.raises(DeviceError) as rejected:
+            device.test_connection(profile["id"])
+    assert rejected.value.details["reason"] == "serial_open_failed"
+    assert "connection_test_recovery" not in device.diagnostics()
+    wire_factory[0].append(Wire([transfer(1500)]))
+    assert device.test_connection(profile["id"])["passed"]
 
 
 def test_connection_test_refuses_to_interrupt_active_debug(database, wire_factory):

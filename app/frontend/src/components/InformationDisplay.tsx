@@ -19,20 +19,3 @@ export function CopyableCode({ value, visibleLength = 18, empty = '—', classNa
     onClick={() => void navigator.clipboard.writeText(fullValue)}
   ><code>{visibleValue}</code><Copy size={11} aria-hidden="true" /></button>
 }
-
-type ExpandableValueProps = {
-  value?: string | null
-  summary?: string
-  code?: boolean
-  className?: string
-}
-
-export function ExpandableValue({ value, summary, code = false, className = '' }: ExpandableValueProps) {
-  const fullValue = value || '—'
-  const summaryValue = summary || fullValue
-  const content = code ? <code>{fullValue}</code> : fullValue
-  return <details className={`expandable-value ${className}`.trim()}>
-    <summary title={fullValue}>{summaryValue}</summary>
-    <div>{content}</div>
-  </details>
-}

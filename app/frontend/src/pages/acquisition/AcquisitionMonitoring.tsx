@@ -1,14 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import type { AcquisitionIntervention, AcquisitionMonitoring as Monitoring } from '../../api/acquisition'
 
-const statusLabels: Record<Monitoring['state']['status'], string> = {
-  pending: '等待燃烧帧',
-  unmonitored: '未监测',
-  normal: '正常',
+const statusLabels: Partial<Record<Monitoring['state']['status'], string>> = {
   alert: '异常告警',
   retrying: '正在重采',
   manual: '等待人工接管',
-  accepted: '已人工接受',
   safety_stopped: '已安全停机',
   stop_unconfirmed: '仪器停止未确认',
 }
@@ -33,6 +29,9 @@ export function AcquisitionMonitoring({ monitoring, enabled, intervene }: {
 }) {
   const { state } = monitoring
   const [reason, setReason] = useState('')
+  const statusLabel = statusLabels[state.status]
+  if (!statusLabel && !state.awaiting_intervention) return null
+
   const blocked = state.accept_blocked_reason
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -41,11 +40,10 @@ export function AcquisitionMonitoring({ monitoring, enabled, intervene }: {
     if (request) void intervene(request)
   }
   return <section className="capture-monitoring" aria-label="电弧与峰位监测" data-monitoring-state={state.status}>
-    <div className="capture-monitoring-summary" role="status">
-      <strong>电弧与峰位监测 · {statusLabels[state.status]}</strong>
+    <div className="capture-monitoring-summary">
+      <strong role="status">{statusLabel ?? '等待人工接管'}</strong>
       {Boolean(monitoring.retry_limit || state.retry_count) && <span>已重采 {state.retry_count} 次</span>}
       {state.last_summary && <span className="capture-monitoring-detail">{state.last_summary}</span>}
-      {state.status === 'unmonitored' && <span>当前转角没有可用的标定监测线</span>}
     </div>
     {state.awaiting_intervention && <form className="capture-monitoring-actions" onSubmit={submit}>
       {blocked && <span className="capture-monitoring-detail" role="alert">{blocked}</span>}

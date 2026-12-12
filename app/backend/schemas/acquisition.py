@@ -14,6 +14,7 @@ class AcquisitionMonitoringOptions(BaseModel):
 class SampleSessionCreate(AcquisitionMonitoringOptions):
     model_config = ConfigDict(extra='forbid')
     name: str = Field(min_length=1, max_length=120)
+    confirmed_existing_task_id: int | None = Field(default=None, ge=1, strict=True)
 
     @field_validator('name')
     @classmethod
@@ -84,6 +85,7 @@ class AcquisitionMonitoringState(BaseModel):
     accept_blocked_reason: str | None
     last_anomalies: list[str]
     last_summary: str | None
+    accepted_attempts: dict[str, int]
 
 
 class AcquisitionMonitoringDecision(BaseModel):
@@ -98,6 +100,10 @@ class AcquisitionMonitoringDecision(BaseModel):
     decision: Literal['accept', 'warn', 'correct', 'retry', 'manual', 'stop']
     correction_offset: float | None
     reason: str
+    task_id: int
+    observed: Any
+    actor_user_id: int | None
+    created_at: str
 
 
 class AcquisitionMonitoringSummary(AcquisitionMonitoringOptions):
@@ -106,14 +112,6 @@ class AcquisitionMonitoringSummary(AcquisitionMonitoringOptions):
     monitored: bool
     state: AcquisitionMonitoringState
     decisions: list[AcquisitionMonitoringDecision]
-
-
-class AcquisitionInterventionResponse(BaseModel):
-    model_config = ConfigDict(extra='allow')
-
-    id: int
-    status: str
-    monitoring: AcquisitionMonitoringSummary
 
 
 class AcquisitionIntervalMark(BaseModel):
@@ -135,3 +133,16 @@ class AcquisitionRename(BaseModel):
 class AcquisitionDiscard(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(default="激发能量不足", min_length=1, max_length=200)
+
+
+class AcquisitionObservationCalibration(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    scope: Literal['reference', 'all']
+    repeat_index: int = Field(ge=0, le=10)
+    turn_index: int = Field(ge=0)
+    ccd_index: int = Field(ge=0, le=255)
+    interval: tuple[int, int] | None = None
+    frame_index: int | None = Field(default=None, ge=0, lt=255)
+    frame_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    prior_positions: dict[str, int] = Field(default_factory=dict, max_length=2000)

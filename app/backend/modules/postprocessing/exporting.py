@@ -6,7 +6,6 @@ import csv
 import io
 import json
 import sqlite3
-import struct
 import uuid
 from ...file_exports import publish_export
 from pathlib import Path
@@ -15,6 +14,7 @@ from ...db import Database, utc_now
 from .errors import PostProcessingError
 from .serialization import _json, _sha
 from .repository import PostProcessingRepository
+from ..acquisition import AcquisitionError, AcquisitionService
 from ..spectrum_viewer import SpectrumViewerService, SpectrumViewerError
 
 
@@ -27,6 +27,7 @@ class ExportService:
     def __init__(self, database: Database, repository: PostProcessingRepository):
         self.database = database
         self.repository = repository
+        self.acquisition = AcquisitionService(database)
 
     def _rows_for_export(
         self, record_ids: list[str], kind: str, db: sqlite3.Connection
@@ -128,8 +129,10 @@ class ExportService:
                         "postprocessing_export_empty", "所选来源没有可导出的数值", details={"source_id": identifier}
                     )
             return rows[0], rows[1:]
-        rows = [["source_id", "source_sha256", "measure_time", "ccd", "frame_index", "point_index", "value"]]
+        header = ["source_id", "source_sha256", "measure_time", "ccd", "frame_index", "point_index", "value"]
+        rows = []
         for identifier in record_ids:
+            source_row_count = len(rows)
             kind_name, value = self.repository._split(identifier)
             if kind_name == "raw":
                 row = self.repository._raw(identifier, db)
@@ -152,6 +155,7 @@ class ExportService:
                                     "mean",
                                     point,
                                     sum(values_at_point) / len(values_at_point),
+                                    None,
                                 ]
                             )
                 else:
@@ -167,70 +171,73 @@ class ExportService:
                                         frame_index,
                                         point,
                                         value_at_point,
+                                        None,
                                     ]
                                 )
             elif kind_name == "sample":
-                sample = db.execute(
-                    (
-                        "SELECT s.result_sha256, t.sample_name FROM acquisition_samples s JOIN "
-                        "acquisition_tasks t ON t.id=s.task_id WHERE s.id=?"
-                    ),
-                    (int(value),),
-                ).fetchone()
-                if sample is None:
-                    raise PostProcessingError("postprocessing_sample_not_found", "转换样品不存在", status_code=404)
-                if kind == "raw_intensity":
-                    from ..acquisition import AcquisitionError, AcquisitionService
-
-                    try:
-                        snapshot = AcquisitionService(self.database).spectrum_snapshot(int(value), include_frames=True)
-                    except AcquisitionError as exc:
-                        raise PostProcessingError(exc.code, exc.message, status_code=409) from exc
-                    frames = [frame for frame in snapshot["frames"] if frame.get("points") and frame["phase"] == "burn"]
-                    if not frames:
-                        raise PostProcessingError(
-                            "postprocessing_raw_frames_unavailable", "该样品未保存原始帧，请选择处理后强度导出"
-                        )
-                    shape = {(band.get("turn_index"), band["ccd_index"]): band["points_count"] for band in snapshot["bands"]}
-                    for frame in frames:
-                        if frame["damaged"] or len(frame["points"]) != shape.get((frame.get("turn_index"), frame["ccd_index"])):
-                            raise PostProcessingError("postprocessing_frame_integrity_failed", "原始帧损坏或与 CCD 布局不一致", status_code=409)
-                        for point, actual in enumerate(frame["points"]):
-                            rows.append(
-                                [
-                                    identifier,
-                                    sample["result_sha256"],
-                                    snapshot["sample"]["completed_at"],
-                                    frame["ccd_index"],
-                                    frame["frame_index"],
-                                    point,
-                                    actual,
-                                ]
-                            )
-                    continue
-                bands = db.execute(
-                    "SELECT ccd_index, points_count, mean_blob, mean_sha256 FROM acquisition_sample_bands WHERE sample_id=? ORDER BY ccd_index",
-                    (int(value),),
-                ).fetchall()
-                for band in bands:
-                    mean = band["mean_blob"]
-                    if len(mean) != band["points_count"] * 4 or _sha(mean) != band["mean_sha256"]:
-                        raise PostProcessingError("postprocessing_mean_integrity_failed", "谱带形状或 SHA-256 校验失败", status_code=409)
-                    for point, value_at_point in enumerate(struct.unpack(f"<{band['points_count']}f", mean)):
-                        rows.append(
-                            [
-                                identifier,
-                                sample["result_sha256"],
-                                None,
-                                band["ccd_index"],
-                                "mean",
-                                point,
-                                value_at_point,
-                            ]
-                        )
+                rows.extend(self._sample_intensity_rows(db, identifier, value, kind))
             else:
                 raise PostProcessingError("postprocessing_intensity_source_invalid", "强度导出需要原始谱图或采集样品")
-        return rows[0], rows[1:]
+            if len(rows) == source_row_count:
+                raise PostProcessingError(
+                    "postprocessing_export_empty", "所选来源没有可导出的数值", details={"source_id": identifier}
+                )
+        if any(row[-1] is not None for row in rows):
+            header.append("angle_deg")
+        else:
+            for row in rows:
+                row.pop()
+        return header, rows
+
+    def _sample_intensity_rows(self, db: sqlite3.Connection, identifier: str, value: str, kind: str):
+        if not value.isdecimal():
+            raise PostProcessingError("postprocessing_record_invalid", "样品记录 ID 无效", details={"source_id": identifier})
+        raw = kind == "raw_intensity"
+        try:
+            snapshot = self.acquisition.intensity_snapshot(db, int(value), include_frames=raw)
+        except AcquisitionError as exc:
+            code = {
+                "acquisition_sample_not_found": "postprocessing_sample_not_found",
+                "acquisition_band_integrity_failed": "postprocessing_mean_integrity_failed",
+            }.get(exc.code, exc.code)
+            raise PostProcessingError(
+                code, exc.message, status_code=404 if exc.status_code == 404 else 409,
+                details=exc.details | {"source_id": identifier},
+            ) from exc
+        sample, bands = snapshot["sample"], snapshot["bands"]
+        if raw:
+            frames = [frame for frame in snapshot["frames"] if frame["phase"] == "burn"]
+            if not frames:
+                raise PostProcessingError(
+                    "postprocessing_raw_frames_unavailable", "该样品未保存原始帧，请选择处理后强度导出",
+                    details={"source_id": identifier},
+                )
+            multiple = bool((snapshot["turns"] or {}).get("multiple"))
+            shape = {(band.get("turn_index") if multiple else None, band["ccd_index"]): band["points_count"]
+                     for band in bands}
+            frames_by_band = {}
+            for frame in frames:
+                key = (frame.get("turn_index") if multiple else None, frame["ccd_index"])
+                points = frame.get("points") or []
+                if frame["damaged"] or not points or len(points) != shape.get(key):
+                    raise PostProcessingError(
+                        "postprocessing_frame_integrity_failed", "原始帧损坏或与 CCD 布局不一致", status_code=409,
+                        details={"source_id": identifier},
+                    )
+                frames_by_band.setdefault(key, []).append(frame["frame_index"])
+                for point, actual in enumerate(points):
+                    yield [identifier, sample["result_sha256"], sample["completed_at"], frame["ccd_index"],
+                           frame["frame_index"], point, actual, frame.get("angle_deg")]
+            if multiple and any(frames_by_band.get(key) != list(range(sample["burn_frame_count"])) for key in shape):
+                raise PostProcessingError(
+                    "postprocessing_frame_integrity_failed", "样品转角原始帧不完整", status_code=409,
+                    details={"source_id": identifier},
+                )
+            return
+        for band in bands:
+            for point, actual in enumerate(band["mean_points"]):
+                yield [identifier, sample["result_sha256"], None, band["ccd_index"], "mean", point, actual,
+                       band.get("angle_deg")]
 
     @staticmethod
     def _encode(rows: list[list[Any]], fmt: str) -> tuple[bytes, str, str]:

@@ -1,13 +1,27 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { call } from './contract_browser_support.mjs'
 
 /** R5 checks share the isolated servers and authenticated browser from test:api. */
 export async function checkPages(page, checks) {
-  const entries = await page.evaluate(async () => {
+  const { entries, manifestTargets, boundTargets, unknownPageVisible } = await page.evaluate(async () => {
     const { api } = await import('/src/api/index.ts')
     const { navigationEntries } = await import('/src/navigation.ts')
+    const { workspacePages } = await import('/src/layout/workspacePages.tsx')
     const token = sessionStorage.getItem('geospectrum.token')
-    return navigationEntries((await api.capabilities()).capabilities, (await api.me(token)).permissions)
+    const { capabilities } = await api.capabilities()
+    const permissions = (await api.me(token)).permissions
+    const manifestEntries = capabilities.flatMap(module => module.navigation_entries)
+    const unknown = { ...manifestEntries[0], key: 'invalid.binding', page: 'unregistered-page' }
+    return {
+      entries: navigationEntries(capabilities, permissions),
+      manifestTargets: [...new Set(manifestEntries.map(entry => entry.page))].sort(),
+      boundTargets: Object.keys(workspacePages).sort(),
+      unknownPageVisible: navigationEntries([{ navigation_entries: [unknown] }], permissions).length !== 0
+    }
   })
+  assert.deepEqual(boundTargets, [...manifestTargets, 'mercury-calibration'].sort())
+  assert.equal(unknownPageVisible, false)
   async function navigate(entry) {
     assert.ok(entry, 'Expected navigation entry')
     if (entry.group === 'workspace') await page.locator('[data-navigation-group="workspace"]').click()
@@ -93,6 +107,45 @@ export async function checkPages(page, checks) {
   checks.push(
     `R5: page navigation mounted ${visited.join(', ')}; prerequisite gates retained for ${gated.join(', ') || 'none'}`
   )
+
+  if (gated.length) {
+    const previous = await call(page, '/api/v1/methods/current')
+    const methodName = '页面装配验证方法'
+    const method = await call(page, '/api/v1/methods', { name: methodName, conditions: {
+      exposure_mode: 'line_interval', frame_count: 2,
+      angle_exposures: [{ angle_deg: 0, storage_mode: 'full_interval', start_frame: 1, end_frame: 2 }]
+    } })
+    const line = JSON.parse(await readFile(new URL('./fixtures/station17-line.json', import.meta.url), 'utf8'))
+    await call(page, `/api/v1/methods/${method.id}/lines`, line)
+    await call(page, `/api/v1/methods/${method.id}/publish`, {})
+    await call(page, `/api/v1/methods/${method.id}/open`, {})
+    try {
+      await page.reload()
+      await page.getByTestId('workspace').waitFor()
+      await page.locator('.workspace-method').getByText(methodName, { exact: true }).waitFor()
+      const mounted = {
+        samples: '.sample-queue-page',
+        'evaporation-acquisition': '[data-testid="spectroscopy-workbench"][data-mode="evaporation-acquisition"]',
+        'sample-acquisition': '[data-testid="spectroscopy-workbench"][data-mode="sample-acquisition"]',
+        spectra: '[data-testid="spectrum-viewer-page"]',
+        analysis: '.analysis-workbench',
+        'prepared-import': '[data-testid="prepared-import-page"]'
+      }
+      for (const entry of entries.filter(item => gated.includes(item.key))) {
+        assert.equal(await navigate(entry), true, entry.key)
+        if (mounted[entry.page]) await page.locator(mounted[entry.page]).waitFor()
+      }
+      checks.push(`R5: published current method enables and mounts ${gated.join(', ')}`)
+    } finally {
+      await call(page, `/api/v1/methods/${method.id}`, undefined, 'DELETE')
+      if (previous.method_id !== null) {
+        await call(page, `/api/v1/methods/${previous.method_id}/open?resume_paused=true`, {})
+        if (previous.status === 'paused') await call(page, `/api/v1/methods/${previous.method_id}/pause`, {})
+      }
+      await page.reload()
+      await page.getByTestId('workspace').waitFor()
+    }
+  }
 
   const { checkSettingsCleanup } = await import('./settings_cleanup_workflow.mjs')
   await checkSettingsCleanup(page, { checks, layouts: [] })

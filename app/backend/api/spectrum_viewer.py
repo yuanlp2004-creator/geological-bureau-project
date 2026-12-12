@@ -9,12 +9,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from ..db import utc_now
 from ..schemas.spectrum_viewer import (
+    SpectrumCalibrationRequest,
     SpectrumPrintRequest,
+    SpectrumSampleNumbersRequest,
 )
 from ..auth import Session
 from ..modules.spectrum_viewer import SpectrumViewerError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
+from .errors import translate_errors
 
 router = APIRouter()
 
@@ -43,22 +46,45 @@ def list_spectrum_records(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict]:
-    try:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         return runtime.spectrum_viewer_service().list(
             kind=kind, limit=limit, angle_deg=angle_deg, offset=offset, query=query, scope=scope, group=group
         )
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
 
 
 @router.get('/api/v1/spectra/files', tags=['spectra'])
 def list_spectrum_files(scope: str = Query(default='all'), kind: str = Query(default='all'), query: str = Query(default='', max_length=200),
                         angle_deg: float | None = Query(default=None), _: Session = Depends(require_permission('spectra.read')),
                         *, runtime: Runtime = Depends(get_runtime)) -> list[dict]:
-    try:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         return runtime.spectrum_viewer_service().files(scope=scope, kind=kind, query=query, angle_deg=angle_deg)
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
+
+
+@router.get('/api/v1/spectra/sample-numbers', tags=['spectra'])
+def get_spectrum_sample_numbers(
+    group: str = Query(min_length=1, max_length=128),
+    _: Session = Depends(require_permission('spectra.read')),
+    *,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+        return runtime.spectrum_viewer_service().sample_numbers(group)
+
+
+@router.put('/api/v1/spectra/sample-numbers', tags=['spectra'])
+def save_spectrum_sample_numbers(
+    payload: SpectrumSampleNumbersRequest,
+    group: str = Query(min_length=1, max_length=128),
+    _: Session = Depends(require_permission('spectra.read')),
+    session: Session = Depends(require_permission('samples.write')),
+    *,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+        return runtime.spectrum_viewer_service().save_sample_numbers(
+            group, payload.revision, [entry.model_dump() for entry in payload.entries], session.user_id,
+            preserve_remaining=payload.preserve_remaining,
+        )
 
 
 @router.get("/api/v1/spectra/{record_id}", tags=["spectra"])
@@ -72,11 +98,13 @@ def get_spectrum_record(
     exposure_start: int | None = Query(default=None, ge=1, le=255),
     exposure_end: int | None = Query(default=None, ge=1, le=255),
     intensity_mode: str = Query(default="stored"),
+    reference_offset_points: int = Query(default=0, ge=-100000, le=100000),
+    method_version_id: int | None = Query(default=None, ge=1),
     session: Session = Depends(require_permission("spectra.read")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         result = runtime.spectrum_viewer_service().get(
             record_id,
             ccd=ccd,
@@ -87,9 +115,9 @@ def get_spectrum_record(
             exposure_start=exposure_start,
             exposure_end=exposure_end,
             intensity_mode=intensity_mode,
+            reference_offset_points=reference_offset_points,
+            method_version_id=method_version_id,
         )
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
     with runtime.database.write() as db:
         db.execute(
             (
@@ -109,6 +137,7 @@ def get_spectrum_record(
                         "exposure_start": exposure_start,
                         "exposure_end": exposure_end,
                         "intensity_mode": intensity_mode,
+                        "reference_offset_points": reference_offset_points,
                     },
                     ensure_ascii=False,
                 ),
@@ -129,15 +158,30 @@ def spectrum_calibration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    if (exposure_start is None) != (exposure_end is None) or (
-        exposure_start is not None and exposure_end is not None and exposure_start > exposure_end
-    ):
-        raise HTTPException(422, detail={'code': 'spectrum_exposure_invalid', 'message': '曝光区间无效'})
-    interval = (exposure_start, exposure_end) if exposure_start is not None and exposure_end is not None else None
-    try:
+    interval = calibration_interval(exposure_start, exposure_end)
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         return runtime.spectrum_viewer_service().calibrate(record_id, ccd, scope, interval)
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
+
+
+def calibration_interval(start: int | None, end: int | None) -> tuple[int, int] | None:
+    if (start is None) != (end is None) or (start is not None and end is not None and start > end):
+        raise HTTPException(422, detail={'code': 'spectrum_exposure_invalid', 'message': '曝光区间无效'})
+    return (start, end) if start is not None and end is not None else None
+
+
+@router.post('/api/v1/spectra/{record_id}/calibration', tags=['spectra'])
+def calibrate_spectrum_workbench(
+    record_id: str,
+    payload: SpectrumCalibrationRequest,
+    _: Session = Depends(require_permission('spectra.read')),
+    *,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict:
+    interval = calibration_interval(payload.exposure_start, payload.exposure_end)
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+        return runtime.spectrum_viewer_service().calibrate(
+            record_id, payload.ccd, payload.scope, interval, prior_positions=payload.prior_positions
+        )
 
 
 @router.get("/api/v1/spectra/{record_id}/concentrations", tags=["spectra"])
@@ -145,32 +189,28 @@ def spectrum_concentrations(
     record_id: str, _: Session = Depends(require_permission("spectra.read")),
     *, runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    try:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         return runtime.spectrum_viewer_service().concentrations(record_id)
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
 
 
 @router.get("/api/v1/spectra/{record_id}/point-details", tags=["spectra"])
 def spectrum_point_details(record_id: str, ccd: int = Query(default=0, ge=0, le=255),
+    reference_offset_points: int = Query(default=0, ge=-100000, le=100000),
     point: int = Query(ge=0, le=100000), all_points: bool = False, session: Session = Depends(require_permission("spectra.read")),
     *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    try:
-        return runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=None if all_points else point)
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+        return runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=None if all_points else point, reference_offset_points=reference_offset_points)
 
 
 @router.post("/api/v1/spectra/{record_id}/point-details/copy", tags=["spectra"])
 def copy_spectrum_point_details(record_id: str, ccd: int = Query(default=0, ge=0, le=255),
+    reference_offset_points: int = Query(default=0, ge=-100000, le=100000),
     point: int = Query(ge=0, le=100000), orientation: str = Query(pattern='^(vertical|horizontal)$'),
     session: Session = Depends(require_permission('spectra.export')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
     from ..modules.spectrum_viewer import point_details_text
-    try:
-        details = runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=point)
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+        details = runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=point, reference_offset_points=reference_offset_points)
         text = point_details_text(details, orientation)
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
     with runtime.database.write() as db:
         db.execute("INSERT INTO audit_events(actor_user_id,action,target_type,details_json,created_at) VALUES (?,'spectrum.export','spectrum',?,?)",
             (session.user_id, json.dumps({'record_id': record_id, 'ccd': ccd, 'point': point,
@@ -180,14 +220,13 @@ def copy_spectrum_point_details(record_id: str, ccd: int = Query(default=0, ge=0
 
 @router.post("/api/v1/spectra/{record_id}/point-details/print", tags=["spectra"])
 def print_spectrum_point_details(record_id: str, ccd: int = Query(default=0, ge=0, le=255),
+    reference_offset_points: int = Query(default=0, ge=-100000, le=100000),
     point: int = Query(ge=0, le=100000), session: Session = Depends(require_permission("spectra.export")),
     *, runtime: Runtime = Depends(get_runtime)) -> Response:
     from ..modules.spectrum_pdf import render_point_details_pdf
-    try:
-        details = runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=point)
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+        details = runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=point, reference_offset_points=reference_offset_points)
         content = render_point_details_pdf(details)
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
     with runtime.database.write() as db:
         db.execute("INSERT INTO audit_events(actor_user_id,action,target_type,details_json,created_at) VALUES (?,'spectrum.print','spectrum',?,?)",
                    (session.user_id, json.dumps({"record_id": record_id, "ccd": ccd, "point": point,
@@ -207,6 +246,7 @@ def export_spectrum_record(
     exposure_start: int | None = Query(default=None, ge=1, le=255),
     exposure_end: int | None = Query(default=None, ge=1, le=255),
     intensity_mode: str = Query(default="stored"),
+    reference_offset_points: int = Query(default=0, ge=-100000, le=100000),
     x_min: float | None = Query(default=None),
     x_max: float | None = Query(default=None),
     reference_shift: float = Query(default=0.0),
@@ -214,7 +254,7 @@ def export_spectrum_record(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Response:
-    try:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         content, digest, point_count = runtime.spectrum_viewer_service().export_csv(
             record_id,
             ccd=ccd,
@@ -225,12 +265,11 @@ def export_spectrum_record(
             exposure_start=exposure_start,
             exposure_end=exposure_end,
             intensity_mode=intensity_mode,
+            reference_offset_points=reference_offset_points,
             x_min=x_min,
             x_max=x_max,
             reference_shift=reference_shift,
         )
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
     with runtime.database.write() as db:
         db.execute(
             (
@@ -283,10 +322,8 @@ def audit_spectrum_print(
                 "details": {},
             },
         )
-    try:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         runtime.spectrum_viewer_service().get(record_id, ccd=payload.ccd, line=payload.line)
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
     details = {"record_id": record_id, **payload.model_dump(mode="json")}
     with runtime.database.write() as db:
         db.execute(
@@ -315,7 +352,7 @@ def print_spectrum_pdf(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Response:
-    try:
+    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         content, result = runtime.spectrum_viewer_service().render_visible_pdf(
             record_id,
             selected_record_ids=payload.selected_record_ids,
@@ -323,10 +360,12 @@ def print_spectrum_pdf(
             line=payload.line,
             mode=payload.mode,
             reference_shift=payload.reference_shift,
+            reference_offset_points=payload.reference_offset_points,
             visible_x_min=payload.visible_x_min,
             visible_x_max=payload.visible_x_max,
             visible_y_min=payload.visible_y_min,
             visible_y_max=payload.visible_y_max,
+            visible_x_axis=payload.visible_x_axis,
             frame_phase=payload.frame_phase,
             frame_index=payload.frame_index,
             exposure_start=payload.exposure_start,
@@ -338,8 +377,6 @@ def print_spectrum_pdf(
             paper=payload.paper,
             intensity_mode=payload.intensity_mode,
         )
-    except SpectrumViewerError as exc:
-        raise spectrum_viewer_error(exc) from exc
     details = {
         "record_id": record_id,
         **payload.model_dump(mode="json"),

@@ -1,3 +1,4 @@
+import { runPageAction } from '../layout/runPageAction'
 import { useRef, useState, type HTMLAttributes } from 'react'
 import { isSampleComposition, sampleDragFillValue, type SampleCell } from './sampleGridFlow'
 
@@ -103,8 +104,7 @@ export function useSampleGrid({ active, disabled, canSelect, onActivate, read, o
           ? { row: first.row + index, column } : { row, column: first.column + index }))
         return sampleDragFillValue(values, vertical ? row - first.row : column - first.column)
       }))
-    try { await onFill(matrix, start) }
-    catch (error) { onError(error instanceof Error ? error.message : '填充样号失败，请重试。') }
+    return runPageAction(onError, '填充样号失败，请重试。', () => onFill(matrix, start))
   }
 
   const events: HTMLAttributes<HTMLDivElement> = {
@@ -154,12 +154,10 @@ export function useSampleGrid({ active, disabled, canSelect, onActivate, read, o
       if (!clipboardTarget(event.target)) return
       event.preventDefault()
       if (disabled || !canSelect(active)) return
-      try {
+      return runPageAction(onError, '粘贴样号失败，请重试。', () => {
         const matrix = readSampleClipboard(event.clipboardData.getData('text/plain'))
-        if (matrix.length) await onPaste(matrix, first)
-      } catch (error) {
-        onError(error instanceof Error ? error.message : '粘贴样号失败，请重试。')
-      }
+        if (matrix.length) return onPaste(matrix, first)
+      })
     },
   }
 
