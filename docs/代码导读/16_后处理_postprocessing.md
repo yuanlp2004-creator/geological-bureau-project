@@ -10,7 +10,7 @@
 - 分析算法复用：[`modules/analysis/`](../../app/backend/modules/analysis/)
 - API：[`api/postprocessing.py`](../../app/backend/api/postprocessing.py)；`/api/v1/postprocessing`
 - 请求模型：[`schemas/postprocessing.py`](../../app/backend/schemas/postprocessing.py)。
-- 前端：`App.tsx` 中的 `PostProcessingPage`
+- [PostProcessingPage](../../app/frontend/src/pages/postprocessing/PostProcessingPage.tsx) 组合[来源选择](../../app/frontend/src/pages/postprocessing/recalculationSelection.ts)、[目录读取](../../app/frontend/src/pages/postprocessing/useRecalculationCatalog.ts)和[曲线草稿](../../app/frontend/src/pages/postprocessing/useRecalculationCurves.ts)。
 - 测试：[`tests/test_s18_postprocessing.py`](../../app/tests/test_s18_postprocessing.py)
 
 ## 3. 统一来源标识

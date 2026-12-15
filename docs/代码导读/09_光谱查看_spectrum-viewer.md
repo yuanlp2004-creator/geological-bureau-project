@@ -7,6 +7,8 @@
 ## 2. 代码入口
 
 - 服务：[`modules/spectrum_viewer.py`](../../app/backend/modules/spectrum_viewer.py)
+- [目录与样号](../../app/backend/modules/spectra/catalog.py)、[记录读取](../../app/backend/modules/spectra/records.py)、[二进制解码](../../app/backend/modules/spectra/decoding.py)和[校线与浓度预览](../../app/backend/modules/spectra/interpretation.py)分别维护。采集页与谱图查看使用同一个 [IntegrationTrace](../../app/backend/modules/integrations.py) 解释单点的原始帧。
+- 前端的 [spectrumSelection](../../app/frontend/src/pages/spectra/spectrumSelection.ts) 维护选择状态。[useSpectrumDetails](../../app/frontend/src/pages/spectra/useSpectrumDetails.ts) 读取详情，[useSpectrumOutput](../../app/frontend/src/pages/spectra/useSpectrumOutput.ts) 处理输出。
 - API：[`api/spectrum_viewer.py`](../../app/backend/api/spectrum_viewer.py)；`/api/v1/spectra`
 - 请求模型：[`schemas/spectrum_viewer.py`](../../app/backend/schemas/spectrum_viewer.py)。
 - 前端：`pages/spectra/SpectrumViewerPage.tsx`（相对于 frontend/src/）。

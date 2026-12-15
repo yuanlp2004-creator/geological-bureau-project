@@ -1,0 +1,210 @@
+{
+  "plan_sha256": "C3AE4DF9304A228F10326070946126B6F034C8B6EC4A53A760C76A5B4F303BA9",
+  "base": "f867181f4fd05518c72482887ac6d986f7da53f9",
+  "source": "3b6218c486a1933372be64fb5cd8d99f7a4cb9be",
+  "branch": "codex/geospectrum-architecture-20261216",
+  "channel": "internal-test",
+  "signed": false,
+  "root_pair_preserved": true,
+  "local_directory": "app/.local/releases/2026-12-16-architecture",
+  "isolated_review_identifier": "cn.geospectrum.desktop.architecture20261216",
+  "sha256": {
+    "geospectrum-backend.exe": "170cfc4c7fc439c673a76570555dd8722060667bf232b4562bd305db59dd9093",
+    "GeoSpectrum-Review.exe": "97a9a21e4877ef677b5fa94044ed0785b60a3c914d8229399543c05665c54eaf",
+    "GeoSpectrum.exe": "fdd5a112bf3ffde991bb518e9850ad21817f104eccfdfd24a3ab0671d4133d6b"
+  },
+  "manifest_modules": 16,
+  "navigation_entries": 23,
+  "unchanged_manifest_fields_except_dependencies": true,
+  "api": {
+    "compared_fastapi": [
+      "0.115.0",
+      "0.141.1"
+    ],
+    "http_operations": 292,
+    "unchanged_input_and_error_schemas": 107,
+    "unchanged_dependency_trees_including_ws": 297,
+    "success_response_declarations_changed": 85,
+    "generated_contract": {
+      "responses": [
+        33,
+        137
+      ],
+      "schemas": [
+        70,
+        181
+      ]
+    }
+  },
+  "production_javascript": {
+    "main_entry_bytes_before": 1052652,
+    "main_entry_bytes_after": 423208,
+    "all_chunks_bytes_before": 1249789,
+    "all_chunks_bytes_after": 1265889
+  },
+  "tests": {
+    "backend_pytest": 803,
+    "frontend_node": 177,
+    "desktop_rust": 9,
+    "additional_build_env_tests_overlapping": 69,
+    "archived_source_smoke_overlapping": 25,
+    "browser_checks_by_invocation": {
+      "--pages": 35,
+      "--acquisition-split --capture-continuation": 46,
+      "--method-confirmation --method-save": 22,
+      "--workbench-toolbars": 12,
+      "--turn-replay --continuous-capture": 18,
+      "--analysis-options --disclosure-cleanup": 27,
+      "--analysis-units": 16,
+      "--spectrum-file-workflows": 25,
+      "--form-feedback": 16,
+      "--legacy-exposure": 20
+    },
+    "browser_shared_checks_counted_in_each_invocation": true,
+    "style_comparison": {
+      "baseline_styles": "f867181",
+      "same_dom": true,
+      "cssom_rules": [
+        3457,
+        3245
+      ],
+      "matching_pixels_styles_and_geometry": [
+        "workspace-light-1060",
+        "workspace-light-1440",
+        "workspace-light-1920",
+        "workspace-dark-1060",
+        "workspace-dark-1440",
+        "workspace-dark-1920",
+        "methods-light-1060",
+        "methods-light-1440",
+        "methods-light-1920",
+        "methods-dark-1060",
+        "methods-dark-1440",
+        "methods-dark-1920",
+        "sample-light-1060",
+        "sample-light-1440",
+        "sample-light-1920",
+        "sample-dark-1060",
+        "sample-dark-1440",
+        "sample-dark-1920",
+        "spectra-light-1060",
+        "spectra-light-1440",
+        "spectra-light-1920",
+        "spectra-dark-1060",
+        "spectra-dark-1440",
+        "spectra-dark-1920"
+      ],
+      "retry_without_reload": true
+    }
+  },
+  "review": {
+    "window": [
+      1440,
+      920
+    ],
+    "webview_sha256_matches": 132,
+    "schema_version": 36,
+    "toolbars": [
+      "色散摄谱",
+      "蒸发摄谱",
+      "样品摄谱",
+      "色散曲线",
+      "蒸发曲线",
+      "谱图查看",
+      "样品分析",
+      "谱图查看 WDT"
+    ],
+    "input_actions": {
+      "样品摄谱": [
+        "录入样品编号",
+        "插入样品",
+        "清除待测样号"
+      ],
+      "色散摄谱": [],
+      "蒸发摄谱": []
+    },
+    "capture_switches": [
+      [
+        "色散摄谱",
+        "蒸发摄谱"
+      ],
+      [
+        "色散摄谱",
+        "样品摄谱"
+      ],
+      [
+        "蒸发摄谱",
+        "色散摄谱"
+      ],
+      [
+        "蒸发摄谱",
+        "样品摄谱"
+      ],
+      [
+        "样品摄谱",
+        "色散摄谱"
+      ],
+      [
+        "样品摄谱",
+        "蒸发摄谱"
+      ]
+    ],
+    "simulated_mean_and_interval_checks": [
+      {
+        "ccd": 0,
+        "points": 2048,
+        "burn": 20,
+        "dark": 8
+      },
+      {
+        "ccd": 1,
+        "points": 2048,
+        "burn": 20,
+        "dark": 8
+      },
+      {
+        "ccd": 2,
+        "points": 2048,
+        "burn": 20,
+        "dark": 8
+      },
+      {
+        "ccd": 4,
+        "points": 2048,
+        "burn": 20,
+        "dark": 8
+      },
+      {
+        "ccd": 5,
+        "points": 2048,
+        "burn": 20,
+        "dark": 8
+      }
+    ],
+    "exposure_frames": [
+      1,
+      3
+    ],
+    "exports": [
+      {
+        "intensity_mode": "stored",
+        "exact_csv_rows": 2048,
+        "pdf_pages": 1,
+        "pdf_bytes": 33788
+      },
+      {
+        "intensity_mode": "legacy_2_0_2",
+        "exact_csv_rows": 2048,
+        "pdf_pages": 1,
+        "pdf_bytes": 34877
+      }
+    ]
+  },
+  "not_verified": [
+    "physical_hardware",
+    "native_file_dialog",
+    "physical_print",
+    "signed_upgrade",
+    "installed_release"
+  ]
+}

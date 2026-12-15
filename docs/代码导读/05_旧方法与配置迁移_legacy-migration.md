@@ -9,6 +9,7 @@
 ## 2. 代码入口
 
 - 暂存与原子提交：[`legacy_migration/service.py`](../../app/backend/modules/legacy_migration/service.py)。
+- 导入方在同一写事务内调用 [MethodImport](../../app/backend/modules/methods/importing.py)，将方法、版本和来源证据一起提交。暂存和提交入锁后都复查任务状态。同一任务重复提交返回已提交报告，另一任务提交相同来源仍报冲突。
 - 读取器探测与只读副本：[`legacy_migration/reader.py`](../../app/backend/modules/legacy_migration/reader.py)。
 - 旧记录归一化：[`legacy_migration/normalization.py`](../../app/backend/modules/legacy_migration/normalization.py)；数值与 BLOB 解码：[`legacy_migration/records.py`](../../app/backend/modules/legacy_migration/records.py)。
 - CFG/OPT：[`legacy_migration/configuration.py`](../../app/backend/modules/legacy_migration/configuration.py)；源指纹：[`legacy_migration/sources.py`](../../app/backend/modules/legacy_migration/sources.py)。

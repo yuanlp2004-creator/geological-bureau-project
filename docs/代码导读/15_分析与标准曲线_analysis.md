@@ -11,6 +11,8 @@
 - 公共入口：[`analysis/__init__.py`](../../app/backend/modules/analysis/__init__.py)，保留 AnalysisService、AnalysisError 和公开算法。
 - 分析运行：[`analysis/service.py`](../../app/backend/modules/analysis/service.py)，创建、运行、慢进干预与取消；显式组合领域服务和输入处理。
 - 纯算法：[`analysis/algorithms.py`](../../app/backend/modules/analysis/algorithms.py)，不依赖数据库或 PDF。
+- [旧谱导入](../../app/backend/modules/analysis/legacy_import.py) 校验重复组、帧数和标准样命名，写入与审计共用事务。[分析谱图](../../app/backend/modules/analysis/spectrum.py) 先核验已锁定的谱带哈希，再应用观察区间。
+- [波长换算](../../app/backend/modules/wavelength.py) 与[前端投影](../../app/frontend/src/components/wavelength.ts)共用[黄金样本](../../app/tests/fixtures/wavelength.json)。普通二次曲线保留旧计算顺序，近线性曲线另外处理浮点消减。
 - 质控：[`analysis/quality.py`](../../app/backend/modules/analysis/quality.py)；曲线调整/拟合/发布/合并：[`analysis/curves.py`](../../app/backend/modules/analysis/curves.py)。
 - 曲线预览与 PDF：[`analysis/printing.py`](../../app/backend/modules/analysis/printing.py)。
 - 共享数据库查询、结果装配与事务内审计辅助：[`analysis/repository.py`](../../app/backend/modules/analysis/repository.py)。所有对象共享同一 Database，完整写事务仍由对应业务方法持有。

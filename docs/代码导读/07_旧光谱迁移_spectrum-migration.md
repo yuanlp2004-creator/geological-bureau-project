@@ -9,6 +9,7 @@
 ## 2. 代码入口
 
 - 服务：[`modules/spectrum_migration/service.py`](../../app/backend/modules/spectrum_migration/service.py)
+- [SpectrumSources](../../app/backend/modules/spectrum_migration/queries.py) 提供目录、记录头和帧数据查询。旧谱批量导入先查记录头，核验后逐条加载数据。已完成的重复组可以复用，不必重新读取帧。
 - 旧库读取边界：[`resources/legacy_reader/read_access.ps1`](../../app/backend/resources/legacy_reader/read_access.ps1)
 - API：[`api/spectrum_migration.py`](../../app/backend/api/spectrum_migration.py)；`/api/v1/migrations/spectra`
 - 请求模型：[`schemas/spectrum_migration.py`](../../app/backend/schemas/spectrum_migration.py)。

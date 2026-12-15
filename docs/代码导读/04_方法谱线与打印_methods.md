@@ -21,6 +21,8 @@
 - [`methods/values.py`](../../app/backend/modules/methods/values.py)：名称、默认条件、归一化和稳定序列化；错误在 methods/errors.py。
 - [`methods/__init__.py`](../../app/backend/modules/methods/__init__.py)：原服务和消费者使用的显式导出。
 - [`modules/spectral_lines.py`](../../app/backend/modules/spectral_lines.py)
+- [谱线规则](../../app/backend/modules/methods/lines.py)、[校验](../../app/backend/modules/methods/line_validation.py)和[编辑事务](../../app/backend/modules/methods/line_editing.py)分开维护。已发布方法通过 [MethodSnapshotReader](../../app/backend/modules/methods/snapshots.py) 读取，CCD 布局和色散系数从 [OpticalCatalog](../../app/backend/modules/methods/catalog.py) 读取。
+- 前端的 [useMethodLibrary](../../app/frontend/src/pages/methods/useMethodLibrary.ts) 负责列表与选中项。[useMethodDraft](../../app/frontend/src/pages/methods/useMethodDraft.ts) 负责未保存内容和提交状态。
 - [`modules/method_printing/service.py`](../../app/backend/modules/method_printing/service.py)
 - API：[`api/methods.py`](../../app/backend/api/methods.py) 的 `/api/v1/methods`、`/api/v1/spectral-lines`、`/api/v1/method-print`
 - 请求/响应模型：[`schemas/methods.py`](../../app/backend/schemas/methods.py)，包含方法、谱线、方法打印模型。

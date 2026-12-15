@@ -11,8 +11,9 @@
 - 队列关联：[`modules/sample_queues.py`](../../app/backend/modules/sample_queues.py)
 - API：[`api/acquisition.py`](../../app/backend/api/acquisition.py)；`/api/v1/acquisitions`
 - 请求模型：[`schemas/acquisition.py`](../../app/backend/schemas/acquisition.py)。
-- 前端：[`SampleAcquisitionPage.tsx`](../../app/frontend/src/pages/acquisition/SampleAcquisitionPage.tsx)
-- 蒸发入口：[`EvaporationAcquisitionPage.tsx`](../../app/frontend/src/pages/acquisition/EvaporationAcquisitionPage.tsx)；共用工作区：[`AcquisitionWorkspace.tsx`](../../app/frontend/src/pages/acquisition/AcquisitionWorkspace.tsx)。
+- [SpectroscopyWorkbench](../../app/frontend/src/pages/acquisition/SpectroscopyWorkbench.tsx) 统一管理摄谱页面、页签切换和状态保留。
+- 旧版 `FmDockGuideIgnit.dfm` 第 134–158 行将录入、插入和清除样号放在同一工具栏。对应 `.pas` 第 513 行只在未激发且文件为样品类型时启用它。`uGlobal.pas` 第 366 行起将样品类型限定为 CDT 和 CMT。新版在 [AcquisitionWorkspace](../../app/frontend/src/pages/acquisition/AcquisitionWorkspace.tsx) 只向样品摄谱传入[样号工具栏](../../app/frontend/src/pages/acquisition/useSampleSelection.tsx)，色散和蒸发不显示这三个操作。
+- [AcquisitionWorkspace](../../app/frontend/src/pages/acquisition/AcquisitionWorkspace.tsx) 按模式呈现样品或蒸发操作。[DispersionPage](../../app/frontend/src/pages/dispersion/DispersionPage.tsx) 负责色散摄谱和曲线。
 - 测试：[`tests/test_s13_acquisition.py`](../../app/tests/test_s13_acquisition.py)
 
 ## 3. 任务状态机
@@ -78,7 +79,9 @@ draft → countdown → pre_excitation → burn → dark
 
 `GET /api/v1/acquisitions/tasks?task_kind=sample|evaporation` 在分页之前筛选类型，省略参数保留原混合列表。已有任务仍在原表中，无需迁移或重建；两个入口共用既有采集权限和当前方法门禁。
 
-`acquisition/service.py` 保留 start/step/pause/resume/stop/fail/close、重复推进以及任务锁和适配器字典；`repository.py::AcquisitionRepository` 拥有任务/样品查询与装配、创建、帧存储、完成结果、区间及命名。存储方法继续接收控制流程持有的原连接，不独立提交外层事务。`simulation.py::_seeded_acquisition_event` 生成确定性模拟帧，`codec.py` 保留 uint16/float32 编解码与 average_points。公开 `get_task` 供 API 查询，路由不再调用私有 `_task_dict`。前端 `SampleAcquisitionForm/Monitor/Results` 从父页接收状态与回调；自动推进计时器现由共用的 `AcquisitionWorkspace` 管理。
+`acquisition/service.py` 持有任务锁并协调设备操作。[草稿](../../app/backend/modules/acquisition/drafts.py)、[推进和完成](../../app/backend/modules/acquisition/progress.py)、[帧存储](../../app/backend/modules/acquisition/frame_store.py)使用调用方的事务。[记录读取](../../app/backend/modules/acquisition/records.py)和[跨模块样品查询](../../app/backend/modules/acquisition/samples.py)分开。采集与色散通过 [DeviceProfiles](../../app/backend/modules/devices/catalog.py) 统一校验所选 CCD。
+
+[useCaptureRun](../../app/frontend/src/pages/acquisition/useCaptureRun.ts) 共用控制命令、任务锁和自动推进。样品、蒸发共用 [AcquisitionWorkspace](../../app/frontend/src/pages/acquisition/AcquisitionWorkspace.tsx)，色散保留独立的校准和谱线操作。同任务停止请求可先保留控制权，等在途指令返回后只发一次停止。旧响应不能清空新样号或释放停止锁。
 
 `acquisition_import.py`在已有连接内导入采集任务、样品、谱带及帧；后处理转换工作单元统一提交或回滚，导入能力不独立提交。
 

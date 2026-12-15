@@ -7,6 +7,8 @@
 ## 2. 代码入口
 
 - 服务：[`modules/dispersion/service.py`](../../app/backend/modules/dispersion/service.py)
+- [创建与复制](../../app/backend/modules/dispersion/drafts.py)和[观测读取](../../app/backend/modules/dispersion/observation.py)分别使用写事务和一致的读快照。设备操作仍由色散服务协调。
+- 前端通过 [useCaptureRun](../../app/frontend/src/pages/acquisition/useCaptureRun.ts) 控制推进、暂停和停止。[useDispersionLines](../../app/frontend/src/pages/dispersion/useDispersionLines.tsx) 只接受当前任务、当前谱线和最后一次定位的有效响应。
 - 设备输入：[`modules/devices/service.py`](../../app/backend/modules/devices/service.py) 的 `AcqSimulatorAdapter`
 - API：[`api/dispersion.py`](../../app/backend/api/dispersion.py)；`/api/v1/dispersion`
 - 请求模型：[`schemas/dispersion.py`](../../app/backend/schemas/dispersion.py)。

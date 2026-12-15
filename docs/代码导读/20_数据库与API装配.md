@@ -11,7 +11,7 @@
 - [`api/middleware.py`](../../app/backend/api/middleware.py)：进程密钥、CORS 和校验错误处理。
 - [`schemas/__init__.py`](../../app/backend/schemas/__init__.py)：已有模型的显式兼容导出；模型定义位于同目录的各业务文件。
 - [`db.py`](../../app/backend/db.py)：连接、事务与迁移调度入口。
-- [`migrations/__init__.py`](../../app/backend/migrations/__init__.py)：版本常量和 v11–v23 显式顺序清单。
+- [`migrations/__init__.py`](../../app/backend/migrations/__init__.py)：版本常量和 v11–v36 显式顺序清单。
 - [`migrations/baseline.py`](../../app/backend/migrations/baseline.py)：原建表、索引及前置兼容字段。
 - [`migrations/defaults.py`](../../app/backend/migrations/defaults.py)：迁移后的默认记录、不可变触发器和帮助主题。
 - [`migrations/sql.py`](../../app/backend/migrations/sql.py)：不隐式提交事务的 SQL 执行及结构检查辅助函数。
@@ -67,7 +67,7 @@ Authorization: Bearer <token>
 }
 ```
 
-模块异常通常也提供 `code/message/details`。前端依赖稳定错误码，不应只匹配自由文本。
+[DomainError](../../app/backend/errors.py) 提供业务错误码、提示、详情和状态码。路由用 [translate_errors](../../app/backend/api/errors.py) 转换明确列出的异常，保留各业务错误和字段提示。意外异常继续交给框架处理。
 
 ## 5. SQLite 连接和事务
 
@@ -116,7 +116,9 @@ S10 及以前由基线结构表示。v11 起通过 `MIGRATIONS` 顺序登记，�
 - `acquisition` 拥有样品摄谱和历史转角表，`dispersion` 拥有色散采集表，`devices` 读取历史汞灯表。
 - 分析快照由 `analysis` 拥有。
 
-跨模块服务可以调用公开服务或使用版本化结果，不应随意查询其他模块内部表。当前少量集中服务已有直接联表查询，新增依赖前要评估是否应改为公开应用服务。
+跨模块读取使用数据所属模块公开的服务、只读查询或版本化结果。调用方持有数据库连接，方法版本、光学参数、设备配置、样品及旧谱来源分别由各自模块提供。需要一次提交多类数据时，导入服务使用调用方的同一写事务。
+
+[模块边界测试](../../app/tests/test_module_boundaries.py) 对照[模块清单](../../app/backend/modules/manifest.py)检查业务代码的运行时导入、公共入口和循环依赖，并用初始化后的表名核对字面量 SQL 的归属。它不能证明任意动态拼接的查询都符合边界。
 
 ## 9. 测试入口
 
