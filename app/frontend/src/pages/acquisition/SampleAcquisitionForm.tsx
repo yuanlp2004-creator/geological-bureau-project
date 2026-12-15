@@ -10,6 +10,8 @@ export type SampleAcquisitionFormProps = {
   formId?: string
   hideSubmit?: boolean
   errorField?: FeedbackField
+  temporary: boolean
+  onTemporary: (temporary: boolean) => void
 }
 
 export function SampleAcquisitionForm(props: SampleAcquisitionFormProps) {
@@ -19,6 +21,14 @@ export function SampleAcquisitionForm(props: SampleAcquisitionFormProps) {
       <span>样品摄谱编号</span>
       <input {...props.errorField?.('name')} autoFocus required maxLength={120} value={props.taskName}
         onChange={event => props.setTaskName(event.target.value)} disabled={!props.canWrite || props.busy} />
+    </label>
+    <label className="field">
+      <span>样号来源</span>
+      <select name="naming_mode" value={props.temporary ? 'post' : 'pre_recorded'}
+        onChange={event => props.onTemporary(event.target.value === 'post')} disabled={!props.canWrite || props.busy}>
+        <option value="pre_recorded">预录样号表</option>
+        <option value="post">临时摄谱（采后补录）</option>
+      </select>
     </label>
     <label className="field">
       <span>异常处置</span>

@@ -1,19 +1,19 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
-import { api, type AnalysisOptions } from '../../api'
+import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { api, type AnalysisOptions, type AnalysisSampleOption } from '../../api'
 import type { LegacyOpened } from '../../components/OpenLegacyFile'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
-import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
-import { FormDisclosure } from '../../layout/TaskLayout'
+import { useFormFeedback } from '../../components/FormFeedback'
+import type { AnalysisPageSnapshot } from '../../stores/workbenchStore'
 import { AnalysisRunForm } from './AnalysisRunForm'
 import type { useAnalysisOptions } from './useAnalysisOptions'
 import type { useAnalysisRunActions } from './useAnalysisRunActions'
 
 type SetupOptions = {
   token: string
+  currentMethodVersionId?: number | null
   options: AnalysisOptions | null
   loadOptions: ReturnType<typeof useAnalysisOptions>['loadOptions']
   busy: boolean
-  setBusy: (busy: boolean) => void
   canExecute: boolean
   ticket: ReturnType<typeof useAnalysisRunActions>['ticket']
   mutate: ReturnType<typeof useAnalysisRunActions>['mutate']
@@ -22,129 +22,154 @@ type SetupOptions = {
   onToast: (message: string) => void
 }
 
-export function useAnalysisSetup({
-  token, options, loadOptions, busy, setBusy, canExecute, ticket, mutate, onCreated, onOpenSetup, onToast,
-}: SetupOptions) {
-  const [openedLegacy, setOpenedLegacy] = useState(0)
-  const [legacyIds, setLegacyIds] = useState<number[]>([])
-  const [legacyMethod, setLegacyMethod] = useState<number | null>(null)
-  const [sampleIds, setSampleIds] = useState<number[]>([])
-  const [name, setName] = useState('定量与曲线分析')
-  const [profile, setProfile] = useState<'legacy_2_0_2' | 'modern_v1'>('modern_v1')
-  const [slowMode, setSlowMode] = useState(true)
-  const [timeout, setTimeout] = useState(300)
-  const createFeedback = useFormFeedback()
-  const legacyFeedback = useFormFeedback()
+type Draft = NonNullable<AnalysisPageSnapshot['picker']>
+const initialDraft: Draft = {
+  sampleIds: [], name: '', profile: null, slowMode: true, timeout: 300,
+  legacy: false, legacyIds: [], legacyMethod: null,
+}
 
-  const grouped = useMemo(() => {
-    const groups = new Map<number, AnalysisOptions['samples']>()
-    for (const sample of options?.samples ?? []) {
-      const group = groups.get(sample.acquisition_task_id)
-      if (group) group.push(sample)
-      else groups.set(sample.acquisition_task_id, [sample])
+function legacyMethods(options: AnalysisOptions) {
+  return options.method_versions.filter(item => item.calculation_profile === 'legacy_2_0_2')
+}
+
+function describeSelection(options: AnalysisOptions, draft: Draft) {
+  if (draft.legacy) {
+    const ids = new Set(draft.legacyIds)
+    const records = options.legacy_sources.filter(item => ids.has(item.id))
+    const files = new Set(records.map(item => item.source_sha256))
+    const title = records[0]?.source_filename || records[0]?.sample_name || '旧样品'
+    return {
+      ids: draft.legacyIds, missing: records.length !== ids.size, mixed: false,
+      method: legacyMethods(options).find(item => item.method_version_id === draft.legacyMethod),
+      name: (files.size > 1 ? `${title} 等 ${files.size} 个文件` : title).slice(0, 120),
+      profile: 'legacy_2_0_2' as const,
     }
-    return [...groups.values()]
-  }, [options])
+  }
+  const ids = new Set(draft.sampleIds)
+  const samples = options.samples.filter(item => ids.has(item.id))
+  const first = samples.find(item => item.id === draft.sampleIds[0])
+  const tasks = new Set(samples.map(item => item.acquisition_task_id))
+  const method = options.method_versions.find(item => item.method_version_id === first?.method_version_id)
+  const title = first ? first.acquisition_task_name || first.sample_name || `任务 #${first.acquisition_task_id}` : ''
+  return {
+    ids: draft.sampleIds, missing: samples.length !== ids.size,
+    mixed: samples.some(item => item.method_version_id !== first?.method_version_id),
+    method, name: (tasks.size > 1 ? `${title} 等 ${tasks.size} 个任务` : title).slice(0, 120),
+    profile: draft.profile ?? method?.calculation_profile ?? 'modern_v1',
+  }
+}
 
-  const create = async (event: FormEvent) => {
-    event.preventDefault()
-    if (busy || !options) return
-    if (!canExecute) return createFeedback.show('当前账户没有执行分析的权限')
-    if (!reportInvalidNumericInput(event.currentTarget)) return
-    if (!sampleIds.length) return createFeedback.show('请选择要分析的采集记录', ['acquisition_sample_ids'])
-    createFeedback.clear()
-    const methodVersionId = options.samples.find((sample) => sampleIds.includes(sample.id))?.method_version_id
-    const created = await mutate(
-      () =>
-        api.createAnalysisRun(token, {
-          name,
-          acquisition_sample_ids: sampleIds,
-          method_version_id: methodVersionId,
-          calculation_profile: profile,
-          slow_mode: slowMode,
-          intervention_timeout_seconds: timeout
-        }),
-      '分析运行已建立，输入哈希和方法版本已锁定', undefined,
-      error => createFeedback.report(error, '建立分析运行失败', {
-        analysis_samples_invalid: 'acquisition_sample_ids', analysis_method_mismatch: 'acquisition_sample_ids',
-      })
-    )
-    if (created) onCreated()
+export function useAnalysisSetup({
+  token, currentMethodVersionId, options, loadOptions, busy, canExecute, ticket, mutate, onCreated, onOpenSetup, onToast,
+}: SetupOptions) {
+  const [draft, setDraft] = useState<Draft>(initialDraft)
+  const restoreDraft = useCallback((saved?: Draft) => { if (saved) setDraft(saved) }, [])
+  const feedback = useFormFeedback()
+  const change = (patch: Partial<Draft>) => {
+    feedback.clear()
+    setDraft(current => ({ ...current, ...patch }))
+  }
+  const selection = useMemo(() => options && describeSelection(options, draft), [options, draft])
+
+  const toggleSamples = (samples: AnalysisSampleOption[]) => {
+    const ids = new Set(samples.map(item => item.id))
+    const selected = new Set(draft.sampleIds)
+    if (samples.every(item => selected.has(item.id))) {
+      change({ sampleIds: draft.sampleIds.filter(id => !ids.has(id)) })
+      return
+    }
+    const version = samples[0].method_version_id
+    if (options?.samples.some(item => selected.has(item.id) && item.method_version_id !== version)) {
+      feedback.show('方法版本不同，已保留原选择。请先清空已选记录。', ['acquisition_sample_ids'])
+      return
+    }
+    // Completing a partly checked task keeps its place and restores the repeat order.
+    const first = draft.sampleIds.findIndex(id => ids.has(id))
+    const next = draft.sampleIds.filter(id => !ids.has(id))
+    next.splice(first < 0 ? next.length : first, 0, ...ids)
+    change({ sampleIds: next })
   }
 
-  const importLegacy = async (ids = legacyIds, method = legacyMethod) => {
-    if (!canExecute || busy || !method || !ids.length) return
+  const openSelection = async (input: Draft, selected: ReturnType<typeof describeSelection>) => {
+    const { ids, method, profile } = selected
+    const field = input.legacy ? 'record_ids' : 'acquisition_sample_ids'
+    if (!ids.length) return feedback.show('请选择要分析的谱图', [field])
+    if (ids.length > 200) return feedback.show('每批最多分析 200 条记录，请减少选择', [field])
+    if (selected.missing) return feedback.show('部分记录已不可用，请清空后重新选择', [field])
+    if (selected.mixed) return feedback.show('同一批谱图须使用同一方法版本', [field])
+    if (!method) return feedback.show(input.legacy ? '请选择旧样品对应的方法版本' : '所选谱图的方法版本不可用', ['method_version_id'])
+    feedback.clear()
     const valid = ticket()
-    legacyFeedback.clear()
-    setBusy(true)
-    try {
-      const result = await api.importLegacyAnalysisSources(token, ids, method)
-      if (!valid()) return
-      setSampleIds(result.sample_ids)
-      setProfile('legacy_2_0_2')
-      const next = await loadOptions('after-import')
-      if (valid() && next) onToast('旧样品已按确切方法适配，请建立分析运行；源文件保持只读')
-    } catch (error) {
-      if (valid()) legacyFeedback.report(error, '旧样品适配失败', {
-        analysis_legacy_selection_invalid: 'record_ids', analysis_legacy_method_required: 'method_version_id',
+    const created = await mutate(async () => {
+      const sampleIds = input.legacy
+        ? (await api.importLegacyAnalysisSources(token, [...ids], method.method_version_id)).sample_ids
+        : ids
+      if (!valid()) throw new Error('已离开样品分析')
+      return api.createAnalysisRun(token, {
+        name: input.legacy ? selected.name : input.name.trim() || selected.name,
+        acquisition_sample_ids: sampleIds,
+        method_version_id: method.method_version_id,
+        calculation_profile: profile,
+        slow_mode: input.slowMode,
+        intervention_timeout_seconds: input.timeout,
       })
-    } finally {
-      if (valid()) setBusy(false)
+    }, '谱图已打开，方法版本和输入已锁定', undefined,
+    error => feedback.report(error, '打开谱图失败', {
+      analysis_samples_invalid: field, analysis_method_mismatch: field, analysis_sample_discarded: field,
+      analysis_legacy_selection_invalid: field, analysis_legacy_repeat_ambiguous: field,
+      analysis_legacy_method_required: 'method_version_id', analysis_legacy_geometry_mismatch: 'method_version_id',
+    }))
+    if (!created || !valid()) return false
+    // A direct file open leaves an unfinished local selection intact.
+    change(input.legacy ? { legacy: false, legacyIds: [], legacyMethod: null } : { name: '', sampleIds: [], profile: null })
+    onCreated()
+    if (input.legacy) {
+      void loadOptions('after-import').catch(() => {
+        if (valid()) onToast('谱图已打开，采集记录刷新失败，请在选谱时重试')
+      })
     }
+    return true
+  }
+
+  const create = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (busy || !selection || !reportInvalidNumericInput(event.currentTarget)) return
+    if (!canExecute) return feedback.show('当前账户没有执行分析的权限')
+    await openSelection(draft, selection)
   }
 
   const openLegacy = async (result: LegacyOpened) => {
+    if (!canExecute) return
     const valid = ticket()
-    const ids = result.records?.filter(record => record.sample_no > 0 && Boolean(record.sample_name?.trim())).map(record => record.id) ?? result.record_ids
-    setLegacyIds(ids)
-    if (!ids.length) {
-      setOpenedLegacy(value => value + 1)
-      onToast('文件已保存，但没有可直接分析的已编号样品，请核对样号')
+    const legacyIds = result.records?.filter(record => record.sample_no > 0 && record.sample_name?.trim())
+      .map(record => record.id) ?? result.record_ids
+    const input = { ...draft, legacy: true, legacyIds, legacyMethod: null }
+    change(input)
+    let next
+    try {
+      next = await loadOptions('after-import')
+    } catch {
+      if (valid()) onOpenSetup()
       return
     }
-    if (!canExecute) return
-    onOpenSetup()
-    try {
-      const next = await loadOptions('after-import')
-      if (!valid() || !next) return
-      const candidates = next.method_versions.filter(method => method.calculation_profile === 'legacy_2_0_2')
-      const method = candidates.find(method => method.method_version_id === legacyMethod) ?? (candidates.length === 1 ? candidates[0] : null)
-      if (!method) {
-        setOpenedLegacy(value => value + 1)
-        onToast('文件已保存，请选择对应方法，随后自动接入分析')
-        return
-      }
-      const adapted = await api.importLegacyAnalysisSources(token, ids, method.method_version_id)
-      if (!valid()) return
-      setLegacyMethod(method.method_version_id)
-      setSampleIds(adapted.sample_ids)
-      setProfile('legacy_2_0_2')
-      const refreshed = await loadOptions('after-import')
-      if (valid() && refreshed) onToast('旧样品已打开并接入准备分析')
-    } catch (error) {
-      if (!valid()) return
-      setOpenedLegacy(value => value + 1)
-      throw error
+    if (!valid() || !next) return
+    const candidates = legacyMethods(next)
+    const method = candidates.find(item => item.method_version_id === currentMethodVersionId)
+      ?? (candidates.length === 1 ? candidates[0] : null)
+    if (!legacyIds.length) {
+      feedback.show('文件中没有可直接分析的已编号样品，请核对样号', ['record_ids'])
+    } else if (method) {
+      const ready = { ...input, legacyMethod: method.method_version_id }
+      change(ready)
+      if (await openSelection(ready, describeSelection(next, ready))) return
     }
-  }
-
-  const toggleSample = (id: number, methodVersionId: number) => {
-    setSampleIds((current) =>
-      current.includes(id)
-        ? current.filter((value) => value !== id)
-        : [
-          ...current.filter(
-            (value) => options?.samples.find((item) => item.id === value)?.method_version_id === methodVersionId
-          ),
-          id
-        ]
-    )
+    if (valid()) onOpenSetup()
   }
 
   return {
-    openedLegacy, legacyIds, setLegacyIds, legacyMethod, setLegacyMethod, importLegacy, openLegacy,
-    createFeedback, legacyFeedback, create, name, setName, profile, setProfile, timeout, setTimeout, slowMode, setSlowMode,
-    grouped, sampleIds, toggleSample,
+    draft, restoreDraft, change, feedback, selection, create, toggleSamples, openLegacy,
+    pickerTitle: draft.legacy ? '选择旧样品' : '选择谱图',
+    openPicker: () => { change({ legacy: false }); onOpenSetup() },
   }
 }
 
@@ -152,106 +177,15 @@ type SetupPanelProps = {
   setup: ReturnType<typeof useAnalysisSetup>
   options: AnalysisOptions | null
   optionsStatus: ReactNode
-  hasRuns: boolean
-  runId?: number
   busy: boolean
   canExecute: boolean
-  refreshOnOpen: boolean
-  refreshOptions: () => void
 }
 
-export function AnalysisSetup({
-  setup, options, optionsStatus, hasRuns, runId, busy, canExecute, refreshOnOpen, refreshOptions,
-}: SetupPanelProps) {
-  const {
-    openedLegacy, legacyIds, setLegacyIds, legacyMethod, setLegacyMethod, importLegacy,
-    createFeedback, legacyFeedback, create, name, setName, profile, setProfile, timeout, setTimeout, slowMode, setSlowMode,
-    grouped, sampleIds, toggleSample,
-  } = setup
-  return (
-    <div className="analysis-setup" onClickCapture={(event) => {
-      const toggle = event.target instanceof Element ? event.target.closest('button.disclosure-toggle') : null
-      if (!toggle || toggle.getAttribute('aria-expanded') !== 'false') return
-      // The anchored forms share one area; closing a form retains its mounted draft.
-      event.currentTarget.querySelectorAll<HTMLButtonElement>('button.disclosure-toggle[aria-expanded="true"]')
-        .forEach((other) => { if (other !== toggle) other.click() })
-      if (refreshOnOpen) refreshOptions()
-    }}>
-      <FormDisclosure title="旧 CDT/CMT 再分析" hasItems={!openedLegacy} objectKey={openedLegacy ? `opened-${openedLegacy}` : runId}>
-        {optionsStatus}
-        {options && <section className="surface analysis-legacy-import" onChangeCapture={legacyFeedback.clear}>
-          <FormFeedback feedback={legacyFeedback} />
-          <p>打开样品文件，选择对应的已保存兼容算法方法；完整重复组校验通过后自动接入分析。</p>
-          <select
-            {...legacyFeedback.field('method_version_id')}
-            aria-label="旧样品分析方法"
-            value={legacyMethod ?? ''}
-            onChange={(event) => {
-              const method = Number(event.target.value) || null
-              setLegacyMethod(method)
-              if (method && legacyIds.length) void importLegacy(legacyIds, method)
-            }}
-          >
-            <option value="">选择确切方法版本</option>
-            {options?.method_versions
-              .filter((method) => method.calculation_profile === 'legacy_2_0_2')
-              .map((method) => (
-                <option key={method.method_version_id} value={method.method_version_id}>
-                  {method.name} v{method.version}
-                </option>
-              ))}
-          </select>
-          <div className="analysis-legacy-list">
-            <select
-              {...legacyFeedback.field('record_ids')}
-              multiple
-              size={Math.min(6, Math.max(2, options?.legacy_sources?.length ?? 0))}
-              aria-label="旧样品记录"
-              value={legacyIds.map(String)}
-              onChange={(event) =>
-                setLegacyIds(Array.from(event.target.selectedOptions, (option) => Number(option.value)))
-              }
-            >
-              {options?.legacy_sources?.map((source) => (
-                <option key={source.id} value={source.id}>
-                  {source.format.toUpperCase()} #{source.id} · {source.sample_name} · 样号 {source.sample_no}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button
-            className="primary-button"
-            disabled={!canExecute || busy || !legacyMethod || !legacyIds.length}
-            onClick={() => void importLegacy()}
-          >
-            适配所选旧样品
-          </button>
-        </section>}
-      </FormDisclosure>
-      <FormDisclosure
-        title="建立分析运行"
-        hasItems={hasRuns}
-        objectKey={runId}
-      >
-        {optionsStatus}
-        {options && <AnalysisRunForm
-          feedback={createFeedback}
-          create={create}
-          name={name}
-          setName={setName}
-          profile={profile}
-          setProfile={setProfile}
-          timeout={timeout}
-          setTimeout={setTimeout}
-          slowMode={slowMode}
-          setSlowMode={setSlowMode}
-          grouped={grouped}
-          sampleIds={sampleIds}
-          toggleSample={toggleSample}
-          busy={busy}
-          canExecute={canExecute}
-        />}
-      </FormDisclosure>
-    </div>
-  )
+export function AnalysisSetup({ setup, options, optionsStatus, busy, canExecute }: SetupPanelProps) {
+  return <>
+    {optionsStatus}
+    {options && setup.selection && <AnalysisRunForm
+      setup={setup} options={options} selection={setup.selection} busy={busy} canExecute={canExecute}
+    />}
+  </>
 }

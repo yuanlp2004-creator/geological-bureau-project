@@ -17,7 +17,7 @@ declare global {
   interface Window {
     __TAURI__?: {
       core?: { invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T> }
-      event?: { listen: (event: string, handler: (event: { payload?: LifecycleUpdate }) => void) => Promise<() => void> }
+      event?: { listen: <T = LifecycleUpdate>(event: string, handler: (event: { payload?: T }) => void) => Promise<() => void> }
     }
   }
 }

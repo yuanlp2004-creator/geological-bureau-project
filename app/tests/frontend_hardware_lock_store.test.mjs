@@ -265,6 +265,125 @@ test('a stable backend owner reserves an angle gap and exposes testing before a 
   reject(store, 'dispersion', 'capture_start', 7, 21)
 })
 
+test('a failed preflight keeps hardware locked but the identified test can be handed off and retried', async () => {
+  const { store, reads } = setup()
+  const test = { id: 'probe-1', owner: 'sample-acquisition', port: 'COM12', can_retry: true }
+  const last_error = { code: 'serial_stop_unconfirmed', message: '结束回执不完整' }
+  const failed = {
+    ...diagnostics({ ...idle, last_error, connection_test_recovery: test }),
+    ownership: { ...serialCapture, state: 'stop_unconfirmed', owner: test.owner, task_id: null, last_error }
+  }
+  await answer(reads, store.startSession(alice))
+  const create = acquire(store, test.owner, 'capture_create')
+  store.failOperation(create, { status: 409, details: { reason: last_error.code } },
+    { owner: test.owner, read: async () => { throw Error('任务列表不可用') } })
+  assert.equal(store.canHandOffDeviceRecovery(), false)
+  await answer(reads, store.reconcile(alice.token), failed)
+  assert.deepEqual(store.getSnapshot().connectionTestRecovery, test)
+  assert.equal(store.canHandOffDeviceRecovery(), true)
+  assert.ok(store.blockedReason())
+  reject(store, 'alignment', 'debug_stop')
+  reject(store, 'dispersion', 'capture_create')
+  reject(store, test.owner, 'capture_start', 7, 21)
+  const retry = acquire(store, 'device-connection', 'disconnect')
+  assert.equal(store.canHandOffDeviceRecovery(), false)
+  store.failOperation(retry, { status: 0 })
+  await answer(reads, store.reconcile(alice.token), failed)
+  assert.equal(store.getSnapshot().status, 'stop_unconfirmed')
+  store.stopSession()
+  assert.equal(store.getSnapshot().connectionTestRecovery, undefined)
+  await answer(reads, store.startSession(bob), failed)
+  const retry2 = acquire(store, 'device-connection', 'disconnect')
+  store.failOperation(retry2, { status: 0 })
+  await answer(reads, store.reconcile(bob.token), diagnostics({
+    ...idle, last_connection_test_stop: { id: test.id, stop_confirmed_by: 'instrument' }
+  }))
+  assert.equal(store.getSnapshot().status, 'idle')
+  assert.equal(store.canHandOffDeviceRecovery(), false)
+  assert.equal(store.blockedReason(), null)
+})
+
+test('a stale receipt or a real capture cannot masquerade as a recoverable connection test', async () => {
+  const { store, reads } = setup()
+  const adapter = { ...idle, connection_test_recovery: { id: 'new' } }
+  const ownership = { ...serialCapture, state: 'stop_unconfirmed' }
+  await answer(reads, store.startSession(alice), { ...diagnostics(adapter), ownership })
+  assert.equal(store.canHandOffDeviceRecovery(), false)
+  assert.equal(store.canRetryStop('dispersion', serialCapture.task_id), true)
+  await answer(reads, store.startSession(alice), { ...diagnostics(adapter), ownership: { ...ownership, task_id: null } })
+  await answer(reads, store.reconcile(alice.token), diagnostics({
+    ...idle, last_connection_test_stop: { id: 'old', stop_confirmed_by: 'operator' }
+  }))
+  assert.equal(store.getSnapshot().status, 'stop_unconfirmed')
+  reject(store, 'device-parameters', 'test')
+})
+
+test('an interrupted connection check is reread until the server reports idle or a pending stop', async () => {
+  for (const state of ['testing', 'connecting', 'stopping', 'reserved']) {
+    const ownership = { ...serialCapture, state, task_id: null }
+    const pending = { ...diagnostics(), ownership }
+    const failed = { ...diagnostics({ ...idle, connection_test_recovery: { id: 'probe' } }),
+      ownership: { ...ownership, state: 'stop_unconfirmed' } }
+    let reads = 0
+    const store = createHardwareLockStore({ fetchDiagnostics: async () =>
+      [diagnostics(), pending, state === 'testing' ? failed : diagnostics()][reads++] })
+    await store.startSession(alice)
+    const operation = acquire(store, 'dispersion', 'capture_create')
+    store.failOperation(operation, { status: 0, message: '响应超时' })
+    await store.reconcile(alice.token)
+    reject(store, 'sample-acquisition', 'capture_create')
+    await new Promise(resolve => {
+      const unsubscribe = store.subscribe(() => { unsubscribe(); resolve() })
+    })
+    assert.equal(reads, 3)
+    assert.equal(store.getSnapshot().status, state === 'testing' ? 'stop_unconfirmed' : 'idle')
+    if (state === 'testing') {
+      assert.equal(store.getSnapshot().connectionTestRecovery.id, 'probe')
+      reject(store, 'sample-acquisition', 'capture_create')
+    }
+    store.stopSession()
+  }
+})
+
+test('a failed idle handoff belongs to alignment even if the attempted draft has a task id', async () => {
+  const { store, reads } = setup()
+  await answer(reads, store.startSession(alice), diagnostics(connected))
+  const choose = acquire(store, 'dispersion', 'capture_choose', 7, 21)
+  const last_error = { code: 'serial_stop_unconfirmed', message: '无法关闭原调试连接' }
+  store.failOperation(choose, { ...last_error, status: 409 })
+  const release = { id: 'handoff', port: connected.port }
+  await answer(reads, store.reconcile(alice.token), {
+    ...diagnostics({ ...connected, state: 'error', last_error, alignment_release_recovery: release }),
+    ownership: { ...serialCapture, owner: 'alignment', task_id: null, state: 'stop_unconfirmed', last_error }
+  })
+  assert.deepEqual(store.getSnapshot().alignmentReleaseRecovery, release)
+  assert.equal(store.canHandOffDeviceRecovery(), true)
+  reject(store, 'dispersion', 'capture_stop', 7, 21)
+  reject(store, 'alignment', 'debug_start')
+  const retry = acquire(store, 'device-connection', 'disconnect')
+  store.failOperation(retry, { status: 0 })
+  await answer(reads, store.reconcile(alice.token), diagnostics({ ...idle, last_alignment_release_id: release.id }))
+  assert.equal(store.getSnapshot().status, 'idle')
+  assert.equal(store.canHandOffDeviceRecovery(), false)
+})
+
+test('a terminal task followed by slow serial cleanup is rechecked without an extra stop', async () => {
+  let reads = 0
+  const busy = { ...diagnostics(), ownership: { ...serialCapture, state: 'capturing' } }
+  const store = createHardwareLockStore({ fetchDiagnostics: async () => ++reads < 3 ? busy : diagnostics() })
+  await store.startSession(alice)
+  const released = new Promise(resolve => {
+    const unsubscribe = store.subscribe(() => {
+      if (store.getSnapshot().status === 'idle') { unsubscribe(); resolve() }
+    })
+  })
+  store.observeCapture(store.observation(alice.token), 'dispersion', null, serialCapture.task_id)
+  assert.equal(store.getSnapshot().status, 'capturing')
+  await released
+  assert.equal(reads, 3)
+  assert.equal(store.blockedReason(), null)
+})
+
 test('logout and account changes isolate diagnostics, operations and late receipts', async () => {
   const { store, reads, published } = setup()
   await answer(reads, store.startSession(alice), diagnostics(connected))

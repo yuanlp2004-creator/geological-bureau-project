@@ -50,6 +50,7 @@ class SidecarRecovery:
         self._lock = Lock()
         self._state = ""
         self._in_flight = 0
+        self._updating = False
         self._shutdown_confirmed = False
         self._idle_check: Callable[[], bool] | None = None
         starting = json.loads(self.marker.read_text(encoding="utf-8"))
@@ -76,11 +77,26 @@ class SidecarRecovery:
             self._idle_check = idle_check
             self._write("idle" if idle_check() else "busy")
 
-    def begin_request(self) -> None:
+    def begin_request(self) -> bool:
         with self._lock:
+            if self._updating:
+                return False
             # Commit the unsafe state before authorizing any request with side effects.
             self._write("busy")
             self._in_flight += 1
+            return True
+
+    def reserve_update(self) -> bool:
+        with self._lock:
+            # The authenticated prepare-update request itself owns one slot.
+            if self._updating or self._in_flight != 1 or not self._idle_check or not self._idle_check():
+                return False
+            self._updating = True
+            return True
+
+    def cancel_update(self) -> None:
+        with self._lock:
+            self._updating = False
 
     def end_request(self) -> None:
         with self._lock:

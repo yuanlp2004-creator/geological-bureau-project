@@ -13,11 +13,12 @@ export function zoomMenuItems(axis: SpectrumAxis, zoom: (axis: SpectrumAxis, fac
 }
 
 export function spectrumMenuGroups(navigation: CcdNavigation | undefined, view: SpectrumViewRange, full: SpectrumViewRange,
-  zoom: (axis: SpectrumAxis, factor: number) => void, fixed: MenuItem, extras: MenuGroup = []): MenuGroup[] {
+  zoom: (axis: SpectrumAxis, factor: number) => void, fixed: MenuItem, extras: MenuGroup = [],
+  controls?: Record<SpectrumAxis, ReturnType<typeof spectrumAxisZoomState>>): MenuGroup[] {
   const index = navigation?.indices.indexOf(navigation.current) ?? -1
   const zoomLevels = spectrumZoomLevels(view, full)
-  const x = spectrumAxisZoomState(zoomLevels.x)
-  const y = spectrumAxisZoomState(zoomLevels.y)
+  const x = controls?.x ?? spectrumAxisZoomState(zoomLevels.x)
+  const y = controls?.y ?? spectrumAxisZoomState(zoomLevels.y)
   return [
     navigation ? [
       { label: '上一 CCD', disabled: index <= 0, run: () => navigation.choose(navigation.indices[index - 1]) },

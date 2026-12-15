@@ -20,6 +20,7 @@ import { AnalysisPage } from '../pages/analysis/AnalysisPage'
 import { MaintenancePage } from '../pages/maintenance/MaintenancePage'
 import { HelpPage } from '../pages/help/HelpPage'
 import { AboutPage } from '../pages/about/AboutPage'
+import type { Updates } from '../platform/updates'
 import { UsersPage } from '../pages/auth/UsersPage'
 import { AuditPage } from '../pages/auth/AuditPage'
 
@@ -30,6 +31,7 @@ export type WorkspaceTarget = {
   entryView: string | null
   explicitView: boolean
   navigationId: number
+  createSample?: boolean
   spectrumFileGroup?: string
   spectrumRecordId?: string
 }
@@ -42,6 +44,7 @@ type PageContext = {
   health: 'online' | 'offline'
   settings: Settings | null
   about: About | null
+  updates: Updates
   currentMethod: CurrentMethodState | null
   capabilities: Capability[]
   entries: NavigationEntry[]
@@ -78,6 +81,7 @@ function spectroscopy(mode: SpectroscopyMode): PageRegistration {
     shellHeading: false,
     render: ({ target, token, user, entries, currentMethod, onNavigateEntry, onViewSpectra, onSpectroscopyLockChange, onToast }) => (
       <SpectroscopyWorkbench mode={mode} view={mode === 'dispersion' && target.view === 'curve' ? 'curve' : 'capture'}
+        sampleRequest={target.createSample ? target.navigationId : undefined}
         token={token} permissions={user.permissions} entries={entries} currentMethod={currentMethod}
         onNavigate={onNavigateEntry} onViewSpectra={onViewSpectra} onLockChange={onSpectroscopyLockChange} onToast={onToast} />
     )
@@ -171,7 +175,9 @@ export const workspacePages: Record<Page, PageRegistration> = {
           navigationId={target.navigationId} onViewChange={onAnalysisViewChange} canExecute={user.permissions.includes('analysis.execute')}
           canIntervene={user.permissions.includes('analysis.intervene')} canQuality={user.permissions.includes('analysis.quality')}
           canCurve={user.permissions.includes('analysis.curve')} canPrint={user.permissions.includes('analysis.print')}
-          canSaveMethod={user.permissions.includes('methods.write')} information={information}
+          canReadReports={user.permissions.includes('reports.read')} canWriteReports={user.permissions.includes('reports.write')}
+          canExportReports={user.permissions.includes('reports.export')}
+          canReadMethods={user.permissions.includes('methods.read')} canSaveMethod={user.permissions.includes('methods.write')} information={information}
           onCurrentRunChange={onCurrentRunChange} onToast={onToast} />
       )
     }
@@ -180,7 +186,7 @@ export const workspacePages: Record<Page, PageRegistration> = {
     render: ({ token, user, onToast }) => <MaintenancePage token={token} canWrite={user.permissions.includes('maintenance.write')} onToast={onToast} />
   },
   help: { render: ({ token, onToast }) => <HelpPage token={token} onToast={onToast} /> },
-  about: { render: ({ about, token, user }) => <AboutPage about={about} token={token} permissions={user.permissions} /> },
+  about: { render: ({ about, updates, token, user }) => <AboutPage about={about} updates={updates} token={token} permissions={user.permissions} /> },
   users: { render: ({ token, user, onToast }) => <UsersPage token={token} currentUser={user} onToast={onToast} /> },
   audit: { render: ({ token }) => <AuditPage token={token} /> }
 }

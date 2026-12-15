@@ -1,12 +1,12 @@
 from __future__ import annotations
-from .candidate import calculate_candidate
+from .candidate import calculate_candidate, validate_internal_standard
 import hashlib
 import json
 import sqlite3
 import struct
 from typing import Any
 from ..methods import MethodService, MethodDomainError
-from ..spectral_lines import exposure_interval
+from ..spectral_lines import exposure_interval, method_standard_names
 from .errors import AnalysisError
 from .rules import _operational_lines
 
@@ -16,6 +16,19 @@ def calculation_profile(conditions: dict[str, Any]) -> str:
     if explicit in {"legacy_2_0_2", "modern_v1"}:
         return str(explicit)
     return "legacy_2_0_2" if conditions.get("storage_profile") == "legacy_specdirect_202" else "modern_v1"
+
+
+def _analysis_sample_kind(row: dict[str, Any], name: str, standards: set[str]) -> str:
+    kind = row["sample_kind"]
+    if row["management_sample"] or kind not in {"normal", "test", "standard"}:
+        return kind
+    # 早期队列只识别 S0–S15。普通样按锁定方法补认，自定义类型仅在改号时重判。
+    if kind == "normal" or row["post_named"] or name != row["sample_name"]:
+        if name.strip().casefold() in standards:
+            return "standard"
+        if kind == "standard":
+            return "normal"
+    return kind
 
 
 class AnalysisInputs:
@@ -106,8 +119,10 @@ class AnalysisInputs:
         prior_results: dict[str, dict[str, Any]] = {}
         for row in db.execute(
             (
-                "SELECT line_id, peak_position, peak_height, background, expected_position, intermediates_json, net_signal, quantitative_signal FROM "
-                "analysis_line_results WHERE run_id=? AND sample_position=?"
+                "SELECT lr.line_id, lr.peak_position, lr.peak_height, lr.background, lr.expected_position, "
+                "lr.intermediates_json, lr.net_signal, lr.quantitative_signal, i.id AS intervention_id "
+                "FROM analysis_line_results lr LEFT JOIN analysis_interventions i "
+                "ON i.id=lr.intervention_id AND i.action='accept' WHERE lr.run_id=? AND lr.sample_position=?"
             ),
             (run["id"], sample_position),
         ).fetchall():
@@ -135,6 +150,15 @@ class AnalysisInputs:
                 prior_results[str(internal['id'])] = calculate_candidate(internal, lines, sample_position, line_position,
                     internal_ccd, internal_point, internal_values, offsets, prior_results, run['calculation_profile'], None)
         candidate = calculate_candidate(line, lines, sample_position, line_position, ccd_index, expected_float, values, offsets, prior_results, run["calculation_profile"], forced_position)
+        if line["line_type"] == "analysis":
+            internal = (candidate if line.get("internal_standard_mode") == "background"
+                        else prior_results.get(str(line.get("internal_standard_line_id"))))
+            try:
+                validate_internal_standard(line, internal, run["calculation_profile"])
+            except AnalysisError as exc:
+                # Keep the measured values for review. QC must not use a compatibility
+                # floor or a failed peak search as a valid denominator.
+                candidate["intermediates"]["invalid_internal_standard"] = exc.message
         candidate['intermediates']['exposure_interval'] = interval
         if band['storage_mode'] == 'full_interval':
             candidate['intermediates']['measurement_interval'] = interval or (1, band['burn_frame_count'])
@@ -204,10 +228,9 @@ class AnalysisInputs:
         lines = _operational_lines(method_payload, legacy_line_map=legacy_line_map)
         if not any(line.get("line_type") == "analysis" for line in lines):
             raise AnalysisError("analysis_lines_missing", "方法版本没有已启用的分析线")
+        standards = method_standard_names(lines)
         numbered_samples = []
         if numbering is not None:
-            standards = {str(point.get("name") or f"S{index + 1}").strip().casefold()
-                         for line in lines for index, point in enumerate(line.get("standard_points") or [])}
             used_standards = set()
             entries = []
             offset = 0
@@ -250,6 +273,11 @@ class AnalysisInputs:
                 _, name, group_position, repeat, kind = numbered_samples[position]
                 snapshot_samples[-1].update(name=name, sample_group_position=group_position,
                                             numbered_repeat_index=repeat, numbered_kind=kind)
+            else:
+                # 只冻结本次分析的身份差异，保留采集原件以及按任务分组的重复序号。
+                kind = _analysis_sample_kind(row, snapshot_samples[-1]["name"], standards)
+                if kind != row["sample_kind"]:
+                    snapshot_samples[-1]["numbered_kind"] = kind
         # 快照保存方法内容哈希与每条谱带哈希，后续可核对本次分析实际使用的输入。
         snapshot = {
             "method_version_id": version.version_id,

@@ -9,6 +9,7 @@ import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { LegacyViewingDesk } from '../../components/LegacyViewingDesk'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
 import { SpectrumPointDetails } from '../../components/SpectrumPointDetails'
+import { formatSpectrumTime } from '../../components/dateFormat'
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { AnalysisSampleNamesDialog } from './AnalysisSampleNamesDialog'
 import { AnalysisExposureControls, useAnalysisExposure } from './AnalysisExposure'
@@ -21,7 +22,7 @@ import {
 } from '../../components/sampleSemanticRole'
 
 type Props = {
-  token: string; run: AnalysisRun | null; canSaveMethod: boolean; canPrint: boolean; canExecute: boolean
+  token: string; run: AnalysisRun | null; canReadMethods: boolean; canSaveMethod: boolean; canPrint: boolean; canExecute: boolean
   busy: boolean; railCollapsed: boolean; paused: boolean
   revision: number
   sampleSources?: AnalysisSampleOption[]
@@ -30,6 +31,8 @@ type Props = {
   onRequestSampleNames: () => void
   onSaveSampleNames: (ids: number[], numbering: AnalysisSampleNumber[] | null) => Promise<boolean>
   onShowRail: () => void; onReview: () => void
+  onViewMerges?: () => void
+  onReport?: () => void
   onHideRail: () => void; onPrepare: () => void; onStart: (calibration?: MeasurementCalibration) => void; onPause: () => void; onClose: () => void
   onObservationReady: (sample: number, line: string) => void
   onToast: (message: string) => void; followSample?: boolean
@@ -144,11 +147,11 @@ export function AnalysisDesk(p: Props) {
   useEffect(() => {
     let live = true
     setMethodStandardNames(new Set())
-    if (run) void api.methodLines(token, run.method_id, run.method_version)
+    if (run && p.canReadMethods) void api.methodLines(token, run.method_id, run.method_version)
       .then(({ lines }) => { if (live) setMethodStandardNames(extractMethodStandardNames(lines)) })
       .catch(() => {})
     return () => { live = false }
-  }, [token, run?.method_id, run?.method_version])
+  }, [token, run?.method_id, run?.method_version, p.canReadMethods])
   // The run cursor points to the next line. The monitor shows the line just measured.
   const observed = p.followSample && !p.paused && run && ['running', 'paused'].includes(run.status)
     ? (run.checkpoint?.status === 'pending' ? run.checkpoint : latestMeasurementResult(run.line_results)) : undefined
@@ -369,8 +372,10 @@ export function AnalysisDesk(p: Props) {
     }, undefined, { setBusy: setPrinting })
   }
   const analysisMenu: MenuGroup[] = [[
-    { label: '建立分析运行', disabled: p.busy || running, run: p.onPrepare },
+    { label: '选择谱图', disabled: !p.canExecute || p.busy || run?.status === 'running' || run?.status === 'paused', run: p.onPrepare },
     { label: '曲线与分析结果', disabled: !run || p.busy, run: p.onReview },
+    ...(p.onViewMerges ? [{ label: '合并记录', disabled: p.busy, run: p.onViewMerges }] : []),
+    ...(p.onReport ? [{ label: '打印报告', disabled: p.busy, run: p.onReport }] : []),
     { label: '重新读取谱图', disabled: p.busy, run: () => setRefresh(value => value + 1) },
     ...(p.railCollapsed ? [{ label: '显示样品列表', run: p.onShowRail }] : [])
   ], [
@@ -433,7 +438,7 @@ export function AnalysisDesk(p: Props) {
             </tr>
           })}</tbody>
         </table></div>
-        <div className="legacy-view-footer">{source?.measure_time?.replace('T', ' ').slice(0, 19) || '测量时间未记录'}</div>
+        <div className="legacy-view-footer">{formatSpectrumTime(source?.measure_time, source?.kind) || '测量时间未记录'}</div>
       </aside>}
       <section className="legacy-view-center analysis-desk-spectrum" aria-label="分析完整谱图" tabIndex={points.length ? undefined : 0}
         onContextMenu={event => { if (!points.length) emptyMenu.open(event, null) }}>
@@ -452,7 +457,7 @@ export function AnalysisDesk(p: Props) {
             choose: value => { const next = data?.bands[value]; if (next) { setCcd(next.ccd_index); setTurnIndex(next.turn_index) }; setFocus(null); setPicked(null); setWave('') } }}
           bandNavigation={{ previous: () => chooseSample(sample - 1), next: () => chooseSample(sample + 1), canPrevious: !sampleNavigationLocked && sample > 0,
             canNext: !sampleNavigationLocked && Boolean(run && sample < run.samples.length - 1) }}
-          emptyText={loading ? '正在读取分析谱图…' : error ? '谱图读取失败，请重试' : '打开样品文件或建立分析运行后显示谱图'} />
+          emptyText={loading ? '正在读取分析谱图…' : error ? '谱图读取失败，请重试' : '请选择谱图或打开样品文件'} />
       </section>
     </div>
     {dialog === 'names' && run && (p.sampleNamesOptionsStatus

@@ -1,6 +1,7 @@
 import { request } from './client'
+import { connectionTestTimeoutMs } from './devices'
 import type * as Contract from './coreResponses.generated'
-import type { SampleQueue } from './sampleQueues'
+import type { SampleQueue, SampleQueueItem } from './sampleQueues'
 import type { SpectralLine } from './methods'
 import type { SpectrumPointFrames } from './spectrumViewer'
 export type SampleAcquisitionContext = {
@@ -98,12 +99,12 @@ export type AcquisitionAnalysis = {
 }
 export const acquisitionApi = {
   createEvaporationSession: (token: string, payload: PreliminaryCaptureCreate) => request<AcquisitionTask>('/api/v1/acquisitions/evaporation-sessions', {
-    method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
+    method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
   sampleContext: (token: string) => request<SampleAcquisitionContext>('/api/v1/acquisitions/sample-context', { headers: { Authorization: `Bearer ${token}` } }),
-  createSampleSession: (token: string, name: string, monitoring?: AcquisitionMonitoringOptions, confirmedExistingTaskId?: number) =>
+  createSampleSession: (token: string, name: string, monitoring?: AcquisitionMonitoringOptions, confirmedExistingTaskId?: number, unnamed = false) =>
     request<AcquisitionTask>('/api/v1/acquisitions/sample-sessions', {
-      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({
-        name, ...monitoring, confirmed_existing_task_id: confirmedExistingTaskId
+      method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({
+        name, ...monitoring, confirmed_existing_task_id: confirmedExistingTaskId, naming_mode: unnamed ? 'post' : undefined
       }) }),
   saveEvaporationDefaults: (token: string, payload: import('./system').PreliminaryConditions) =>
     request<import('./system').PreliminaryConditions>('/api/v1/acquisitions/defaults', {
@@ -136,16 +137,23 @@ export const acquisitionApi = {
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({ reason })
     }),
-  acquisitionOptions: (token: string) =>
+  acquisitionOptions: (token: string, signal?: AbortSignal) =>
     request<AcquisitionOptions>('/api/v1/acquisitions/options', {
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` }, signal
     }),
-  acquisitionTasks: (token: string, taskKind?: AcquisitionTask['task_kind'], includeDiscarded = true) => {
+  acquisitionTasks: (token: string, taskKind?: AcquisitionTask['task_kind'], includeDiscarded = true,
+    page?: { limit: number; offset: number; search?: string; sampleSessionId?: string; signal?: AbortSignal }) => {
     const params = new URLSearchParams()
     if (taskKind) params.set('task_kind', taskKind)
     if (!includeDiscarded) params.set('include_discarded', 'false')
+    if (page) {
+      params.set('limit', String(page.limit))
+      params.set('offset', String(page.offset))
+      if (page.search) params.set('search', page.search)
+      if (page.sampleSessionId) params.set('sample_session_id', page.sampleSessionId)
+    }
     return request<AcquisitionTask[]>(`/api/v1/acquisitions/tasks${params.size ? `?${params}` : ''}`, {
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` }, signal: page?.signal
     })
   },
   deleteAcquisitionTask: (token: string, taskId: number) =>
@@ -153,11 +161,29 @@ export const acquisitionApi = {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` }
     }),
+  nextUnnamedSample: (token: string, taskId: number, clearedAfterTaskId?: number) =>
+    request<AcquisitionTask>(`/api/v1/acquisitions/tasks/${taskId}/next-unnamed${clearedAfterTaskId ? `?cleared_after_task_id=${clearedAfterTaskId}` : ''}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }
+    }),
   createAcquisitionTask: (token: string, payload: Record<string, unknown>) =>
     request<AcquisitionTask>('/api/v1/acquisitions/tasks', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload)
+    }),
+  prepareQueuedSample: (token: string, taskId: number, item: SampleQueueItem) =>
+    request<AcquisitionTask>(`/api/v1/acquisitions/tasks/${taskId}/queue-sample`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ queue_id: item.queue_id, queue_item_id: item.id,
+        sample_name: item.post_name || item.pre_name, repeat_count: item.repeats })
+    }),
+  retestAcquisitionTask: (token: string, taskId: number) =>
+    request<AcquisitionTask>(`/api/v1/acquisitions/tasks/${taskId}/retest`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }
+    }),
+  nextEvaporationBand: (token: string, taskId: number, bandName: string) =>
+    request<AcquisitionTask>(`/api/v1/acquisitions/tasks/${taskId}/next-band?${new URLSearchParams({ band_name: bandName })}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }
     }),
   acquisitionTask: (token: string, taskId: number, includePoints = false) =>
     request<AcquisitionTask>(
@@ -233,7 +259,7 @@ export const acquisitionApi = {
       { headers: { Authorization: `Bearer ${token}` } }
     ),
   acquisitionBands: (token: string, sampleId: number, includePoints = false) =>
-    request<Array<{ id: number; sample_id: number; ccd_index: number; turn_index?: number; angle_deg?: number; mean_points?: number[]; mean_sha256: string }>>(
+    request<Array<{ id: number; sample_id: number; ccd_index: number; turn_index?: number; angle_deg?: number; mean_points?: number[]; mean_sha256: string; can_adjust_exposure?: boolean }>>(
       `/api/v1/acquisitions/samples/${sampleId}/bands${includePoints ? '?include_points=true' : ''}`,
       { headers: { Authorization: `Bearer ${token}` } }
     ),

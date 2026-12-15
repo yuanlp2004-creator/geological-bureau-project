@@ -7,8 +7,10 @@ from functools import cache
 from ..acquisition import AcquisitionError, AcquisitionService
 from ..methods import MethodDomainError
 from ..spectral_lines import exposure_interval
-from .algorithms import MIN_SIGNAL, evaluate_curve
-from .candidate import calculate_candidate
+from ..spectrum_calibration import LegacyLineLocator
+from .algorithms import evaluate_curve
+from .candidate import calculate_candidate, validate_internal_standard
+from .curve_range import curve_range_status
 from .curves import fit_standard_points, published_line_curves
 from .errors import AnalysisError
 from .inputs import calculation_profile
@@ -17,14 +19,19 @@ from .rules import _base_curve_points, _operational_lines
 
 def acquired_source(db, methods, version, sample_id):
     @cache
-    def geometry():
-        return methods.bind_geometry(db, version.payload["conditions"])
+    def fallback():
+        conditions = version.payload["conditions"]
+        source = AcquisitionService.sample_source_metadata(db, sample_id)
+        geometry = methods.bind_geometry(db, conditions)
+        return LegacyLineLocator.for_sample(source, conditions, geometry), geometry
 
     def locate(line):
         location = AcquisitionService.line_location(db, sample_id, line["id"])
         if location:
             return location["turn_index"], location["ccd_index"], location["point_index"]
-        position = geometry().locate(float(line.get("actual_wavelength_nm") or line["wavelength_nm"]))
+        legacy, geometry = fallback()
+        wave = float(line.get("actual_wavelength_nm") or line["wavelength_nm"])
+        position = legacy.detector(line) if legacy else geometry.locate(wave)
         return (None, position.ccd_index, position.point) if position is not None else None
 
     def values_for(turn, ccd, interval):
@@ -33,14 +40,14 @@ def acquired_source(db, methods, version, sample_id):
     return locate, values_for
 
 
-def calculate_preview(db, version, locate, values_for, *, observe_frame=False, require_peak=False):
+def calculate_preview(db, version, locate, values_for, *, observe_frame=False):
     conditions = version.payload["conditions"]
     profile = calculation_profile(conditions)
     lines = _operational_lines(version.payload)
     curves = {} if observe_frame else published_line_curves(db, version.version_id, profile)
     values_for = cache(values_for)
     locations = {}
-    offsets, prior = {}, {}
+    turn_offsets, prior = {}, {}
     indexed_lines = {str(line["id"]): (position, line) for position, line in enumerate(lines)}
 
     def candidate(line, position, interval, previous):
@@ -54,18 +61,23 @@ def calculate_preview(db, version, locate, values_for, *, observe_frame=False, r
         values = values_for(turn, ccd, interval)
         if not values:
             raise AnalysisError("analysis_band_missing", "该谱图没有此谱线的有效积分强度")
+        offsets = turn_offsets.setdefault(turn, {})
+
         def measure(target):
+            if not observe_frame and target.get("internal_standard_mode") == "line":
+                internal = previous.get(str(target.get("internal_standard_line_id")))
+                validate_internal_standard(target, internal, profile)
             return calculate_candidate(target, lines, 0, position, ccd, expected, values, offsets, previous, profile, None)
 
         try:
             measured = measure(line)
         except AnalysisError as exc:
-            if exc.code == 'analysis_internal_standard_missing':
-                measured = measure({**line, 'internal_standard_mode': 'none'})
-            elif exc.code == 'analysis_gaussian_fit_failed':
-                measured = measure({**line, 'peak_mode': 'max_single_point', 'internal_standard_mode': 'none'})
-            else:
+            if exc.code not in {'analysis_internal_standard_missing', 'analysis_frame_internal_peak_missing',
+                                'analysis_gaussian_fit_failed'}:
                 raise
+            # Keep the detector reading even if the divisor and the Gaussian
+            # fit both fail. This fallback is never passed to a curve.
+            measured = measure({**line, 'peak_mode': 'max_single_point', 'internal_standard_mode': 'none'})
             measured['calculation_error'] = exc
         measured['raw_intensity'] = values[measured['peak_position']]
         return measured
@@ -97,19 +109,21 @@ def calculate_preview(db, version, locate, values_for, *, observe_frame=False, r
                     internal_error = exc
             measured = candidate(line, position, interval, previous)
             prior[identifier] = measured
-            offsets[identifier] = measured["peak_position"] - measured["corrected_expected_position"]
+            turn = locations[identifier][0]
+            search = measured['intermediates']['search']
+            if search["found"] and search["peak"] > 0 and search["peak"] > search["minimum"]:
+                turn_offsets[turn][identifier] = measured["peak_position"] - measured["corrected_expected_position"]
             if quantitative:
-                found = measured['intermediates']['search']['found']
+                found = search['found']
                 row.update(ccd_index=measured['ccd_index'], point_index=measured['peak_position'],
                            expected_point_index=measured['corrected_expected_position'],
                            raw_intensity=measured['raw_intensity'], peak_found=found)
-                search = measured['intermediates']['search']
                 if observe_frame and any(point['value'] >= 65535 and search['window_start'] <= point['point_index'] <= search['window_end']
                                          for point in measured['spectrum_window']):
                     raise AnalysisError('analysis_frame_saturated', '峰位达到 ADC 上限，信号可能饱和')
-                if (observe_frame or require_peak) and not found:
+                if not found:
                     raise AnalysisError('analysis_frame_peak_missing', '扫描窗口内未找到满足方法阈值的峰')
-                if (observe_frame or require_peak) and internal_id in previous:
+                if observe_frame and internal_id in previous:
                     if not previous[internal_id]['intermediates']['search']['found']:
                         raise AnalysisError('analysis_frame_internal_peak_missing', '内标线未找到满足方法阈值的峰')
                 if calculation_error := measured.get('calculation_error'):
@@ -119,12 +133,8 @@ def calculate_preview(db, version, locate, values_for, *, observe_frame=False, r
                         raise calculation_error
                 if observe_frame:
                     continue
-                if internal_id is not None and profile == "legacy_2_0_2":
-                    internal_signal = previous[internal_id]["peak_height"]
-                    if line.get("background_offset_points"):
-                        internal_signal -= previous[internal_id]["background"]
-                    if internal_signal <= MIN_SIGNAL:
-                        raise AnalysisError("analysis_internal_standard_missing", "内标净强度不足，无法计算浓度")
+                if line.get("internal_standard_mode") == "background":
+                    validate_internal_standard(line, measured, profile)
                 signal = row["quantitative_signal"] = measured["quantitative_signal"]
                 if curve := curves.get(identifier):
                     fit, coordinate = json.loads(curve["fit_json"]), curve["coordinate_type"]
@@ -140,11 +150,16 @@ def calculate_preview(db, version, locate, values_for, *, observe_frame=False, r
                 if not math.isfinite(value):
                     raise AnalysisError("analysis_curve_result_invalid", "拟合结果超出可显示范围")
                 row["concentration"] = value
-                x = math.log(signal) if coordinate == "logarithmic" else signal
-                bounds = fit.get("x") or []
-                if bounds and (x < min(bounds) - 1e-6 or x > max(bounds) + 1e-6):
-                    row["message"] = "强度超出标准曲线范围"
+                row.update(curve_range_status(fit, signal, coordinate, value))
+                if row.get("range_status") in {"above", "below"}:
+                    high = row["range_status"] == "above"
+                    row["message"] = "强度高于标准曲线上限" if high else "强度低于标准曲线下限"
+                    if row["range_limited"]:
+                        row["message"] += "，浓度已封顶" if high else "，浓度已按旧版规则限低"
                     row["code"] = "analysis_curve_out_of_range"
+                elif row.get("content_status") in {"above", "below"}:
+                    row["message"] = "浓度高于标准点上限" if row["content_status"] == "above" else "浓度低于标准点下限"
+                    row["code"] = "analysis_content_out_of_range"
         except (AnalysisError, AcquisitionError, MethodDomainError) as exc:
             row["code"] = exc.code
             row["message"] = ("缺少可用标准曲线，且有效的强度–浓度标准点不足"

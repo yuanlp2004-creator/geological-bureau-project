@@ -6,8 +6,10 @@ import json
 import sqlite3
 import threading
 from typing import Any
+from uuid import uuid4
 from ...db import Database, utc_now
-from ..devices import AcqSimulatorAdapter, SerialAcqAdapter, create_device_adapter, monitor_capture, AcquisitionState, DeviceError
+from ..devices import (AcqSimulatorAdapter, SerialAcqAdapter, create_device_adapter, monitor_capture,
+                       AcquisitionState, DeviceError, ReplayRequest, simulate_signal)
 from ..devices.capture_sequence import CaptureSequence
 from ..devices.ownership import CaptureDevice
 from ..devices.motor_turn import prepare_motor_turn, requires_motor
@@ -36,7 +38,9 @@ class DispersionService:
         self._hardware = CaptureDevice("dispersion", ("dispersion",), self._adapters, self._locks,
                                        ownership, handoff, exit_gate, DispersionError)
 
-    def create_task(self, payload: dict[str, Any], actor_user_id: int | None = None, *, connection=None, capture_turn=None) -> dict[str, Any]:
+    def create_task(self, payload: dict[str, Any], actor_user_id: int | None = None, *, connection=None,
+                    capture_turn=None, retest_source: dict[str, Any] | None = None,
+                    next_band_name: str | None = None) -> dict[str, Any]:
         with (self.database.write() if connection is None else nullcontext(connection)) as db:
             layout = self.repository._resolve_layout(db, payload.get("ccd_layout_id", "default"))
             profile = self.repository._profile(db, int(payload.get("device_profile_id", 1)))
@@ -77,8 +81,10 @@ class DispersionService:
                     raise DispersionError("method_revision_not_found", "未找到可绑定的已发布方法修订", status_code=404)
                 method_version = int(method_row["version"])
             now = utc_now()
+            # Keep the original input defaults alongside the validated effective values in the task columns.
+            inputs = retest_source['condition'] if retest_source else payload
             condition = {
-                key: payload.get(key)
+                key: inputs.get(key)
                 for key in (
                     "sample",
                     "seed",
@@ -89,6 +95,11 @@ class DispersionService:
                     "residual_limit_points",
                 )
             }
+            if next_band_name is not None:
+                condition['band_name'] = next_band_name
+            elif retest_source and ('band_name' in inputs or capture_turn and capture_turn['multiple']):
+                # An unstarted angle has an empty name. Do not treat it as a group-wide override.
+                condition['band_name'] = inputs.get('band_name', '')
             if payload.get("preheat"):
                 condition.update(preheat=True, preheat_source_task_id=payload["preheat_source_task_id"])
             if capture_turn:
@@ -130,9 +141,73 @@ class DispersionService:
                 actor_user_id,
                 "dispersion.task.create",
                 task_id,
-                {"ccd_layout_id": layout["id"], "frame_count": frame_count, "dark_frame_count": dark_count},
+                {"ccd_layout_id": layout["id"], "frame_count": frame_count, "dark_frame_count": dark_count,
+                 **({'previous_band_task_id' if next_band_name is not None else 'retest_source_task_id': retest_source['id']}
+                    if retest_source else {})},
             )
             return self.repository._task_dict(task_id, db)
+
+    def retest(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
+        """Recreate the entire formal group as drafts without reserving or testing a device."""
+        return self._copy_capture_group(task_id, actor_user_id, band_name=None)
+
+    def next_band(self, task_id: int, band_name: str, actor_user_id: int | None = None) -> dict[str, Any]:
+        """Prepare one more band of the same native series, never inheriting measured points."""
+        return self._copy_capture_group(task_id, actor_user_id, band_name=band_name)
+
+    def _copy_capture_group(self, task_id: int, actor_user_id: int | None, *, band_name: str | None) -> dict[str, Any]:
+        with self.database.write() as db:
+            db.execute('BEGIN IMMEDIATE')
+            source = self.repository._task_dict(task_id, db)
+            ids = [item['id'] for item in source.get('capture_turns', [])] or [task_id]
+            tasks = [source if i == task_id else self.repository._task_dict(i, db) for i in ids]
+            if any(task['discarded_at'] for task in tasks):
+                raise DispersionError('dispersion_task_discarded', '该色散摄谱任务已删除', status_code=409)
+            native = task_id in ids and not any(t['condition'].get('preheat')
+                        or t['condition'].get('source_record_id') is not None or t['condition'].get('source_sha256')
+                        for t in tasks)
+            if band_name is not None:
+                if not native or not source.get('capture_turns') or any(t['status'] != 'completed' for t in tasks):
+                    raise DispersionError('dispersion_next_band_invalid', '请完成本组所有转角后再摄下一条色散谱带', status_code=409)
+            elif (not native or not any(t['status'] in {'stopped', 'failed'} for t in tasks)
+                    or any(t['status'] not in {'draft', 'completed', 'stopped', 'failed'} for t in tasks)):
+                raise DispersionError('dispersion_retest_invalid', '仅可重测已停止或失败的正式色散摄谱任务', status_code=409)
+            ownership = self._hardware.ownership.snapshot()
+            if (self._adapters or self.capture_is_active()
+                    or (ownership and (ownership['state'] == 'stop_unconfirmed' or ownership['owner'] == 'dispersion'))):
+                raise DispersionError('dispersion_task_busy', '请先完成停机再重测', status_code=409)
+            shared = ('device_profile_id', 'ccd_layout_id', 'method_id', 'method_version')
+            if any(t[key] != source[key] for t in tasks for key in shared):
+                raise DispersionError('dispersion_retest_changed', '各转角的设备或方法不一致，请核对后新建任务', status_code=409)
+            name = source['name']
+            if band_name is None:
+                suffix = f"_重测{db.execute('SELECT MAX(id)+1 FROM dispersion_tasks').fetchone()[0]}"
+                name = name[:120 - len(suffix)] + suffix
+            group = uuid4().hex
+            fields = (*shared, 'ccd_indices', 'frame_count', 'dark_frame_count', 'pre_excitation_seconds',
+                      'sampling_period_seconds', 'residual_limit_points')
+            for index, task in enumerate(tasks):
+                turn = task.get('capture_turn')
+                if turn:
+                    turn = {**turn, 'group': group}
+                    if band_name is not None:
+                        turn.setdefault('band_series', task['capture_turn']['group'])
+                payload = {key: task[key] for key in fields}
+                # A wavelength can be reused, but a measured point belongs only to the old spectrum.
+                lines = [{key: line[key] for key in ('element', 'wavelength_nm', 'ccd_index')}
+                         for line in task['lines'] if line['wavelength_nm'] > 0]
+                draft = self.create_task({**payload, 'name': name, 'lines': lines}, actor_user_id, connection=db,
+                                         capture_turn=turn, retest_source=task, next_band_name=band_name)
+                expected = {**task['condition'], **({'capture_turn': turn} if turn else {})}
+                if band_name is not None:
+                    expected['band_name'] = band_name
+                elif turn and turn['multiple']:
+                    expected.setdefault('band_name', '')
+                if any(draft[key] != task[key] for key in fields) or draft['condition'] != expected:
+                    raise DispersionError('dispersion_retest_changed', '原色散条件已变化，请核对后新建任务', status_code=409)
+                if index == 0:
+                    first_id = draft['id']
+        return self.get_task(first_id)
 
     def get_task(self, task_id: int) -> dict[str, Any]:
         task = self.repository._task_dict(task_id)
@@ -270,13 +345,22 @@ class DispersionService:
                 correlation_id = f'dispersion-{task_id}'
                 args = {'sample': condition.get('sample') or '280-288.acq', 'seed': int(condition.get('seed') or 0),
                         'fault_frame': None, 'correlation_id': correlation_id}
+                task = context.task
+                args["library"] = (self.database.path.parent, ReplayRequest(
+                    "dispersion", condition.get("band_name") or task["name"],
+                    pre=task["pre_excitation_seconds"], burn=task["sampling_period_seconds"],
+                    dark=task["sampling_period_seconds"], burn_count=task["frame_count"],
+                    dark_count=task["dark_frame_count"]))
                 event = adapter.start_debug(**args)
                 if turn and turn['multiple']:
                     from ..devices import confirm_simulated_turn
                     position = confirm_simulated_turn(adapter, turn['angle_deg'], correlation_id)
-                    event = adapter.start_debug(**{**args, 'seed': args['seed'] + turn['turn_index'] * 1009})
+                    event = adapter.start_debug(**{**args, 'seed': args['seed'] + turn['turn_index'] * 1009},
+                                                turn_slot=turn['turn_index'])
+                event = simulate_signal(event, sample_kind="dispersion", phase="burn", frame_index=0,
+                                        cycle_seconds=context.task["sampling_period_seconds"], replay=adapter.replay)
         except DeviceError as exc:
-            self._fail_task(task_id, exc.code, exc.message, actor_user_id)
+            self._fail_task(task_id, exc.code, exc.message, actor_user_id, band_name=band_name)
             raise DispersionError(
                 exc.code if motor_turn or exc.code.startswith(('motor_', 'hardware_protocol_')) else "dispersion_start_failed",
                 exc.message, details=exc.detail(), status_code=exc.status_code
@@ -395,11 +479,9 @@ class DispersionService:
         if real and int(event.details["phase_index"]) != phase_index:
             self._fail_task(task_id, "serial_frame_sequence_invalid", "真实CCD帧序异常", actor_user_id)
             return self.repository._task_dict(task_id)
-        if not real and phase == "dark":
-            from ..acquisition import simulate_acquisition_frame
-
-            event = simulate_acquisition_frame(event, repeat_index=0, phase=phase, frame_index=phase_index,
-                                               sample_kind='dispersion')
+        if not real:
+            event = simulate_signal(event, sample_kind="dispersion", phase=phase, frame_index=phase_index,
+                                    cycle_seconds=context.task["sampling_period_seconds"], replay=adapter.replay)
         with self.database.write() as db:
             virtual_time_ms = (
                 float(context.task["pre_excitation_seconds"])
@@ -545,16 +627,8 @@ class DispersionService:
     def _stop_task(self, task_id: int, actor_user_id: int | None = None, *, retry=True) -> dict[str, Any]:
         context = self.repository._context(task_id)
         status = str(context.task["status"])
-        use = self._hardware.for_task(task_id)
         if status in {DispersionState.COMPLETED.value, DispersionState.FAILED.value, DispersionState.STOPPED.value}:
-            needs_confirmation = use is not None and use.state == 'stop_unconfirmed'
-            if use is not None:
-                try:
-                    self._close_adapter(task_id, strict=True, retry=retry and needs_confirmation)
-                except DeviceError as exc:
-                    raise DispersionError(exc.code, exc.message, details=exc.details, status_code=409) from exc
-            if needs_confirmation:
-                self._hardware.ownership.release(use)
+            if self._hardware.stop_terminal(context.task, 'dispersion', retry=retry):
                 return {**self.repository._task_dict(task_id), 'stop_confirmed': True}
             return self.repository._task_dict(task_id)
         if context.profile["transport"] == "serial" and task_id not in self._adapters and status in {"pre_excitation", "burn", "dark", "paused"}:
@@ -590,7 +664,8 @@ class DispersionService:
             self.repository._audit(db, actor_user_id, "dispersion.task.stop", task_id, {"from": status})
         return self.repository._task_dict(task_id)
 
-    def _fail_task(self, task_id: int, code: str, message: str, actor_user_id: int | None = None) -> None:
+    def _fail_task(self, task_id: int, code: str, message: str, actor_user_id: int | None = None, *,
+                   band_name: str | None = None) -> None:
         with self.database.read() as db:
             current = db.execute("SELECT status FROM dispersion_tasks WHERE id=?", (task_id,)).fetchone()
         if current is None or current["status"] in {"completed", "failed", "stopped"}:
@@ -601,8 +676,9 @@ class DispersionService:
         with self.database.write() as db:
             updated = db.execute(
                 "UPDATE dispersion_tasks SET status='failed', failure_code=?, failure_message=?, "
+                "condition_json=CASE WHEN ? IS NULL THEN condition_json ELSE json_set(condition_json, '$.band_name', ?) END, "
                 "updated_at=?, completed_at=? WHERE id=? AND status NOT IN ('completed', 'failed', 'stopped')",
-                (code, message, utc_now(), utc_now(), task_id),
+                (code, message, band_name, band_name, utc_now(), utc_now(), task_id),
             )
             if updated.rowcount:
                 self.repository._audit(db, actor_user_id, "dispersion.task.failed", task_id, {"code": code, "message": message})
@@ -748,6 +824,7 @@ class DispersionService:
             points = [sum(values) / len(burns) for values in zip(*(frame['points'] for frame in burns))]
         return {
             'task_id': task_id, 'label': task['condition'].get('band_name', task['name']),
+            'point_width_um': task['layout']['point_width_um'],
             'ccd': ccd, 'exposure': [start, end], 'points': points,
             'frame_sha256': [frame['points_sha256'] for frame in used_frames],
         }

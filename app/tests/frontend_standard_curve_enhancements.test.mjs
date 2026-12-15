@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   buildResidualSeries, canToggleCurvePoint, computeCurveKpis, currentCurveFit, findPreviousCurveSnapshot, formatCurveNumber,
-  hasCurrentMergedResults, nextReviewLine, relativeErrorTier,
+  hasCurrentMergedResults, nextReviewLine, qcGroupBlocksPublishing, qcHasInvalidInternalStandard, relativeErrorTier,
+  sampleValueText,
 } from '../frontend/src/pages/analysis/standardCurveModel.ts'
 
 const point = (point_index, overrides = {}) => ({
@@ -21,6 +22,26 @@ const snapshot = (overrides = {}) => ({
   result_sha256: 'current',
   diagnostics: { correlation: 0.991234567, points: [] },
   ...overrides,
+})
+
+test('sample preview and merged values distinguish capped and estimated values from unmarked numbers', () => {
+  assert.equal(sampleValueText(0.00095, 6, {}), '0.000950')
+  assert.equal(sampleValueText(1.005, 2, { range_label: '' }, '%'), '1.01 %')
+  assert.equal(sampleValueText(42.75, 2, { range_label: '超上限·封顶', range_limited: true }, 'ug/g'),
+    '超上限·封顶（兼容值 42.75 ug/g）')
+  assert.equal(sampleValueText(1e-12, 2, { range_label: '含量低于下限' }), '含量低于下限（估计值 1.00000e-12）')
+  assert.equal(sampleValueText(1e38, 2, { range_label: '高于上限' }), '高于上限（估计值 1.00000e+38）')
+  assert.equal(sampleValueText(null, 3, { range_label: '内标无效' }), '内标无效')
+  assert.equal(sampleValueText(null, 3, {}), '—')
+})
+
+test('an invalid internal standard cannot be waived like a repeatability warning', () => {
+  const group = { statistics: { effective_count: 1 }, warning_accepted: true, warnings: [{ code: 'analysis_qc_rsd_exceeded' }] }
+  assert.equal(qcGroupBlocksPublishing(group), false)
+  assert.equal(qcHasInvalidInternalStandard(group), false)
+  group.warnings.push({ code: 'analysis_qc_internal_standard_invalid' })
+  assert.equal(qcHasInvalidInternalStandard(group), true)
+  assert.equal(qcGroupBlocksPublishing(group), true)
 })
 
 test('advancing checks each latest fit and reuses only a merge for those reviewed snapshots', () => {

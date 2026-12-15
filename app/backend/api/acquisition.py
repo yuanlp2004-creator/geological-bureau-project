@@ -1,7 +1,7 @@
 """Acquisition API boundary; business services retain their existing behavior."""
 
 from __future__ import annotations
-from ..schemas.acquisition import SampleSessionCreate
+from ..schemas.acquisition import QueuedSampleSelection, SampleSessionCreate
 from ..schemas.preliminary import PreliminaryCaptureCreate
 from .preliminary import create_preliminary_session
 from ..modules.devices import DeviceError
@@ -49,23 +49,27 @@ def create_sample_session(payload: SampleSessionCreate,
                           runtime: Runtime = Depends(get_runtime)) -> dict:
     with translate_errors((AcquisitionError, SampleQueueError, DeviceError), acquisition_error):
         service = runtime.acquisition_service()
-        context = service.current_sample_context(preflight=False)
+        context = service.current_sample_context(preflight=False, use_queue=payload.naming_mode == 'pre_recorded')
         profile = context['profile']
         position_controlled = context['position_controlled']
         if profile['transport'] == 'serial' and 'acquisition.execute' not in session.permissions:
             raise HTTPException(status_code=403, detail='permission denied')
+        service.check_session_number(payload.name, payload.confirmed_existing_task_id)
         devices = runtime.devices_service()
         with devices.capture_session('sample-acquisition', profile['id'], session.user_id,
                                      position_controlled=position_controlled):
             if position_controlled:
                 prepare_motor_turn(runtime.database, devices.profile(profile['id']), context['position_angles'])
+            sample = {
+                'queue_id': context['queue']['id'], 'queue_item_id': context['item']['id'],
+                'management_sample': context['item']['name'].upper().startswith('D'),
+            } if payload.naming_mode == 'pre_recorded' else {'repeat_count': 1}
             task = service.create_task({
                 **payload.model_dump(exclude={'name', 'confirmed_existing_task_id'}),
                 'task_kind': 'sample', 'name': payload.name,
                 'method_id': context['method']['id'], 'method_version': context['method']['version'],
                 'device_profile_id': profile['id'],
-                'queue_id': context['queue']['id'], 'queue_item_id': context['item']['id'],
-                'management_sample': context['item']['name'].upper().startswith('D'),
+                **sample,
             }, session.user_id, check_session_number=True, confirmed_existing_task_id=payload.confirmed_existing_task_id)
         return runtime.messages.task(task, source='acquisition', category='acquisition')
 
@@ -92,13 +96,19 @@ def save_evaporation_defaults(payload: PreliminaryConditions,
              response_model=list[AcquisitionTaskResponse], response_model_exclude_unset=True)
 def list_acquisition_tasks(
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=2147483647),
+    search: str | None = Query(default=None, max_length=120),
+    sample_session_id: str | None = Query(default=None, pattern='^[a-f0-9]{32}$'),
     task_kind: Literal["sample", "evaporation"] | None = Query(default=None),
     include_discarded: bool = Query(default=True),
     _: Session = Depends(require_permission("acquisition.read")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict[str, Any]]:
-    return runtime.acquisition_service().list_tasks(limit, task_kind=task_kind, include_discarded=include_discarded)
+    return runtime.acquisition_service().list_tasks(
+        limit, task_kind=task_kind, include_discarded=include_discarded,
+        offset=offset, search=search, sample_session_id=sample_session_id,
+    )
 
 
 @router.delete("/api/v1/acquisitions/evaporation-sessions/{task_id}", status_code=204,
@@ -145,6 +155,58 @@ def get_acquisition_task(
 ) -> dict[str, Any]:
     with translate_errors((AcquisitionError, SampleQueueError), acquisition_error):
         return runtime.acquisition_service().get_task(task_id, include_points=include_points)
+
+
+@router.post("/api/v1/acquisitions/tasks/{task_id}/queue-sample", tags=["acquisition"],
+             response_model=AcquisitionTaskResponse, response_model_exclude_unset=True)
+def prepare_queued_sample(
+    task_id: int, payload: QueuedSampleSelection, session: Session = Depends(require_permission("acquisition.write")),
+    *, runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    require_activation(runtime)
+    with translate_errors((AcquisitionError, SampleQueueError), acquisition_error):
+        task = runtime.acquisition_service().prepare_queued_sample(task_id, payload.model_dump(), session.user_id)
+        return runtime.messages.task(task, source='acquisition', category='acquisition')
+
+
+@router.post("/api/v1/acquisitions/tasks/{task_id}/next-unnamed", tags=["acquisition"],
+             response_model=AcquisitionTaskResponse, response_model_exclude_unset=True)
+def prepare_unnamed_sample(
+    task_id: int, session: Session = Depends(require_permission("acquisition.write")),
+    *, cleared_after_task_id: int | None = Query(default=None, ge=1), runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    require_activation(runtime)
+    with translate_errors((AcquisitionError, SampleQueueError), acquisition_error):
+        task = runtime.acquisition_service().prepare_unnamed_sample(
+            task_id, session.user_id, cleared_after_task_id=cleared_after_task_id)
+        return runtime.messages.task(task, source='acquisition', category='acquisition')
+
+
+@router.post("/api/v1/acquisitions/tasks/{task_id}/retest", status_code=201, tags=["acquisition"],
+             response_model=AcquisitionTaskResponse, response_model_exclude_unset=True)
+def retest_acquisition_task(
+    task_id: int, session: Session = Depends(require_permission("acquisition.write")),
+    *, runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    require_activation(runtime)
+    with translate_errors((AcquisitionError, SampleQueueError), acquisition_error):
+        task = runtime.acquisition_service().retest(task_id, session.user_id)
+        return runtime.messages.task(task, source='acquisition', category='acquisition')
+
+
+@router.post("/api/v1/acquisitions/tasks/{task_id}/next-band", status_code=201, tags=["acquisition"],
+             response_model=AcquisitionTaskResponse, response_model_exclude_unset=True)
+def prepare_evaporation_band(
+    task_id: int, session: Session = Depends(require_permission("acquisition.write")),
+    *, runtime: Runtime = Depends(get_runtime), band_name: str = Query(default='', max_length=100),
+) -> dict[str, Any]:
+    from .preliminary import capture_band_name
+
+    require_activation(runtime)
+    name = capture_band_name(band_name, 'acquisition.write', session)
+    with translate_errors((AcquisitionError, SampleQueueError), acquisition_error):
+        task = runtime.acquisition_service().next_band(task_id, name, session.user_id)
+        return runtime.messages.task(task, source='acquisition', category='acquisition')
 
 
 @router.post("/api/v1/acquisitions/tasks/{task_id}/start", tags=["acquisition"],

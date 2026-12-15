@@ -1,0 +1,82 @@
+.sidebar .sidebar-update {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 40px;
+  min-width: 0;
+  gap: 10px;
+  padding: 0 12px;
+  border: 1px solid #70ddc65c;
+  border-radius: 9px;
+  color: #b3f9e5;
+  background: #3ed1a91c;
+  font-size: 14px;
+}
+.sidebar .sidebar-update:hover { background: #3ed1a936; }
+.sidebar .sidebar-update:focus-visible { outline: 2px solid #70ddc6; }
+.sidebar.is-collapsed .sidebar-update { padding: 0; }
+.sidebar-update :is(svg, strong) { flex: none; }
+.sidebar-update span {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.update-settings {
+  margin-top: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ui-border);
+}
+.update-settings > div:first-child, .update-settings [role="switch"] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.update-settings > div:first-child { justify-content: space-between; flex-wrap: wrap; }
+.update-settings [role="switch"] {
+  padding: 6px 0;
+  color: var(--ui-text);
+  background: transparent;
+  font-weight: 600;
+}
+.update-switch {
+  display: flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #74849a;
+}
+.update-switch::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+.update-settings [aria-checked="true"] .update-switch { background: var(--blue); justify-content: flex-end; }
+.update-settings p, .update-settings [role="status"] {
+  margin: 6px 0 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+.update-settings [role="status"]:empty { display: none; }
+:root .app-shell dialog.action-confirmation.software-update { width: 460px; }
+.software-update > header h2 svg { color: var(--blue); }
+.software-update .update-version { margin-bottom: 14px; font-size: 15px; overflow-wrap: anywhere; }
+.software-update .update-notes {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  max-height: 32vh;
+  border-radius: 7px;
+  background: var(--spec-board);
+}
+.update-progress, .update-verified, .software-update [role="alert"] { margin-top: 12px; }
+.update-progress progress { width: 100%; accent-color: var(--blue); }
+.update-verified { display: flex; align-items: center; gap: 6px; color: var(--spec-selected); }
+.software-update [role="alert"] { color: var(--ui-danger, #cd4949); }

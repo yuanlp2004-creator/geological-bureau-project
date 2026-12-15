@@ -11,6 +11,7 @@ import { useFixedSpectrumView } from '../../components/useFixedSpectrumView'
 // 父页面统一持有草稿、选中项和请求状态。
 type PanelProps = {
   focusPoint?: number | null
+  focusRevision?: number
   lineBar: ReactNode
   bandInput?: ReactNode
   exposure: { start: number; end: number }
@@ -52,7 +53,7 @@ type PanelProps = {
 }
 
 export function DispersionMonitor({
-  focusPoint, lineBar, bandInput,
+  focusPoint, focusRevision, lineBar, bandInput,
   view = 'capture', exposure, showSavedSpectrum, activeWorkspace, displayName, recordNumber, onToast, detailDock, turnPages,
   finish, canFinish, workflowToolbar, lineEditToolbar, recordChoices, savedBands, onRecordChoose, recordDisabled,
   active,
@@ -98,8 +99,10 @@ export function DispersionMonitor({
     active={active} token={token} ccd={selectedCcd} chooseCcd={setSelectedCcd}
     onPick={setLockedPoint} displayName={displayName ?? active.name} onToast={onToast}
     recordNumber={recordNumber ?? active.id} exposure={exposure} view={view} showSavedSpectrum={showSavedSpectrum}
-    focusPoint={focusPoint} selectLine={setManualLine} selectedLine={manualLine} canPrint={canExport}
-    context={{ fixed, scope: `${view}:${active.condition.source_sha256 ?? 'native'}:${selectedCcd}`, detailDock: dock }}
+    focusPoint={focusPoint} focusRevision={focusRevision} selectLine={setManualLine} selectedLine={manualLine} canPrint={canExport}
+    context={{ fixed, scope: view === 'capture'
+      ? `capture:${active.method_id}:${active.method_version}:${active.ccd_layout_id}:${active.capture_turn?.turn_index ?? 0}:${selectedCcd}`
+      : `${view}:${active.condition.source_sha256 ?? 'native'}:${selectedCcd}`, detailDock: dock }}
     bandNavigation={{
       previous: () => chooseBand(previousBand), next: () => chooseBand(nextBand),
       canPrevious: !recordDisabled && previousBand !== undefined, canNext: !recordDisabled && nextBand !== undefined
@@ -125,12 +128,13 @@ export function DispersionMonitor({
       viewLabel={showSavedSpectrum ? isPreheat ? '预热谱图 · 仅观察' : active?.status === 'completed'
         ? `已保存谱带 · ${displayName ?? active.name}` : '停止谱图 · 燃烧均值' : '实时谱图'}
       name={formal?.name ?? formalName} {...captureStatusInput(active)}
-      start={{ run: start, enabled: enabled && canStart, disabledReason: formalEnded ? '正式任务已结束，请新建任务后再摄谱' : undefined }}
+      start={{ run: start, enabled: enabled && canStart,
+        disabledReason: retryStop ? '请先确认停机' : formalEnded && !canStart ? '请核对任务和转角状态' : undefined }}
       singleTurn={formal?.capture_turn?.multiple ? { run: () => start(true), enabled: enabled && canStart } : undefined}
       preheat={{ run: preheat, enabled: enabled && canPreheat }}
       pause={{ run: pause, enabled: canPause }}
       resume={{ run: resume, enabled: canResume }}
-      stop={{ run: stop, enabled: Boolean(active && canExecute
+      stop={{ run: stop, required: retryStop || active?.active_capture_id !== undefined, enabled: Boolean(active && canExecute
         && (retryStop || active.active_capture_id !== undefined || running || active.status === 'paused' || active.status === 'stopping')) }}
       progress={active ? [
         { label: '总进度', value: `${total ? (captured / total * 100).toFixed(1) : '0.0'}%`, current: captured, maximum: total },

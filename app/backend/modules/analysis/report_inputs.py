@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..methods import MethodService
 from .repository import AnalysisRepository
+from .curve_range import annotate_merged_results
 
 
 @dataclass(frozen=True)
@@ -19,10 +20,13 @@ class ReportResultSnapshot:
     active_curve_ids: list[int]
     curves: list[dict[str, Any] | None]
     _results_json: str
+    _curve_fits: dict[int, tuple[dict, str]] = field(default_factory=dict)
 
     def rows(self) -> list[dict[str, Any]]:
         # Preserve decoding after the caller has checked result validity.
-        return json.loads(self._results_json or "[]")
+        results = json.loads(self._results_json or "[]")
+        annotate_merged_results(results, self._curve_fits)
+        return results
 
 
 class AnalysisReportReader:
@@ -58,16 +62,19 @@ class AnalysisReportReader:
             row[0] for row in db.execute("SELECT curve_snapshot_id FROM analysis_active_curves WHERE run_id=?", (run_id,))
         ]
         curves = []
+        fits = {}
         for identifier in curve_ids:
             row = db.execute(
-                "SELECT run_id, line_id, qc_snapshot_id FROM analysis_curve_snapshots WHERE id=?", (identifier,)
+                "SELECT run_id, line_id, qc_snapshot_id, fit_json, coordinate_type FROM analysis_curve_snapshots WHERE id=?", (identifier,)
             ).fetchone()
             if row is None:
                 curves.append(None)
                 continue
             current_ids = AnalysisRepository._current_line_qc_ids(db, run_id, row['line_id'], qc) if qc else []
-            curves.append(dict(row) | {'qc_current': row['qc_snapshot_id'] in current_ids})
-        return ReportResultSnapshot(quality, int(merge["id"]), curve_ids, active_ids, curves, merge["results_json"])
+            fits[identifier] = (json.loads(row['fit_json']), row['coordinate_type'])
+            curves.append({key: row[key] for key in ('run_id', 'line_id', 'qc_snapshot_id')}
+                          | {'qc_current': row['qc_snapshot_id'] in current_ids})
+        return ReportResultSnapshot(quality, int(merge["id"]), curve_ids, active_ids, curves, merge["results_json"], fits)
 
     def method_payload(self, version_id: int) -> dict[str, Any]:
         snapshot = self._methods.by_id(version_id)

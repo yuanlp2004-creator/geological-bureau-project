@@ -20,7 +20,6 @@ type ViewportOptions = {
   records: SpectrumRecordSummary[]
   priorityId: string | null
   mode: SpectrumViewerSnapshot['mode']
-  frameVisible: boolean
   referenceShift: number
   clearCursor: () => void
   onToast: (message: string) => void
@@ -28,7 +27,7 @@ type ViewportOptions = {
 
 export function useSpectrumViewport({
   token, active, raw, multiView, selectedId, displayIds, details, records, priorityId, mode,
-  frameVisible, referenceShift, clearCursor, onToast,
+  referenceShift, clearCursor, onToast,
 }: ViewportOptions) {
   const [manualZoomX, setZoomX] = useState(1)
   const [zoomY, setZoomY] = useState(1)
@@ -61,15 +60,10 @@ export function useSpectrumViewport({
 
   const curves = useMemo<SpectrumPlotCurve[]>(
     () =>
-      displayIds.filter(id => !frameVisible || id === selectedId).flatMap((id, index) => {
+      displayIds.flatMap((id, index) => {
         const record = details[id]
         if (!record) return []
-        const points =
-          id === selectedId && frameVisible
-            ? (record.frame_detail?.ccd.points ?? record.ccd?.points ?? [])
-            : record.kind !== 'result'
-              ? (record.ccd?.points ?? [])
-              : (record.line?.points ?? [])
+        const points = record.kind === 'result' ? record.line?.points ?? [] : record.ccd?.points ?? []
         const data = points
           .map((point, pointIndex) => {
             const x = pointCoordinates && record.kind !== 'result' ? Number(point.point_index ?? pointIndex) + (legacyAxis ? 1 : 0) :
@@ -96,7 +90,7 @@ export function useSpectrumViewport({
           }
         ]
       }),
-    [displayIds, details, selectedId, frameVisible, referenceShift, mode, records, priorityId, pointCoordinates, legacyAxis]
+    [displayIds, details, selectedId, referenceShift, mode, records, priorityId, pointCoordinates, legacyAxis]
   )
 
   useLayoutEffect(() => {

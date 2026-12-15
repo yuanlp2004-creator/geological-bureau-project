@@ -10,6 +10,32 @@ from ...db import Database, utc_now
 from ..methods import MethodService
 from .errors import AnalysisError
 from .serialization import _json
+from .curve_range import annotate_merged_results, curve_range_status
+
+
+def _complete_early_band_summaries(db: sqlite3.Connection, snapshot: dict[str, Any]) -> None:
+    """Expand the original three-field band references for display only."""
+    from ..acquisition import AcquisitionError, AcquisitionService
+
+    for sample in snapshot.get("samples") or []:
+        if not isinstance(sample, dict):
+            continue
+        bands = sample.get("bands")
+        if not bands or not all(band.keys() == {"ccd_index", "points_count", "mean_sha256"} for band in bands):
+            continue
+        try:
+            source = AcquisitionService.band_metadata(db, sample["id"])
+        except AcquisitionError as exc:
+            raise AnalysisError(exc.code, exc.message, details=exc.details) from exc
+        # Frozen references predate turn sequences. Never infer a turn from a CCD number alone.
+        expanded = []
+        for band in bands:
+            matches = [item for item in source if band.items() <= item.items()]
+            if len(matches) != 1:
+                raise AnalysisError("analysis_snapshot_band_mismatch", "历史分析谱带与原始采集记录不一致",
+                                    details={"sample_id": sample["id"], "ccd_index": band["ccd_index"]})
+            expanded.append(matches[0])
+        sample["bands"] = expanded
 
 
 class AnalysisRepository:
@@ -162,6 +188,7 @@ class AnalysisRepository:
             result[field.removesuffix("_json")] = json.loads(
                 result.pop(field) or ("{}" if field == "failure_details_json" else "{}")
             )
+        _complete_early_band_summaries(db, result["input_snapshot"])
         samples: list[dict[str, Any]] = []
         # 样品输入及结果矩阵按已保存位置还原，保持本次分析的样品顺序。
         for sample in db.execute(
@@ -243,6 +270,7 @@ class AnalysisRepository:
             for item in db.execute("SELECT * FROM analysis_active_curves WHERE run_id=?", (run_id,)).fetchall()
         }
         curve_lines: list[dict[str, Any]] = []
+        curve_fits = {}
         # 曲线页面同时读取固定方法谱线、当前质控工作区、拟合快照和发布指针。
         for line in _analysis_lines(payload):
             line_id = str(line["id"])
@@ -254,6 +282,13 @@ class AnalysisRepository:
                     (run_id, line_id),
                 ).fetchall()
             ]
+            for snapshot in snapshots:
+                fit, coordinate = snapshot["fit"], snapshot["coordinate_type"]
+                curve_fits[snapshot["id"]] = (fit, coordinate)
+                for preview in snapshot["diagnostics"].get("sample_preview", []):
+                    if "range_status" not in preview:
+                        preview.update(curve_range_status(fit, preview.get("intensity"), coordinate,
+                                                          preview.get("calculated_value")))
             workspace = (
                 self._curve_workspace(db, run_id, line, latest_qc_row, current_qc_ids)
                 if latest_qc_row is not None
@@ -294,6 +329,10 @@ class AnalysisRepository:
                 "SELECT * FROM analysis_curve_results WHERE run_id=? ORDER BY id", (run_id,)
             ).fetchall()
         ]
+        for entry in curve_results:
+            curve = curve_fits.get(entry["curve_snapshot_id"])
+            if curve:
+                entry.update(curve_range_status(curve[0], entry["intensity"], curve[1], entry["calculated_value"]))
         merges: list[dict[str, Any]] = []
         # 最终合并和打印任务各自保留快照及来源哈希，界面展示历史而不重算覆盖。
         for merge in db.execute(
@@ -302,6 +341,7 @@ class AnalysisRepository:
             item = dict(merge)
             item["curve_snapshot_ids"] = json.loads(item.pop("curve_snapshot_ids_json"))
             item["results"] = json.loads(item.pop("results_json"))
+            annotate_merged_results(item["results"], curve_fits)
             merges.append(item)
         print_jobs = [
             dict(item)

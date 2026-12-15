@@ -212,6 +212,61 @@ test('initial reads retry transient failures and propagate a rejected session wi
   assert.equal(attempts, 1)
 })
 
+test('capture list retries only a timed-out GET once and cancels superseded reads', async () => {
+  const calls = []
+  const timers = []
+  const controller = new AbortController()
+  let fault = 'timeout'
+  const client = transport(async (url, { signal, method = 'GET' }) => {
+    assert.equal(method, 'GET')
+    const { pathname, search } = new URL(url)
+    calls.push(pathname + search)
+    const hang = () => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    if (pathname.endsWith('/options')) {
+      if (fault === 'options' && calls.length === 1) return hang()
+      return { ok: true, json: async () => ({ queues: [] }) }
+    }
+    if (fault === 'denied') return { ok: false, status: 403, text: async () => 'forbidden' }
+    if (fault === 'options' || (fault === 'timeout' && calls.length === 3)) return { ok: true, json: async () => [{ id: 26 }] }
+    if (fault === 'cancelled') queueMicrotask(() => controller.abort())
+    return hang()
+  }, { timeout: true, onTimer: ms => timers.push(ms) })
+  function loadModule(file, deps) {
+    const source = readFileSync(new URL(`../frontend/src/${file}`, import.meta.url), 'utf8')
+    const code = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+    }).outputText
+    const exports = {}
+    vm.runInNewContext(code, { exports, require: name => deps[name], DOMException, URLSearchParams })
+    return exports
+  }
+  const { acquisitionApi } = loadModule('api/acquisition.ts', { './client': client, './devices': {} })
+  const { loadAcquisitionList } = loadModule('pages/acquisition/acquisitionHistory.ts', { '../../api': { api: acquisitionApi } })
+  const load = () => loadAcquisitionList('session', 'sample', 50, 'ES', controller.signal)
+  const [, result] = await load()
+  assert.equal(result.tasks[0].id, 26)
+  const tasks = '/api/v1/acquisitions/tasks?task_kind=sample&include_discarded=false&limit=51&offset=50&search=ES'
+  const options = '/api/v1/acquisitions/options'
+  assert.deepEqual(calls, [options, tasks, tasks])
+  assert.deepEqual(timers, [8000, 8000, 8000])
+  calls.length = 0
+  fault = 'options'
+  assert.equal((await load())[1].tasks[0].id, 26)
+  assert.deepEqual(calls, [options, tasks, options])
+  calls.length = 0
+  fault = 'persistent'
+  await assert.rejects(load(), { name: 'TimeoutError' })
+  assert.deepEqual(calls, [options, tasks, tasks])
+  calls.length = 0
+  fault = 'denied'
+  await assert.rejects(load(), { status: 403 })
+  assert.deepEqual(calls, [options, tasks])
+  calls.length = 0
+  fault = 'cancelled'
+  await assert.rejects(load(), { name: 'AbortError' })
+  assert.deepEqual(calls, [options, tasks])
+})
+
 test('a desktop HTTP error establishes connectivity and browser startup does not probe', async () => {
   let calls = 0
   const desktop = transport(async () => {

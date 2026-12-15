@@ -87,7 +87,7 @@ def observe_frame(database, methods, acquisition, task_id, repeat_index, turn_in
 
         try:
             observed = calculate_preview(db, version, locate, frame_values, observe_frame=True)
-            preview = calculate_preview(db, version, locate, estimate_values, require_peak=True)
+            preview = calculate_preview(db, version, locate, estimate_values)
         except AnalysisError as exc:
             return result | {'message': exc.message}
     estimates = {row['line_id']: row for row in preview['rows']}

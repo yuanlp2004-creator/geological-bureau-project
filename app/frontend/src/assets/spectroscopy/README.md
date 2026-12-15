@@ -1,6 +1,10 @@
 # 摄谱工作台完整高清图标
 
-本地 `D:/Flux` ComfyUI / Qwen Image 2.1 INT8 ConvRot 参照旧版原图标完整重绘40枚256×256透明PNG；覆盖主窗口27个、右侧摄谱窗口7个、左侧样品窗口4个图标控件位置，另有记录解锁状态和点位锁定。界面显示20 CSS像素，平滑缩放；原始旧资源只读。
+当前使用 B v2 套件中的 40 枚 256×256 透明 PNG，供摄谱、谱图查看和色散曲线等页面的共用控件使用。
+
+## 2026-10-25 摄谱图标重绘记录
+
+使用本机 Flux 工程（现用目录 `C:/Users/Leo/Documents/AI/Flux`）的 ComfyUI / Qwen Image 2.1 INT8 ConvRot 参照旧版原图标完整重绘40枚256×256透明PNG；覆盖主窗口27个、右侧摄谱窗口7个、左侧样品窗口4个图标控件位置，另有记录解锁状态和点位锁定。界面显示20 CSS像素，平滑缩放；原始旧资源只读。
 
 - `crosshair / box-zoom / pan / fit / zoom-x-in / zoom-x-out / zoom-y-in / zoom-y-out`：来自 `Spec Source/Source/Common/DmResource.dfm` 的 `IlGlobal`，索引4、6、5、7、11、12、24、25；作用经 `FmView.dfm/.pas` 交叉核对。
 - `lock`：来自 `Spec Source/Res/Images/Lock.bmp`。新版用于观察点位锁定，悬停名称和按下状态明确当前动作；不冒充旧版的谱线锁定。

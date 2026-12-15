@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowUpCircle,
   BarChart3,
   ChevronRight,
   CircleHelp,
@@ -32,6 +33,9 @@ export function Sidebar({
   entries,
   onNavigate,
   currentMethod,
+  version,
+  updateVersion,
+  onUpdate,
   showStatusBar,
   collapsed,
   focusMode,
@@ -42,6 +46,9 @@ export function Sidebar({
   entries: NavigationEntry[]
   onNavigate: (entry: NavigationEntry) => void | Promise<boolean>
   currentMethod: CurrentMethodState | null
+  version?: string
+  updateVersion?: string
+  onUpdate: () => void
   showStatusBar: boolean
   collapsed: boolean
   focusMode: boolean
@@ -124,7 +131,9 @@ export function Sidebar({
     if (event.button !== 0) return
     event.preventDefault()
     const focusedElement = document.activeElement
-    if (focusedElement instanceof HTMLElement && sidebarRef.current?.contains(focusedElement)) {
+    // 标准点数值和名称在失焦时才写入方法草稿，须在点击导航的未保存检查之前提交。
+    if (focusedElement instanceof HTMLElement && (sidebarRef.current?.contains(focusedElement)
+      || focusedElement.matches('.methods-page [data-line-field="standard_points"] input'))) {
       focusedElement.blur()
     }
   }
@@ -282,10 +291,15 @@ export function Sidebar({
         </nav>
       </div>
       <div className="sidebar-spacer" />
+      {updateVersion && <button type="button" className="sidebar-update" title={`更新至 v${updateVersion}`}
+        aria-label={`更新至 v${updateVersion}`} onClick={() => { closeMenu(); onUpdate() }}>
+        <ArrowUpCircle size={18} aria-hidden="true" />
+        {!collapsed && <><strong>更新</strong><span>v{updateVersion}</span></>}
+      </button>}
       {showStatusBar && (
         <div className="sidebar-footer">
           <span>桌面基础</span>
-          <span>v0.1.0</span>
+          {version && <span>v{version}</span>}
         </div>
       )}
     </aside>

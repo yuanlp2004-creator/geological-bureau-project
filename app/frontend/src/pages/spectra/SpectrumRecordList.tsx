@@ -1,13 +1,16 @@
 import { Fragment, useEffect, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import type { SpectrumRecordSummary } from '../../api'
+import { ApiError, type SpectrumRecordSummary } from '../../api'
 import { spectrumViewerApi, type SpectrumConcentrationPreview } from '../../api/spectrumViewer'
 import { formatAnalysisValue } from '../../components/analysisUnits'
+import { formatSpectrumTime } from '../../components/dateFormat'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
 
 type Props = {
+ bandStorageMode?: string
  token: string
+ listRevision: number
  currentMethodVersionId?: number | null
  visibleRecords:SpectrumRecordSummary[]; selectedId:string|null; displayIds:string[]
  selectRecord:(record:SpectrumRecordSummary,additive?:boolean,range?:boolean)=>void; recordLocked:boolean
@@ -17,27 +20,81 @@ type Props = {
  onContextMenu: React.MouseEventHandler<HTMLElement>
 }
 
+type ConcentrationRow = SpectrumConcentrationPreview['rows'][number]
+const previewErrors: Record<string, string> = {
+  analysis_frame_peak_missing: '未检出峰',
+  analysis_frame_internal_peak_missing: '内标无峰',
+  analysis_internal_standard_missing: '内标无效',
+  analysis_curve_points_insufficient: '标准点不足',
+  analysis_line_outside_ccd: '超出 CCD 范围',
+  analysis_gaussian_fit_failed: '拟合失败',
+  analysis_band_missing: '缺少强度',
+  spectrum_concentration_frames_missing: '缺少曝光帧',
+  spectrum_concentration_method_required: '请先打开方法',
+  spectrum_concentration_layout_incompatible: '方法不匹配',
+}
+
+function concentrationDisplay(row: ConcentrationRow) {
+  const failure = previewErrors[row.code ?? ''] ?? (row.peak_found === false ? '未检出峰' : null)
+  if (failure || row.concentration == null || !Number.isFinite(row.concentration)) {
+    return { status: failure ?? '无法估算', invalid: true }
+  }
+  const value = `${formatAnalysisValue(row.concentration, row.decimal_places)} ${row.unit}`
+  const signalStatus = row.range_status === 'above' ? '信号高于上限'
+    : row.range_status === 'below' ? '信号低于下限'
+    : row.code === 'analysis_curve_out_of_range' || row.range_limited ? '超出曲线范围' : null
+  const contentStatus = row.content_status === 'above' ? '含量高于上限'
+    : row.content_status === 'below' ? '含量低于下限'
+    : row.code === 'analysis_content_out_of_range' ? '含量超范围' : null
+  if (!signalStatus) return { value, status: contentStatus }
+
+  // 曲线越界时只在详情提供参考值，避免把按旧版规则限制的浓度当作实测含量。
+  const limit = !row.range_limited ? '' : row.range_status === 'above' ? '封顶' : '限低'
+  const details = [
+    row.quantitative_signal != null && `定量信号 ${row.quantitative_signal}`,
+    row.range_min != null && row.range_max != null && `标准曲线信号范围 ${row.range_min} – ${row.range_max}`,
+    `${limit ? `按旧版规则${limit}的兼容值` : '曲线外估算值'} ${value}，仅供参考`,
+    contentStatus,
+  ].filter(Boolean).join('\n')
+  return { status: limit ? `${signalStatus}（${limit}）` : signalStatus, details }
+}
+
 function RecordConcentrations({ token, recordId }: { token: string; recordId: string }) {
- const [rows, setRows] = useState<SpectrumConcentrationPreview['rows']>()
+ const [preview, setPreview] = useState<SpectrumConcentrationPreview | { error: string; reason: string }>()
  useEffect(() => {
    const controller = new AbortController()
-   setRows(undefined)
+   setPreview(undefined)
    spectrumViewerApi.spectrumConcentrations(token, recordId, controller.signal).then(result => {
-     if (!controller.signal.aborted) setRows(result.rows)
-   }).catch(() => {
-     if (!controller.signal.aborted) setRows([])
+     if (!Array.isArray(result?.rows)) throw new Error('浓度数据格式异常')
+     if (!controller.signal.aborted) setPreview(result)
+   }).catch(error => {
+     if (controller.signal.aborted) return
+     const code = error instanceof ApiError ? error.code : undefined
+     const reason = error instanceof TypeError ? '无法连接本地服务' : error instanceof Error ? error.message : '无法读取浓度'
+     setPreview({ error: previewErrors[code ?? ''] ?? '请求失败', reason: `${reason}，请刷新重试` })
    })
    return () => controller.abort()
  }, [token, recordId])
 
- if (!rows) return <span role="status" aria-label="正在计算浓度">…</span>
- if (!rows.length) return <span role="status" aria-label="暂无浓度">—</span>
- return <ul aria-label="元素浓度">{rows.map(row => <li key={row.line_id}>
-   <span>{row.element}</span>
-   <span className="spectrum-concentration-value">
-     {row.concentration === null ? '—' : `${formatAnalysisValue(row.concentration, row.decimal_places)} ${row.unit}`}
-   </span>
- </li>)}</ul>
+ if (!preview) return <span role="status" aria-label="正在计算浓度">…</span>
+ if ('error' in preview) return <span role="status" className="spectrum-concentration-error"
+   title={preview.reason} aria-label={`${preview.error}，${preview.reason}`}>{preview.error}</span>
+ const { rows, method_name, method_version, method_notice } = preview
+ if (!rows.length) return <span role="status" title={method_notice || '当前方法没有可供估算的分析谱线'}>暂无分析谱线</span>
+ const counts = new Map<string, number>()
+ for (const { element } of rows) counts.set(element, (counts.get(element) ?? 0) + 1)
+ return <ul aria-label="元素浓度">{rows.map(row => {
+   const { status, invalid, value, details } = concentrationDisplay(row)
+   const line = `${row.element} ${row.wavelength_nm} nm`
+   const title = [line, value, status, row.message, details, `${method_name}（版本 ${method_version}）`, method_notice].filter(Boolean).join('\n')
+   return <li key={row.line_id} title={title} aria-label={title}>
+     <span>{row.element}{(counts.get(row.element) ?? 0) > 1 && ` ${Number(row.wavelength_nm.toFixed(4))} nm`}</span>
+     <span className="spectrum-concentration-value">
+       {value}
+       {status && <span className={invalid ? 'spectrum-concentration-error' : 'spectrum-concentration-warning'}>{status}</span>}
+     </span>
+   </li>
+ })}</ul>
 }
 
 const hasConcentrationPreview = (record: SpectrumRecordSummary) =>
@@ -50,7 +107,8 @@ export function SpectrumRecordList(p:Props) {
  const evaporation=p.evaporation||selected?.format==='edt'||selected?.task_kind==='evaporation'
  const band=dispersion||evaporation
  const title=dispersion?'色散文件':evaporation?'蒸发文件'
-  :selected?.format==='cmt'||selected?.storage_mode==='full_interval'?'全时样品':'样品谱图'
+  :p.bandStorageMode==='averaged'?'均值样品'
+  :selected?.format==='cmt'||(p.bandStorageMode??selected?.storage_mode)==='full_interval'?'全时样品':'样品谱图'
  return <aside className="legacy-view-rail spectrum-records" aria-label={title} tabIndex={0} onContextMenu={p.onContextMenu}><header><h2 title={`${p.visibleRecords.length} 条`}>{title}</h2><button aria-label="隐藏样品列表" onClick={p.onHide}>×</button></header>
    {!band&&selected?.kind!=='result'&&<div className="legacy-record-toolbar" role="toolbar" aria-label="样品列表操作">
    <SpectroscopyToolButton icon="sample-list-input" label="样品列表录入编号" disabled={!p.onEditSampleNumbers} onClick={p.onEditSampleNumbers}/>
@@ -80,10 +138,10 @@ export function SpectrumRecordList(p:Props) {
         }}><ChevronDown size={16} aria-hidden="true"/></button>}</td>}
    </tr>{expanded && <tr><td colSpan={4} className="spectrum-concentration-cell">
      <div id={panelId} className="spectrum-concentration-panel" role="region" aria-label={`记录 ${recordNumber} 的估算浓度`}>
-       <RecordConcentrations key={record.kind === 'raw' ? p.currentMethodVersionId ?? 'no-method' : record.id} token={p.token} recordId={record.id}/>
+       <RecordConcentrations key={`${p.listRevision}:${record.kind === 'raw' ? p.currentMethodVersionId ?? 'no-method' : record.id}`} token={p.token} recordId={record.id}/>
      </div>
    </td></tr>}</Fragment>
    })}</tbody></table></div>
-  <div className="legacy-view-footer">{selected?.measure_time?.replace('T',' ').slice(0,19)||'测量时间未记录'}</div>
+  <div className="legacy-view-footer">{formatSpectrumTime(selected?.measure_time, selected?.kind) || '测量时间未记录'}</div>
  </aside>
 }

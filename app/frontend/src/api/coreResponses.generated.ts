@@ -481,12 +481,18 @@ export type AnalysisCurveQcGroup = {
 export type AnalysisCurveResult = {
   "acquisition_task_id": number
   "calculated_value": number
+  "content_status"?: "below" | "within" | "above" | null
   "created_at": string
   "curve_snapshot_id": number
   "effective_count": number
   "id": number
   "intensity": number
   "is_standard": boolean
+  "range_label"?: string
+  "range_limited"?: boolean
+  "range_max"?: number
+  "range_min"?: number
+  "range_status"?: "below" | "within" | "above"
   "result_sha256": string
   "run_id": number
   "sample_group_position": number | null
@@ -498,8 +504,14 @@ export type AnalysisCurveResult = {
 
 export type AnalysisCurveSamplePreview = {
   "calculated_value": number | null
+  "content_status"?: "below" | "within" | "above" | null
   "intensity": number | null
   "management_sample": boolean
+  "range_label"?: string
+  "range_limited"?: boolean
+  "range_max"?: number
+  "range_min"?: number
+  "range_status"?: "below" | "within" | "above"
   "sample_name": string
   [key: string]: unknown
 }
@@ -640,10 +652,16 @@ export type AnalysisMergedSample = {
 
 export type AnalysisMergedValue = {
   "candidate_count": number
+  "content_status"?: "below" | "within" | "above" | null
   "curve_snapshot_id": number
   "element": string
   "intensity": number
   "line_id": string
+  "range_label"?: string
+  "range_limited"?: boolean
+  "range_max"?: number
+  "range_min"?: number
+  "range_status"?: "below" | "within" | "above"
   "value": number
   [key: string]: unknown
 }
@@ -741,6 +759,7 @@ export type AnalysisQcHistory = {
 
 export type AnalysisQcMember = {
   "included": boolean
+  "invalid_internal_standard"?: boolean
   "last_decision_id": number | null
   "line_result_id": number
   "repeat_index": number
@@ -946,9 +965,13 @@ export type CoreResponses = {
   "POST /api/v1/acquisitions/tasks": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/discard": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/intervene": AcquisitionInterventionResponse
+  "POST /api/v1/acquisitions/tasks/{task_id}/next-band": AcquisitionTaskResponse
+  "POST /api/v1/acquisitions/tasks/{task_id}/next-unnamed": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/pause": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/preheat": AcquisitionTaskResponse
+  "POST /api/v1/acquisitions/tasks/{task_id}/queue-sample": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/resume": AcquisitionTaskResponse
+  "POST /api/v1/acquisitions/tasks/{task_id}/retest": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/samples/{sample_id}/rename": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/start": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/step": AcquisitionTaskResponse

@@ -12,6 +12,7 @@ const statuses = {
   awaiting_turn: { label: '等待人工切角', tone: 'warning' },
   paused: { label: '已暂停', tone: 'warning' },
   stopping: { label: '停止中', tone: 'warning' },
+  continuing: { label: '连续摄谱中', tone: 'running' },
   failed: { label: '失败', tone: 'danger' },
   completed: { label: '已完成', tone: 'success' },
   stopped: { label: '已停止', tone: 'neutral' }
@@ -42,6 +43,7 @@ export function resolveSpectroscopyStatus({ status, awaitingTurn, positioned, po
 
 type CaptureTaskStatus = {
   id?: number
+  active_capture_id?: number
   status: string
   positioned?: boolean
   positioning?: boolean
@@ -54,7 +56,8 @@ type CaptureTaskStatus = {
 
 export function captureStatusInput(task?: CaptureTaskStatus | null): SpectroscopyStatusInput {
   return {
-    status: task?.status,
+    // A saved turn can still belong to an active sequence, including its cleanup.
+    status: task?.status === 'completed' && task.active_capture_id != null ? 'continuing' : task?.status,
     awaitingTurn: task?.turns?.awaiting_turn,
     positioned: task?.turns?.positioned ?? task?.positioned ?? Boolean(task?.last_event?.details?.turn_position),
     positioning: task?.positioning ?? (task?.last_message === '正在定位转角'),
@@ -87,6 +90,7 @@ export function captureTaskPresentation(
   }
   const badge = priority ?? (completedCount > 0 && completedCount < turns.length
     ? { key: 'idle', label: '待续采', tone: 'neutral' } as const
-    : resolveSpectroscopyStatus({ status: completedCount === turns.length ? 'completed' : 'draft' }))
+    : resolveSpectroscopyStatus(captureStatusInput({ status: completedCount === turns.length ? 'completed' : 'draft',
+      active_capture_id: task.active_capture_id })))
   return { status, badge, details: `${turns.map(turn => `${turn.angle_deg}°`).join(' / ')} · ${completedCount}/${turns.length} 转角完成` }
 }

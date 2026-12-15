@@ -70,10 +70,6 @@ class MethodActionRequest(BaseModel):
     method_id: int | None = None
 
 
-class MethodSave(MethodUpdate):
-    expected_latest_version: int | None = Field(default=None, ge=1)
-
-
 class MethodVersion(BaseModel):
     legacy_imported: bool = False
     id: int
@@ -104,6 +100,7 @@ class SpectralLineInput(BaseModel):
     return stable S04 error codes instead of generic request parsing errors.
     """
 
+    new_line_angle_deg: float | None = Field(default=None, ge=0, le=360, exclude=True)
     model_config = ConfigDict(extra="forbid")
 
     line_type: Literal["baseline", "analysis", "internal_standard", "positioning"] = "analysis"
@@ -136,11 +133,30 @@ class SpectralLineInput(BaseModel):
     exposure_end_frame: int | None = None
 
 
+class MethodLineEdit(BaseModel):
+    """The active editor supplies either a new line or a replacement by stable ID."""
+
+    model_config = ConfigDict(extra="forbid")
+    line_id: str | None = Field(default=None, min_length=1)
+    input: SpectralLineInput
+
+
+class MethodSave(MethodUpdate):
+    expected_latest_version: int | None = Field(default=None, ge=1)
+    line_edit: MethodLineEdit | None = None
+
+
+class MethodCopy(MethodCreate):
+    expected_latest_version: int | None = Field(default=None, ge=1)
+    line_edit: MethodLineEdit | None = None
+
+
 class SpectralLineReorder(BaseModel):
     line_ids: list[str]
 
 
 class SpectralLineDetectRequest(BaseModel):
+    new_line_angle_deg: float | None = Field(default=None, ge=0, le=360)
     line_id: str | None = Field(default=None, min_length=1, max_length=100)
     wavelength_nm: float
     actual_wavelength_nm: float | None = None

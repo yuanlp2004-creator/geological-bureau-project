@@ -1,6 +1,9 @@
 /** devices requests and models; moved without changing payloads or responses. */
 import { request } from './client'
 
+// A finite CCD check can take 10s plus two serial protection margins (up to 60s each).
+export const connectionTestTimeoutMs = 150_000
+
 export type DeviceProfile = {
   id: number
   name: string
@@ -48,6 +51,7 @@ export type DeviceEvent = {
   message: string
   details: {
     sha256?: string
+    simulated_points_sha256?: string
     frame_size?: number
     byte_length?: number
     headers?: number[]
@@ -81,7 +85,11 @@ export type DeviceDiagnostics = {
     angle_deg?: number | null
     turning?: boolean
     last_error?: { code: string; message: string } | null
-    connection_test_recovery?: { id: string; port: string | null }
+    connection_test_recovery?: { id: string; port: string | null; owner?: DeviceOwner; can_retry?: boolean }
+    last_connection_test_stop?: { id: string; stop_confirmed_by: 'instrument' | 'operator' | 'port_closed' }
+    alignment_release_recovery?: { id: string; port: string | null }
+    last_alignment_release_id?: string
+    stop_confirmed?: boolean
     contract: Record<string, number>
   }
   profiles: DeviceProfile[]
@@ -123,7 +131,7 @@ export const devicesApi = {
   testDeviceConnection: (token: string, profileId: number, purpose = 'devices') =>
     request<{ passed: boolean; instrument_responded: boolean; connected: boolean }>(
       `/api/v1/devices/profiles/${profileId}/connection-test?purpose=${encodeURIComponent(purpose)}`,
-      { method: 'POST', timeoutMs: 25000, headers: { Authorization: `Bearer ${token}` } }),
+      { method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` } }),
   deviceProfiles: (token: string) =>
     request<DeviceProfile[]>('/api/v1/devices/profiles', { headers: { Authorization: `Bearer ${token}` } }),
   deviceDiagnostics: (token: string) =>
@@ -152,6 +160,14 @@ export const devicesApi = {
       '/api/v1/devices/connect',
       { method: 'POST', timeoutMs: 25000, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ profile_id: profileId }) }
     ),
+  retryDeviceConnectionTestStop: (token: string, testId: string) =>
+    request<{ diagnostics: DeviceDiagnostics['adapter']; event: DeviceEvent }>(
+      `/api/v1/devices/connection-test/retry-stop?connection_test_id=${encodeURIComponent(testId)}`,
+      { method: 'POST', timeoutMs: 70000, headers: { Authorization: `Bearer ${token}` } }),
+  retryAlignmentRelease: (token: string, releaseId: string) =>
+    request<{ diagnostics: DeviceDiagnostics['adapter']; event: DeviceEvent }>(
+      `/api/v1/devices/disconnect?retry_alignment_release_id=${encodeURIComponent(releaseId)}`,
+      { method: 'POST', timeoutMs: 70000, headers: { Authorization: `Bearer ${token}` } }),
   disconnectDevice: (token: string, confirmedConnectionTestId?: string) =>
     request<{ diagnostics: DeviceDiagnostics['adapter']; event: DeviceEvent }>(
       confirmedConnectionTestId

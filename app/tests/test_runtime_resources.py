@@ -29,12 +29,16 @@ def test_runtime_resource_manifest_matches_packaged_files_and_read_only_sources(
         "simulator.280-288",
         "simulator.291-299",
         "simulator.303-310",
+        "simulator.field-signals",
         "legacy-reader.powershell",
     }
     for item in manifest["resources"]:
         packaged = RESOURCE_ROOT / item["path"]
-        source = REPO_ROOT / item["source"]
-        assert packaged.read_bytes() == source.read_bytes()
+        if item["key"] == "simulator.field-signals":
+            assert (REPO_ROOT / item["generated_by"]).is_file()
+        else:
+            source = REPO_ROOT / item["source"]
+            assert packaged.read_bytes() == source.read_bytes()
         assert hashlib.sha256(packaged.read_bytes()).hexdigest().upper() == item["sha256"]
 
 

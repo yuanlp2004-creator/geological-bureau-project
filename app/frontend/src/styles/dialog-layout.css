@@ -57,6 +57,8 @@
 .action-confirmation > header h2 { display: flex; align-items: center; gap: 9px; }
 .action-confirmation > header h2 svg { flex: none; color: var(--ui-warning); }
 .action-confirmation > p { margin: 0; }
+.action-confirmation.connection-test-recovery > p { margin-top: 12px; color: var(--muted); }
+.topbar-actions > .connection-recovery-button { color: var(--ui-warning); white-space: nowrap; }
 .action-confirmation > footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 
 :root .app-shell dialog.legacy-task-details .spectroscopy-setup { padding: 0; max-height: none; overflow: visible; }

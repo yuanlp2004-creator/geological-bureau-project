@@ -9,6 +9,7 @@ import { hardwareLockStore, useHardwareLock } from '../../stores/hardwareLockSto
 
 type Props = {
   mode: SpectroscopyMode
+  sampleRequest?: number
   view?: 'capture' | 'curve'
   token: string
   permissions: string[]
@@ -20,7 +21,7 @@ type Props = {
   onToast: (message: string) => void
 }
 
-export function SpectroscopyWorkbench({ mode, view = 'capture', token, permissions, entries, currentMethod, onNavigate, onViewSpectra, onLockChange, onToast }: Props) {
+export function SpectroscopyWorkbench({ mode, sampleRequest, view = 'capture', token, permissions, entries, currentMethod, onNavigate, onViewSpectra, onLockChange, onToast }: Props) {
   const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null)
   const [visited, setVisited] = useState<SpectroscopyMode[]>([mode])
   const [locks, setLocks] = useState<Partial<Record<SpectroscopyMode, string | null>>>({})
@@ -100,6 +101,7 @@ export function SpectroscopyWorkbench({ mode, view = 'capture', token, permissio
                 canReadMethods={permissions.includes('methods.read')} canExecute={permissions.includes('dispersion.execute')} onToast={onToast} />
             ) : (
               <AcquisitionWorkspace token={token} active={item.page === mode} actionsTarget={item.page === mode ? actionsTarget : undefined} onCaptureChange={reportScreen} taskKind={item.page === 'sample-acquisition' ? 'sample' : 'evaporation'}
+                sampleRequest={item.page === 'sample-acquisition' ? sampleRequest : undefined}
                 currentMethodKey={currentMethod?.method_id && currentMethod.version ? `${currentMethod.method_id}:${currentMethod.version}` : undefined}
                 canWrite={permissions.includes('acquisition.write')} canExecute={permissions.includes('acquisition.execute')}
                 canExport={permissions.includes('spectra.read') && permissions.includes('spectra.export')}

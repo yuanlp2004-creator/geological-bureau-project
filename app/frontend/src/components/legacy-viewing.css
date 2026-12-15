@@ -123,7 +123,7 @@
 :root .app-shell .legacy-viewing-page .legacy-multi-point-table .legacy-view-table th { border-top-width:1px; }
 :root .app-shell .legacy-viewing-page .legacy-view-desk .legacy-view-table td button { display:block; height:22px; min-height:22px; max-height:22px; padding:0; margin:0; line-height:22px; border:0; border-radius:0; background:transparent; color:inherit; }
 :root .app-shell .legacy-viewing-page .legacy-view-desk .legacy-view-table .spectrum-concentration-toggle button {
-  display:grid; place-items:center; color:var(--blue);
+  display:flex; justify-content:center; align-items:center; color:var(--blue);
 }
 .spectrum-concentration-toggle button[aria-expanded='true'] svg { transform:rotate(180deg); }
 :root .app-shell .legacy-viewing-page .legacy-view-desk .legacy-view-table .spectrum-concentration-cell {
@@ -135,10 +135,14 @@
 }
 .spectrum-concentration-panel ul { margin:0; padding:0; list-style:none; }
 .spectrum-concentration-panel li {
-  display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:2px 6px; align-items:baseline;
+  display:flex; flex-wrap:wrap; gap:2px 6px; align-items:baseline;
   border-top:1px solid var(--line); padding:4px 0;
 }
-.spectrum-concentration-value { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.spectrum-concentration-value { margin-left:auto; text-align:right; font-variant-numeric:tabular-nums; }
+.spectrum-concentration-warning { display:block; color:var(--ui-warning,#895719); font-weight:600; }
+.spectrum-concentration-error { color:var(--ui-danger,#a53636); font-weight:600; }
+:root[data-theme='dark'] .spectrum-concentration-warning { color:var(--ui-warning,#f0cc91); }
+:root[data-theme='dark'] .spectrum-concentration-error { color:var(--ui-danger,#ffb4b0); }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools { flex-wrap:wrap; }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools .inspector-icon-button { flex:0 0 22px; width:22px; min-width:22px; height:24px; min-height:24px; padding:3px; }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools .spectroscopy-ccd-choice select { min-width:40px; width:44px; max-width:44px; height:24px; min-height:24px; }

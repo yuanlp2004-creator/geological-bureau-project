@@ -35,6 +35,8 @@ export type AnalysisQcSnapshot = Contract.AnalysisQcSnapshot
 export type AnalysisCurvePoint = Contract.AnalysisCurvePoint
 export type AnalysisCurveSnapshot = Contract.AnalysisCurveSnapshot
 export type AnalysisCurveLine = Contract.AnalysisCurveLine
+export type AnalysisValueRange = Pick<Contract.AnalysisMergedValue,
+  'range_label' | 'range_status' | 'content_status' | 'range_limited' | 'range_min' | 'range_max'>
 export type AnalysisSpectrum = {
   acquisition_sample_id?: number
   selected_line_id?: string | null

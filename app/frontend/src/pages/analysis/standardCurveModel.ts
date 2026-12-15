@@ -1,4 +1,5 @@
-import type { AnalysisCurveLine, AnalysisCurvePoint, AnalysisCurveSnapshot, AnalysisQcGroup, AnalysisRun } from '../../api/analysis'
+import type { AnalysisCurveLine, AnalysisCurvePoint, AnalysisCurveSnapshot, AnalysisQcGroup, AnalysisRun, AnalysisValueRange } from '../../api/analysis'
+import { formatAnalysisValue } from '../../components/analysisUnits.ts'
 
 type CurveDiagnostics = AnalysisCurveSnapshot['diagnostics']
 
@@ -6,8 +7,13 @@ export function curveQcIsCurrent(snapshot: AnalysisCurveSnapshot | undefined, qc
   return Boolean(snapshot && (snapshot.qc_current ?? (snapshot.qc_snapshot_id === qcId)))
 }
 
+export function qcHasInvalidInternalStandard(group: AnalysisQcGroup) {
+  return group.warnings.some(warning => warning.code === 'analysis_qc_internal_standard_invalid')
+}
+
 export function qcGroupBlocksPublishing(group: AnalysisQcGroup) {
-  return group.statistics.effective_count === 0 || (group.warnings.length > 0 && !group.warning_accepted)
+  return group.statistics.effective_count === 0 || qcHasInvalidInternalStandard(group)
+    || (group.warnings.length > 0 && !group.warning_accepted)
 }
 
 export function currentCurveFit(line: AnalysisCurveLine, qcId: number | undefined) {
@@ -38,6 +44,14 @@ const finiteNumber = (value: number | null | undefined): value is number =>
 
 export const formatCurveNumber = (value: number | null | undefined, digits: number) =>
   finiteNumber(value) ? value.toFixed(digits) : '—'
+
+export function sampleValueText(value: number | null, digits: number, range: AnalysisValueRange, unit?: string) {
+  if (!finiteNumber(value)) return range.range_label || '—'
+  const number = range.range_label && Math.abs(value) >= 1e15 ? value.toExponential(5) : formatAnalysisValue(value, digits)
+  const text = unit ? `${number} ${unit}` : number
+  if (!range.range_label) return text
+  return `${range.range_label}（${range.range_limited ? '兼容值' : '估计值'} ${text}）`
+}
 
 export function computeCurveKpis({ points, currentFit, shownSnapshot, previousSnapshot }: {
   points: readonly AnalysisCurvePoint[]

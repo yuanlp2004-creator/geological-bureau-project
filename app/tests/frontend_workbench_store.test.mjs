@@ -87,6 +87,16 @@ test('the spectroscopy status distinguishes all capture phases and terminal stat
   assert.match(resolveSpectroscopyStatus({ status: 'between_repeats' }).detail, /人工点击/)
 })
 
+test('a saved turn only reports completion after its sequence releases the capture', () => {
+  const task = { id: 2, status: 'completed', active_capture_id: 2 }
+  const badge = item => resolveSpectroscopyStatus(captureStatusInput(item))
+  assert.equal(badge(task).label, '连续摄谱中')
+  assert.equal(badge({ ...task, active_capture_id: undefined }).key, 'completed')
+  assert.equal(badge({ ...task, active_capture_id: 3 }).key, 'continuing')
+  assert.equal(badge({ ...task, status: 'failed' }).key, 'failed')
+  assert.equal(captureTaskPresentation({ ...task, capture_turns: [{ id: 2, angle_deg: 4, status: 'completed' }] }, '').badge.key, 'continuing')
+})
+
 test('task rows expose concrete capture phases and the available hardware status', () => {
   const phases = ['countdown', 'pre_excitation', 'burn', 'dark', 'between_repeats', 'stopping', 'completed', 'stopped', 'failed']
   const labels = phases.map(status => captureTaskPresentation({ status }, '任务信息').badge.label)

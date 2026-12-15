@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { call, navigate } from './contract_browser_support.mjs'
-import { openViewerFiles, openViewerPlotAction, openViewerPlotMenu, selectViewerFile, setViewerDisplayMode, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
+import { assertViewerPlotMenu, openViewerFiles, openViewerPlotMenu, selectViewerFile, setViewerDisplayMode, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 export async function checkSpectrumQueue(page, host, recordCount) {
   const pointTable=host.getByRole('region',{name:'多样品同点强度'})
@@ -203,15 +203,12 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     await page.mouse.click(lockedBox.x+lockedBox.width*.25,lockedBox.y+lockedBox.height*.5,{button:'right'})
     const spectrumMenu=page.getByRole('menu',{name:'谱图菜单',exact:true})
     await spectrumMenu.waitFor()
-    assert.equal(await spectrumMenu.getByRole('menuitemcheckbox',{name:'显示分时',exact:true}).count(),0)
+    await assertViewerPlotMenu(spectrumMenu)
     assert.equal(await host.getByRole('button',{name:'查看分时明细',exact:true}).count(),0)
-    await spectrumMenu.getByRole('menuitem',{name:'查看原始帧',exact:true}).click()
-    dialog=host.getByRole('dialog',{name:'原始帧',exact:true})
-    await dialog.getByRole('button',{name:'显示原始帧',exact:true}).click()
-    await host.locator('.legacy-spectrum-banner').filter({hasText:'燃烧帧：[1]'}).waitFor()
-    await openViewerPlotAction(host,'查看原始帧')
-    await host.getByRole('dialog',{name:'原始帧',exact:true}).getByRole('button',{name:'返回区间均值',exact:true}).click();await settle(host)
+    await page.keyboard.press('Escape')
     await setViewerDisplayMode(host, 'single')
+    await assertViewerPlotMenu(await openViewerPlotMenu(host), true)
+    await page.keyboard.press('Escape')
     await host.getByRole('button',{name:'打印谱图',exact:true}).click()
     dialog=host.getByRole('dialog',{name:'显示与打印',exact:true})
     await dialog.getByLabel('CCD 打印内容').selectOption('grayscale,curve')
@@ -220,7 +217,7 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     await setViewerDisplayMode(host, 'multi')
     assert.equal(writes,count2)
     await hover(host,.25)
-    check(`${theme}: 谱图查看在原定位输入框定位，原始帧由谱图右键打开，通用查看隐藏分时`)
+    check(`${theme}: 谱图查看在原定位输入框定位，多样品菜单止于固定视图，全时单样品可显示分时`)
     await layout(host,`cmt-${theme}`)
     check(`${theme}: 无记录/曝光勾选框，整行单选与Ctrl叠加、锁定保护、曝光直接生效及同点原值联动`)
     await setViewerDisplayMode(host, 'single')

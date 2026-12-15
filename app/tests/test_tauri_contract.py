@@ -15,6 +15,8 @@ def test_tauri_minimal_capability_and_lifecycle_contract() -> None:
     sidecar = (APP_ROOT / "src-tauri" / "src" / "sidecar.rs").read_text(encoding="utf-8")
     assert "binaries/geospectrum-backend" in config["bundle"]["externalBin"]
     assert config["plugins"]["shell"]["open"] is True
+    assert config["plugins"]["updater"]["requireSignedVersion"] is True
+    assert not any(p.startswith("updater:") for p in capabilities["permissions"])
     assert "dialog:allow-open" in capabilities["permissions"]
     assert "shell:allow-execute" in capabilities["permissions"]
     assert capabilities["windows"] == ["main"]
@@ -28,4 +30,5 @@ def test_tauri_minimal_capability_and_lifecycle_contract() -> None:
     assert {name.strip() for name in handlers.group(1).split(',') if name.strip()} == {
         'runtime_config', 'retry_backend_start', 'save_export_file', 'select_backup_directory',
         'select_legacy_directory', 'select_legacy_files', 'select_sample_file',
+        'check_update', 'stage_update', 'finish_update', 'discard_update',
     }

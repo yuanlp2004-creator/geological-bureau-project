@@ -45,6 +45,7 @@ class SerialAcqAdapter:
         self.profile: dict[str, Any] | None = None
         self.session_id: str | None = None
         self._port: Any = None
+        self._port_failed = False
         self._control = threading.RLock()
         self._cancel = threading.Event()
         self._worker: threading.Thread | None = None
@@ -69,7 +70,7 @@ class SerialAcqAdapter:
     def connect(self, profile: dict[str, Any], *, correlation_id: str) -> DeviceEvent:
         with self._control:
             self._check_exit()
-            if self._port is not None:
+            if self._port is not None or self._stop_error is not None:
                 raise DeviceError("device_busy", "请先停止并断开当前设备", status_code=409)
             normalized = validate_profile(profile)
             if normalized["transport"] != "serial" or not normalized["enabled"]:
@@ -227,7 +228,12 @@ class SerialAcqAdapter:
 
     def _retry_end_command(self) -> None:
         self._notice('stop_waiting', '重试停止')
+        if self._port_failed:
+            # An earlier close itself failed. Never write through this handle.
+            self._close_port()
         if self._port is None:
+            # Use this session's normalized profile, never the currently
+            # selected device. A retry must not prepare or replay a capture.
             self._open_port()
             time.sleep(.1)  # uSioLink.Open
         # Bytes left over from the previous attempt cannot confirm this stop.
@@ -236,11 +242,22 @@ class SerialAcqAdapter:
         self._write(b"\x00")
         self._read_stop_response()
 
-    def _record_stop_failure(self, message: str, exc: Exception, correlation_id: str) -> DeviceError:
+    def _record_stop_failure(self, message: str, exc: Exception, correlation_id: str, *, retry: bool = False) -> DeviceError:
         response_error = exc.detail() if isinstance(exc, DeviceError) else {"message": str(exc)}
         self._stop_error = DeviceError("serial_stop_unconfirmed", message, status_code=409,
                                        details={"reason": str(exc), "response_error": response_error,
                                                 "correlation_id": correlation_id})
+        # A finite capture normally closes in disconnect(). A failed explicit
+        # stop retry exits before that step, so discard its broken handle here.
+        # Keep the stop error, the original profile and any usable port.
+        if ((self._continuous or retry) and self._port is not None
+                and isinstance(exc, (OSError, serial.SerialException))
+                and not isinstance(exc, (TimeoutError, BlockingIOError, serial.SerialTimeoutException))):
+            self._port_failed = True
+            try:
+                self._close_port()
+            except (OSError, serial.SerialException) as close_error:
+                self._stop_error.details["close_error"] = str(close_error)
         self._notice('stop_unconfirmed', '中止未确认', suffix=message, severity='error',
                      code=self._stop_error.code, response_error=response_error, correlation_id=correlation_id)
         return self._stop_error
@@ -513,7 +530,7 @@ class SerialAcqAdapter:
                 try:
                     self._retry_end_command()
                 except (DeviceError, OSError, ValueError, serial.SerialException) as exc:
-                    raise self._record_stop_failure("重试停止未收到完整回传", exc, correlation_id) from exc
+                    raise self._record_stop_failure("重试停止未收到完整回传", exc, correlation_id, retry=True) from exc
             self._stop_error = None
 
     def step_debug(self, *, correlation_id: str) -> DeviceEvent:
@@ -541,13 +558,23 @@ class SerialAcqAdapter:
                                message="真实采集已停止", details={"stop_confirmed": self._stop_confirmed,
                                "command_sent": self._command_sent, "physical_safe_state": "unverified"})
 
-    def _close_port(self) -> None:
+    def _close_port(self, *, retry_unused: bool = False) -> None:
         if self._port is not None:
-            self._port.close()
+            try:
+                self._port.close()
+            except (OSError, serial.SerialException):
+                # A handoff can fail before the first capture. Retry close on
+                # this same unused handle once, without any instrument command.
+                if not retry_unused or self._worker is not None or self._command_sent or self._stop_error:
+                    raise
+                self._port.close()
             self._port = None
+            self._port_failed = False
 
     def disconnect(self, *, correlation_id: str) -> DeviceEvent:
         if self._port is None and not (self._worker and self._worker.is_alive()):
+            if self._continuous and self._stop_error and self.state == AcquisitionState.ERROR:
+                raise self._stop_error
             self.state = AcquisitionState.IDLE
             self.session_id = None
             return DeviceEvent("disconnected", self.state, correlation_id=correlation_id,
@@ -557,7 +584,7 @@ class SerialAcqAdapter:
             event = self.stop_debug(correlation_id=correlation_id)
         finally:
             try:
-                self._close_port()
+                self._close_port(retry_unused=True)
             except (OSError, serial.SerialException) as exc:
                 raise DeviceError("serial_stop_unconfirmed", "无法确认串口已关闭，请检查设备状态",
                                   status_code=409) from exc
@@ -578,6 +605,8 @@ class SerialAcqAdapter:
 
 def monitor_capture(adapter: SerialAcqAdapter, advance: Callable[[], Any], fail: Callable[[str], Any]) -> None:
     """Persist serial captures independently of the current page/polling rate."""
+    capture_port = adapter._port
+
     def run() -> None:
         while True:
             cancelled = adapter._cancel.wait(.03)
@@ -597,10 +626,13 @@ def monitor_capture(adapter: SerialAcqAdapter, advance: Callable[[], Any], fail:
                 try:
                     fail(str(exc))
                 finally:
-                    # Also stops the reader if persistence itself fails.
-                    try:
-                        adapter.disconnect(correlation_id="serial-save-failure")
-                    except DeviceError:
-                        pass
+                    # A failed task may already be visible and an explicit stop
+                    # retry may own a new handle. Only clean up this capture.
+                    with adapter._control:
+                        if capture_port is not None and adapter._port is capture_port:
+                            try:
+                                adapter.disconnect(correlation_id="serial-save-failure")
+                            except DeviceError:
+                                pass
                 return
     threading.Thread(target=run, name="serial-capture-save", daemon=True).start()

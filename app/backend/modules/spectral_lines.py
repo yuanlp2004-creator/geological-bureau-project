@@ -18,6 +18,19 @@ from .methods.units import UNIT_POWERS, decimal_limit, unit_scale
 REFERENCE_BASELINE_ID = "reference-baseline"
 
 
+def standard_point_name(point: dict[str, Any], index: int) -> str:
+    return str(point.get("name") or f"S{index + 1}").strip()
+
+
+def method_standard_names(lines: list[dict[str, Any]]) -> set[str]:
+    # A disabled point still identifies a standard sample. Its active flag controls fitting.
+    return {
+        standard_point_name(point, index).casefold()
+        for line in lines if line.get("enabled") and line.get("line_type") == "analysis"
+        for index, point in enumerate(line.get("standard_points") or [])
+    }
+
+
 def method_exposure_mode(conditions: dict[str, Any], lines: list[dict[str, Any]]) -> str:
     mode = conditions.get('exposure_mode')
     if mode in ('simple_mean', 'line_interval'):
@@ -226,14 +239,21 @@ def detect_wavelength(
     actual_wavelength_nm: Any = None,
     scan_width_points: Any = 9,
     line_id: str | None = None,
+    new_line_angle_deg: float | None = None,
 ) -> dict[str, Any]:
     exposures = conditions.get('angle_exposures', [])
     if isinstance(exposures, list) and len(exposures) > 1:
         candidates = []
         for index, exposure in enumerate(exposures):
-            if not isinstance(exposure, dict) or not exposure.get('ccd_indices') or exposure.get('dispersion_calibration_id') is None:
+            if (not isinstance(exposure, dict) or not isinstance(exposure.get('ccd_indices'), list)
+                    or not exposure['ccd_indices'] or any(type(ccd) is not int for ccd in exposure['ccd_indices'])
+                    or type(exposure.get('dispersion_calibration_id')) not in (int, str)
+                    or type(exposure.get('angle_deg')) not in (int, float)
+                    or ('line_ids' in exposure and not isinstance(exposure['line_ids'], list))):
                 return {'detectable': False, 'reason_code': 'sample_turn_mapping_missing',
                         'message': '多转角方法缺少转角、CCD及色散标定的明确关联'}
+            if line_id is None and new_line_angle_deg is not None and exposure['angle_deg'] != new_line_angle_deg:
+                continue
             if line_id is not None and exposure.get('line_ids') is not None and str(line_id) not in map(str, exposure['line_ids']):
                 continue
             candidate = detect_wavelength(method_service, db, {**conditions, 'angle_exposures': [exposure],
@@ -416,7 +436,13 @@ def validate_spectral_lines(
             else None
         )
         if detection is not None and not detection["detectable"]:
-            errors.append(_issue(f"{prefix}.wavelength_nm", detection["reason_code"], detection["message"]))
+            code = detection['reason_code']
+            if code in ('sample_line_turn_ambiguous', 'sample_line_turn_missing'):
+                hint = '请选择唯一转角' if code == 'sample_line_turn_ambiguous' else '请核对归属转角的 CCD 和色散标定'
+                errors.append(_issue(f"angle_exposures.lines.{line.get('id')}", code,
+                                     f"{line.get('element', '')} {wave:g} nm 没有唯一可用的转角，{hint}"))
+            elif code != 'sample_turn_mapping_missing' or not any(issue['code'] == code for issue in errors):
+                errors.append(_issue(f"{prefix}.wavelength_nm", code, detection["message"]))
 
         if not isinstance(line.get("enabled"), bool):
             errors.append(_issue(f"{prefix}.enabled", "boolean_required", "启用状态必须是布尔值"))
@@ -583,6 +609,70 @@ def validate_spectral_lines(
     return errors
 
 
+def bind_new_line(conditions: dict, line_id: str, angle: float | None) -> None:
+    if angle is None:
+        return
+    turns = conditions.get('angle_exposures', [])
+    targets = [turn for turn in turns if turn.get('angle_deg') == angle]
+    if len(turns) < 2 or len(targets) != 1 or not all(isinstance(turn.get('line_ids'), list) for turn in turns):
+        raise MethodDomainError('sample_turn_lines_invalid', '请先在方法条件中为各转角分配谱线并保存', fields=['angle_exposures'])
+    targets[0]['line_ids'].append(line_id)
+
+
+def apply_line_input(
+    lines: list[dict[str, Any]], line_id: str | None, value: SpectralLineInput,
+) -> tuple[str, str, dict[str, Any]]:
+    """Apply one editor input in memory. The caller validates the final method and owns the transaction."""
+    if line_id is None:
+        if value.line_type == "baseline":
+            raise MethodDomainError(
+                "reference_baseline_exists", "参考基线由方法条件维护，不能重复新增", fields=["line_type"]
+            )
+        if len(lines) >= MAX_LINE_COUNT:
+            raise MethodDomainError("line_limit_exceeded", "每个方法最多保存 300 条谱线", fields=["lines"])
+        line = value.model_dump(mode="json")
+        line.update(id=uuid.uuid4().hex, order=len(lines), reference_baseline=False)
+        if line["actual_wavelength_nm"] is None:
+            line["actual_wavelength_nm"] = line["wavelength_nm"]
+        lines.append(line)
+        return "spectral_line.create", line["id"], {"line_type": line["line_type"], "wavelength_nm": line["wavelength_nm"]}
+
+    index = next((index for index, line in enumerate(lines) if line.get("id") == line_id), None)
+    if line_id == REFERENCE_BASELINE_ID or value.line_type == "baseline" or (
+        index is not None and lines[index].get("line_type") == "baseline"
+    ):
+        raise MethodDomainError(
+            "reference_baseline_readonly", "参考基线请在方法条件中维护", fields=["line_type"], status_code=409
+        )
+    if index is None:
+        raise MethodDomainError("spectral_line_not_found", "谱线不存在", status_code=404)
+    previous = lines[index]
+    replacement = value.model_dump(mode="json")
+    previous_points = {point["name"]: point for point in previous.get("standard_points", [])}
+    kept_names = {point["name"] for point in replacement["standard_points"]}
+    removed = [old for name, old in previous_points.items() if name not in kept_names]
+    old_unit, new_unit = previous.get("unit", ""), replacement.get("unit", "")
+    compatible = old_unit == new_unit or old_unit in UNIT_POWERS and new_unit in UNIT_POWERS
+    for point in replacement["standard_points"]:
+        old = previous_points.get(point["name"])
+        # 改名时编辑器会原样带回旧强度。只追溯已消失的旧点，保留新录入的强度。
+        sources = [old] if old else [
+            candidate for candidate in removed
+            if candidate.get("original_intensity") == point["original_intensity"]
+            and candidate.get("adjusted_intensity") == point["adjusted_intensity"]
+        ]
+        if sources and not any(compatible and abs(
+            float(source["value"]) * unit_scale(old_unit) - float(point["value"]) * unit_scale(new_unit)
+        ) <= STANDARD_VALUE_TOLERANCE for source in sources):
+            point.update(original_intensity=None, adjusted_intensity=None, intensity_valid=False)
+    replacement.update(id=line_id, order=previous["order"], reference_baseline=False)
+    if replacement["actual_wavelength_nm"] is None:
+        replacement["actual_wavelength_nm"] = replacement["wavelength_nm"]
+    lines[index] = replacement
+    action = "spectral_line.toggle" if previous.get("enabled") != replacement.get("enabled") else "spectral_line.update"
+    return action, line_id, {"enabled": replacement["enabled"], "wavelength_nm": replacement["wavelength_nm"]}
+
+
 class SpectralLineService:
     def __init__(self, database: Database):
         self.database = database
@@ -683,81 +773,29 @@ class SpectralLineService:
 
     def detect(
         self, method_id: int, wavelength_nm: float, actual_wavelength_nm: float | None, scan_width_points: int,
-        line_id: str | None = None,
+        line_id: str | None = None, new_line_angle_deg: float | None = None,
     ) -> dict[str, Any]:
         with self.database.read() as db:
             _, payload = self._payload(db, method_id)
             if line_id is not None and not any(str(line['id']) == line_id for line in payload['lines']):
                 raise MethodDomainError('line_not_found', '当前方法中不存在该谱线', fields=['line_id'], status_code=404)
             return detect_wavelength(
-                self.methods, db, payload.get("conditions", {}), wavelength_nm, actual_wavelength_nm, scan_width_points, line_id
+                self.methods, db, payload.get("conditions", {}), wavelength_nm, actual_wavelength_nm, scan_width_points,
+                line_id, new_line_angle_deg
             )
 
     def create(self, method_id: int, value: SpectralLineInput, actor_user_id: int) -> dict[str, Any]:
-        if value.line_type == "baseline":
-            raise MethodDomainError(
-                "reference_baseline_exists", "参考基线由方法条件维护，不能重复新增", fields=["line_type"]
-            )
         with self.database.write() as db:
             row, payload = self._payload(db, method_id)
-            lines = payload["lines"]
-            if len(lines) >= MAX_LINE_COUNT:
-                raise MethodDomainError("line_limit_exceeded", "每个方法最多保存 300 条谱线", fields=["lines"])
-            line = value.model_dump(mode="json")
-            line["id"] = uuid.uuid4().hex
-            line["order"] = len(lines)
-            if line["actual_wavelength_nm"] is None:
-                line["actual_wavelength_nm"] = line["wavelength_nm"]
-            line["reference_baseline"] = False
-            payload["lines"] = [*lines, line]
-            return self._commit(
-                db,
-                row,
-                payload,
-                actor_user_id,
-                "spectral_line.create",
-                line["id"],
-                {"line_type": line["line_type"], "wavelength_nm": line["wavelength_nm"]},
-            )
+            edit = apply_line_input(payload["lines"], None, value)
+            bind_new_line(payload['conditions'], edit[1], value.new_line_angle_deg)
+            return self._commit(db, row, payload, actor_user_id, *edit)
 
     def update(self, method_id: int, line_id: str, value: SpectralLineInput, actor_user_id: int) -> dict[str, Any]:
-        if line_id == REFERENCE_BASELINE_ID or value.line_type == "baseline":
-            raise MethodDomainError(
-                "reference_baseline_readonly", "参考基线请在方法条件中维护", fields=["line_type"], status_code=409
-            )
         with self.database.write() as db:
             row, payload = self._payload(db, method_id)
-            index = next((index for index, line in enumerate(payload["lines"]) if line.get("id") == line_id), None)
-            if index is None:
-                raise MethodDomainError("spectral_line_not_found", "谱线不存在", status_code=404)
-            previous = payload["lines"][index]
-            replacement = value.model_dump(mode="json")
-            previous_points = {point['name']: point for point in previous.get('standard_points', [])}
-            for point in replacement.get('standard_points', []):
-                old = previous_points.get(point['name'])
-                old_unit, new_unit = previous.get('unit', ''), replacement.get('unit', '')
-                compatible = old_unit == new_unit or old_unit in UNIT_POWERS and new_unit in UNIT_POWERS
-                difference = abs(float(old['value']) * unit_scale(old_unit) - float(point['value']) * unit_scale(new_unit)) if old else 0
-                if old and (not compatible or difference > STANDARD_VALUE_TOLERANCE):
-                    point.update({'original_intensity': None, 'adjusted_intensity': None, 'intensity_valid': False})
-            replacement.update({"id": line_id, "order": previous["order"], "reference_baseline": False})
-            if replacement["actual_wavelength_nm"] is None:
-                replacement["actual_wavelength_nm"] = replacement["wavelength_nm"]
-            payload["lines"][index] = replacement
-            action = (
-                "spectral_line.toggle"
-                if previous.get("enabled") != replacement.get("enabled")
-                else "spectral_line.update"
-            )
-            return self._commit(
-                db,
-                row,
-                payload,
-                actor_user_id,
-                action,
-                line_id,
-                {"enabled": replacement["enabled"], "wavelength_nm": replacement["wavelength_nm"]},
-            )
+            edit = apply_line_input(payload["lines"], line_id, value)
+            return self._commit(db, row, payload, actor_user_id, *edit)
 
     def delete(self, method_id: int, line_id: str, actor_user_id: int) -> dict[str, Any]:
         if line_id == REFERENCE_BASELINE_ID:
@@ -783,6 +821,9 @@ class SpectralLineService:
                     status_code=409,
                 )
             payload["lines"] = [line for line in payload["lines"] if line.get("id") != line_id]
+            for turn in payload['conditions'].get('angle_exposures', []):
+                if isinstance(turn.get('line_ids'), list) and line_id in turn['line_ids']:
+                    turn['line_ids'].remove(line_id)
             return self._commit(
                 db,
                 row,

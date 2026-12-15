@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { call, navigate } from './contract_browser_support.mjs'
-import { openViewerFiles, openViewerPlotAction, selectViewerFile, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
+import { openViewerFiles, openViewerPlotMenu, selectViewerFile, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 // Exercises the actual buttons and populated windows in a synthetic database.
 export async function checkDialogLayouts(page, fixture, result, output) {
@@ -137,9 +137,10 @@ export async function checkDialogLayouts(page, fixture, result, output) {
   assert.equal(await button(host, '参考校正设置').count(), 0)
   await selectViewerFile(host, `task:${fixture.source_task_id}`)
   await waitForSpectrumInk(host)
-  await openViewerPlotAction(host, '查看原始帧')
-  dialog = page.getByRole('dialog', { name: '原始帧', exact: true })
-  await audit(dialog, 'viewer-原始帧'); await dismiss(dialog)
+  const plotMenu = await openViewerPlotMenu(host)
+  assert.equal(await plotMenu.getByText('查看原始帧', { exact: true }).count(), 0)
+  await page.keyboard.press('Escape')
+  await plotMenu.waitFor({ state: 'hidden' })
 
   host = await go('evaporation-curves', null, '[data-testid="evaporation-spectrum-page"]')
   await button(host, '打印谱图').click()

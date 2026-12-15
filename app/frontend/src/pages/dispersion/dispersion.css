@@ -1,6 +1,11 @@
 .dispersion-page {
   gap: 18px;
 }
+/* The curve viewer can be shorter than the capture desk with the log fully open. */
+:root .app-shell .dispersion-curve-monitor .legacy-peak-plot,
+:root .app-shell .dispersion-curve-monitor .legacy-peak-plot > .spectrum-plot-stage {
+  min-height: 0;
+}
 :root .app-shell .dispersion-page[data-view='curve'] .legacy-view-top input[data-observation-input] {
   width: 112px;
 }

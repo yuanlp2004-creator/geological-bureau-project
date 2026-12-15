@@ -89,7 +89,7 @@ export async function checkSettingsCleanup(page, result, output) {
     const screen = page.getByLabel('屏幕宽度（cm）', { exact: true })
     await screen.fill('51')
     await page.getByRole('button', { name: '保存设备参数', exact: true }).click()
-    await page.getByText('设备参数已保存，重新连接设备后使用新参数', { exact: true }).waitFor()
+    await page.getByText('屏幕参数已保存', { exact: true }).waitFor()
     const afterScreen = await call(page, '/api/v1/settings')
     assert.equal(afterScreen.display.screen_width_mm, 510)
     assert.deepEqual(afterScreen.analysis, afterAnalysis.analysis)

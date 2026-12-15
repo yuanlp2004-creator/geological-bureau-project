@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { StepForward } from 'lucide-react'
 import { SpectroscopyIcon } from '../../components/SpectroscopyIcon'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
@@ -13,7 +13,7 @@ import './capture-operation-layout.css'
 type Command = { run: () => unknown; enabled: boolean; disabledReason?: string }
 type Props = SpectroscopyStatusInput & {
   className: string; name?: string
-  start: Command; preheat: Command; pause: Command; resume: Command; stop: Command; finish?: Command
+  start: Command; preheat: Command; pause: Command; resume: Command; stop: Command & { required?: boolean }; finish?: Command
   records?: ReactNode; leadingActions?: ReactNode; lineBar?: ReactNode; topActions?: ReactNode; inputToolbar?: ReactNode; sampleInput?: ReactNode
   leadingLabel?: string; recordTitle?: string; recordChoices?: { value: string; name: string; disabled?: boolean }[]
   recordValue?: string; onRecordChoose?: (value: string) => void; recordDisabled?: boolean; repeats?: number
@@ -37,36 +37,66 @@ const commandShortcuts = { start: 'Alt+I', preheat: 'Alt+B', stop: 'Alt+S', fini
 /** Keep the legacy operation order inside the modern application shell. */
 export function SpectroscopyConsole(props: Props) {
   const [leftOpen, setLeftOpen] = useState(true)
-  const [rightOpen, setRightOpen] = useState(true)
+  const [rightExpanded, setRightExpanded] = useState(true)
   const [detailDock, setDetailDock] = useState<HTMLElement | null>(null)
   const menu = useContextMenu<'caption' | 'capture'>()
   const [captureLocked, setCaptureLocked] = useState(false)
   const captureButton = useRef<HTMLButtonElement>(null)
   const commandGroup = useRef<HTMLDivElement>(null)
-  useButtonShortcuts(commandGroup, Boolean(props.commandShortcuts && rightOpen))
-  useEffect(() => {
-    if (captureLocked && props.start.enabled && rightOpen && document.activeElement === document.body) {
-      captureButton.current?.focus({ preventScroll: true })
-    }
-  }, [captureLocked, props.start.enabled, rightOpen])
   const resolved = resolveSpectroscopyStatus(props)
   const running = Boolean(props.status && ['countdown', 'pre_excitation', 'burn', 'dark', 'paused', 'stopping'].includes(props.status))
+  const keepControls = running || resolved.key === 'positioning' || props.status === 'between_repeats'
+    || props.stop.enabled || Boolean(props.stop.required)
+  const rightOpen = rightExpanded || keepControls
+  const shortcutsActive = Boolean(props.commandShortcuts && rightOpen && !menu.target)
+  useButtonShortcuts(commandGroup, shortcutsActive)
+  useLayoutEffect(() => {
+    const group = commandGroup.current
+    const viewport = group?.closest('.page-scroll-region')
+    if (!props.commandShortcuts || !rightOpen || !group || !viewport) return
+    // The message pane can take up half the window. Reveal the controls only
+    // when their area changes, without stealing focus or overriding manual scrolling.
+    const observer = new ResizeObserver(() => {
+      if (!group.getClientRects().length || document.querySelector('dialog[open], [aria-modal="true"]')) return
+      const buttons = group.getBoundingClientRect()
+      const visible = viewport.getBoundingClientRect()
+      if (buttons.bottom > visible.bottom || buttons.top < visible.top) {
+        group.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+      }
+    })
+    observer.observe(viewport)
+    observer.observe(group)
+    return () => observer.disconnect()
+  }, [props.commandShortcuts, rightOpen, keepControls])
+  useEffect(() => {
+    if (captureLocked && props.start.enabled && shortcutsActive && document.activeElement === document.body
+      && !document.querySelector('dialog[open], [aria-modal="true"]')) {
+      captureButton.current?.focus({ preventScroll: true })
+    }
+  }, [captureLocked, props.start.enabled, shortcutsActive])
   const paused = props.status === 'paused'
   const transport = paused ? props.resume : props.pause
-  const canUseRightDock = rightOpen && !running && props.status !== 'between_repeats'
+  const canUseRightDock = rightOpen && !keepControls
   const finish = props.finish ?? { run: () => {}, enabled: false }
   const label = props.bandTitle ?? (props.recordTitle === '色散谱带名' ? '色散数据' : props.recordTitle === '蒸发谱带名' ? '蒸发数据' : '样品')
   const command = (text: string, value: Command, kind: keyof typeof commandIcons | 'single-turn') => {
     const lockable = kind === 'start' && props.showRepeats !== false
-    const shortcut = props.commandShortcuts && kind !== 'single-turn' ? commandShortcuts[kind] : undefined
+    const shortcut = shortcutsActive && kind !== 'single-turn' ? commandShortcuts[kind] : undefined
+    const description = !value.enabled && value.disabledReason ? value.disabledReason :
+      lockable && captureLocked ? '已锁定键盘焦点，按 Esc 解除锁定' : undefined
     return <button type="button" ref={lockable ? captureButton : undefined} aria-label={text}
       data-command={kind} aria-keyshortcuts={shortcut}
-      aria-description={!value.enabled && value.disabledReason ? value.disabledReason :
-        lockable && captureLocked ? '已锁定键盘焦点，按 Esc 解除锁定' : undefined}
+      aria-description={description}
       onContextMenu={lockable ? event => menu.open(event, 'capture') : undefined}
-      onKeyDown={lockable ? event => { if (event.key === 'Escape') setCaptureLocked(false) } : undefined}
-      title={text}
-      disabled={!value.enabled} onClick={() => { menu.close(); void value.run() }}>
+      onKeyDown={event => {
+        if (lockable && event.key === 'Escape') setCaptureLocked(false)
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+      }}
+      title={description ? `${text}\n${description}` : text}
+      disabled={!value.enabled} onClick={event => {
+        if (event.currentTarget.closest('[hidden], [inert], [aria-hidden="true"]')) return
+        menu.close(); void value.run()
+      }}>
       {kind === 'single-turn' ? <StepForward className="capture-command-icon" size={16} strokeWidth={1.75} aria-hidden="true" />
         : <SpectroscopyIcon name={commandIcons[kind]} />}<span>{text}</span>
     </button>
@@ -94,7 +124,7 @@ export function SpectroscopyConsole(props: Props) {
       <span className="capture-caption-status state-chip" data-capture-status={resolved.key} data-tone={resolved.tone}
         title={resolved.detail || resolved.label}>{resolved.label}</span>
       {props.turnPages}
-      {(!leftOpen || !rightOpen) && <button type="button" className="capture-restore-panels" onClick={() => { setLeftOpen(true); setRightOpen(true) }}>恢复面板</button>}
+      {(!leftOpen || !rightOpen) && <button type="button" className="capture-restore-panels" onClick={() => { setLeftOpen(true); setRightExpanded(true) }}>恢复面板</button>}
     </header>
     {toolbar}
     {props.monitoring}
@@ -106,7 +136,8 @@ export function SpectroscopyConsole(props: Props) {
         {props.children(canUseRightDock ? detailDock : null)}
       </div></div>
       <aside className="spectroscopy-operator spectrum-point-rail" ref={setDetailDock} hidden={!rightOpen} aria-label="摄谱输入与控制">
-        <header className="legacy-dock-caption"><h2>摄谱窗口</h2><button type="button" className="legacy-dock-close" aria-label="隐藏摄谱窗口" onClick={() => setRightOpen(false)}>×</button></header>
+        <header className="legacy-dock-caption"><h2>摄谱窗口</h2><button type="button" className="legacy-dock-close" aria-label="隐藏摄谱窗口"
+          disabled={keepControls} title={keepControls ? '摄谱或停机处理期间不能隐藏窗口' : undefined} onClick={() => setRightExpanded(false)}>×</button></header>
         <div className="spectroscopy-input-toolbar" aria-label="样号输入工具">{props.inputToolbar ?? <>
           <SampleInputToolButton icon="input-samples" label="录入样品编号" disabled />
           <SampleInputToolButton icon="insert-sample" label="插入样品" disabled />
@@ -141,7 +172,7 @@ export function SpectroscopyConsole(props: Props) {
     </div>
     {menu.target && <ContextMenu target={menu.target} close={menu.close} label={menu.target.data === 'caption' ? '工作台菜单' : '摄谱按钮菜单'}
       groups={menu.target.data === 'caption' ? [[
-        { label: '恢复样品表与摄谱窗口', run: () => { setLeftOpen(true); setRightOpen(true) } },
+        { label: '恢复样品表与摄谱窗口', run: () => { setLeftOpen(true); setRightExpanded(true) } },
         { label: '返回任务列表', disabled: !finish.enabled, run: () => void finish.run() }
       ]] : [[{ label: captureLocked ? '解除锁定' : '锁定按钮', run: () => setCaptureLocked(value => !value) }]]} />}
   </section>

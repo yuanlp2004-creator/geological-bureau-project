@@ -101,8 +101,13 @@ class CaptureObservation:
             if interval is not None:
                 band = next((row for row in band_rows(self.db, sample['id']) if row['ccd_index'] == ccd
                              and row.get('turn_index', self.turn_index) == self.turn_index), None)
-                if not band or band['storage_mode'] != 'full_interval':
+                if not band:
                     raise AcquisitionError('acquisition_observation_interval_unavailable', '当前谱带没有保留分时帧')
+                if band['storage_mode'] == 'averaged':
+                    burns, darks = self.service.repository.completed_exposure_frames(self.db, self.task, sample, band)
+                    start, end = interval
+                    return {'points': self.service.measurement_interval(self.task, burns[start - 1:end], darks),
+                            'sample_id': sample['id'], 'turn_index': self.turn_index, 'ccd_index': ccd}
             return self.service.interval_band(self.db, sample['id'], ccd, interval,
                                               turn_index=self.frame_turn, allow_single_frame=True)
         elif self.task['sample_kind'] == 'preheat' and self.task['status'] == 'completed':

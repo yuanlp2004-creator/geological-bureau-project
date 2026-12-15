@@ -17,6 +17,7 @@ from backend.config import AppConfig
 from backend.db import Database, utc_now
 from backend.modules.acquisition import AcquisitionService
 from backend.modules.analysis import AnalysisError, AnalysisService, evaluate_curve, fit_curve, repeat_statistics
+from backend.modules.analysis.curve_range import curve_range_status
 from backend.modules.methods import MethodService
 
 
@@ -413,6 +414,55 @@ def test_legacy_standard_list_matches_screenshot_and_uses_raw_fit(tmp_path: Path
     assert after["diagnostics"]["points"][-1]["calculated_value"] > 1000
     assert after["chart"][-1]["value"] > 1000
     assert evaluate_curve(after["fit"], 200, "logarithmic") == pytest.approx(1000, rel=1e-6)
+
+
+def test_range_diagnostics_follow_legacy_single_precision_and_preserve_values():
+    # An unconstrained least-squares line need not pass through its last standard.
+    fit = fit_curve([1, 2, 3, 4], [1, 3, 5, 5.1], "linear", "logarithmic",
+                    calculation_profile="legacy_2_0_2")
+    def check(x):
+        y = evaluate_curve(fit, x, "logarithmic")
+        return y, curve_range_status(fit, x, "logarithmic", y)
+
+    at_end, end = check(4)
+    assert at_end > 5.1
+    assert end["range_status"] == "within" and end["content_status"] == "above"
+    assert not end["range_limited"]
+    # More than one Single ULP but less than the former blanket tolerance.
+    above, upper = check(4.000002)
+    assert above == pytest.approx(5.1)
+    assert upper["range_status"] == "above" and upper["range_limited"]
+    assert upper["content_status"] == "within" and "封顶" in upper["range_label"]
+    assert upper["range_min"] == pytest.approx(1) and upper["range_max"] == pytest.approx(4)
+    _, lower = check(0.2)
+    assert lower["range_status"] == "below" and not lower["range_limited"]
+    modern = fit_curve([1, 2, 3, 4], [1, 2, 3, 4], "linear")
+    extrapolated = evaluate_curve(modern, 8)
+    flags = curve_range_status(modern, 8, "normal", extrapolated)
+    assert extrapolated == pytest.approx(8)
+    assert flags["range_status"] == "above" and not flags["range_limited"]
+
+
+def test_saved_curve_limits_follow_results_to_report_reader(tmp_path):
+    from backend.modules.analysis.report_inputs import AnalysisReportReader
+    database = Database(tmp_path / "range.sqlite3")
+    run_id, _ = _seed_completed_run(database, calculation_profile="legacy_2_0_2", sample_specs={
+        "S1": [1.], "S2": [2.], "S3": [3.], "S4": [4.], "N1": [8.],
+    })
+    service = Runtime(AppConfig(data_dir=tmp_path), database=database).analysis_service()
+    service.build_quality(run_id)
+    fitted = service.fit_standard_curve(run_id, "L1", {"reason": "复核封顶"})
+    curve = fitted["curves"]["lines"][0]["snapshots"][-1]
+    preview = curve["diagnostics"]["sample_preview"][0]
+    assert preview["range_limited"] and preview["calculated_value"] == pytest.approx(14)
+    service.publish_standard_curve(run_id, "L1", curve["id"], "发布范围测试")
+    curves = service.merge_results(run_id, "合并范围测试")["curves"]
+    result = next(row for row in curves["results"] if not row["is_standard"])
+    merged = curves["merges"][-1]["results"][0]["values"][0]
+    with database.read() as db:
+        report = AnalysisReportReader(db, MethodService(database)).latest_results(run_id).rows()
+    for row in [preview, result, merged, report[0]["values"][0]]:
+        assert row["range_status"] == "above" and row["range_label"] == "超上限·封顶"
 
 
 def test_s17_repeat_statistics_boundaries() -> None:

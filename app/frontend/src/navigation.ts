@@ -75,6 +75,17 @@ function currentMethodUsesFullInterval(currentMethod: CurrentMethodState | null)
   return conditions?.angle_exposures?.some((exposure) => exposure.storage_mode === 'full_interval') === true
 }
 
+/** Restore controls for a running device without starting a new operation. */
+export function deviceControlEntry(entries: NavigationEntry[], permissions: string[], owner: string | null) {
+  if (owner === 'alignment' && permissions.includes('devices.execute'))
+    return entries.find(item => item.page === 'acquisition' && item.view === 'alignment')
+  if (owner === 'dispersion' && permissions.includes('dispersion.execute'))
+    return entries.find(item => item.page === 'dispersion' && !item.view)
+  if ((owner === 'sample-acquisition' || owner === 'evaporation-acquisition') && permissions.includes('acquisition.execute'))
+    return entries.find(item => item.page === owner && !item.view)
+  return undefined
+}
+
 function currentMethodUnavailableReason(currentMethod: CurrentMethodState | null): string | null {
   if (currentMethod?.method_id == null) return '请先选择已发布的当前方法'
   if (currentMethod.status !== 'active' || currentMethod.action_state !== 'idle') {

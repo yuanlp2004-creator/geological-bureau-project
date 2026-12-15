@@ -104,5 +104,13 @@ def test_capture_observation_uses_current_band_and_preserves_saved_records(tmp_p
                 break
             sample = service.step(sample['id'], single_repeat=True)
         assert sample['status'] == 'completed'
-        assert get(task_id, 'band', turn_index=1, repeat_index=0, ccd_index=0, start=1, end=1).status_code == 422
-        assert get(task_id, 'band', turn_index=0, repeat_index=0, ccd_index=0, start=1, end=1).status_code == 200
+        completed = service.spectrum_snapshot(sample['samples'][0]['id'], include_frames=True)
+        # The same CCD contributes to both angles. The newly editable mean must use its own frames.
+        for turn_index in (0, 1):
+            rows = [r for r in completed['frames'] if r['turn_index'] == turn_index and r['ccd_index'] == 0]
+            burns = [row['points'] for row in rows if row['phase'] == 'burn' and row['frame_index'] == 0]
+            darks = [row['points'] for row in rows if row['phase'] == 'dark']
+            assert len(burns) == len(darks) == 1
+            first_frame = get(task_id, 'band', turn_index=turn_index, repeat_index=0, ccd_index=0, start=1, end=1)
+            assert first_frame.raise_for_status().json()['points'] == service.measurement_interval(completed['sample'], burns, darks)
+        assert get(task_id, 'band', turn_index=2, repeat_index=0, ccd_index=0, start=1, end=1).status_code == 422

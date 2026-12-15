@@ -49,7 +49,7 @@ def _table(model: dict[str, Any]) -> list[list[Any]]:
     return [list(row) for row in zip(*table)] if model.get('arrangement')=='exchange' else table
 
 
-def _encode_table(table: list[list[Any]], fmt: str) -> tuple[bytes, str, str]:
+def _encode_table(table: list[list[Any]], fmt: str, *, wrap_results: bool = False) -> tuple[bytes, str, str]:
     if fmt in {"txt", "csv"}:
         stream = io.StringIO(newline="")
         csv.writer(stream, delimiter="\t" if fmt == "txt" else ",", lineterminator="\n").writerows(table)
@@ -63,10 +63,14 @@ def _encode_table(table: list[list[Any]], fmt: str) -> tuple[bytes, str, str]:
         '<?mso-application progid="Excel.Sheet"?>',
         (
             '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
-            'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet '
-            'ss:Name="Report"><Table>'
+            'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'
         ),
     ]
+    if wrap_results:
+        parts.append('<Styles><Style ss:ID="Default" ss:Name="Normal"><Alignment ss:Vertical="Top" '
+                     'ss:WrapText="1"/></Style></Styles>')
+    width = ' ss:DefaultColumnWidth="150"' if wrap_results else ''
+    parts.append(f'<Worksheet ss:Name="Report"><Table{width}>')
     for row in table:
         parts.append(
             "<Row>"
@@ -94,6 +98,9 @@ def _page_tables(report: dict[str, Any]) -> list[list[list[Any]]]:
     width=paper[1] if printing.get('orientation','portrait')=='landscape' else paper[0]
     width-=float(printing.get('margin_left_mm',12))+float(printing.get('margin_right_mm',12))
     minimum=max(12,float(printing.get('font_size_pt',9))*25.4/72*2.5+2)
+    if any(row.get("range_label") for row in report["model"]["rows"]):
+        # Keep the range warning readable in both matrix orientations, including PDF cell padding.
+        minimum = max(minimum, (8 * float(printing.get("font_size_pt", 9)) + 12) / mm)
     cols=min(cols,max(1,int((width-min(35,width/3))/minimum)))
     return [[[table[0][0],*table[0][column:column+cols]],
              *[[row[0],*row[column:column+cols]] for row in table[offset:offset+rows]]]
@@ -129,13 +136,26 @@ def _pdf(report: dict[str, Any]) -> tuple[bytes, int]:
         pdf.drawString(margins[0],size[1]-margins[2]-11*mm,_report_time(report))
         pdf.setFont(font,7)
         pdf.drawString(margins[0],margins[3],f"GeoSpectrum · 第{count}页 · SHA-256 {report['model_sha256']}")
+    flagged = {row["display_value"]: row["range_label"] for row in report["model"]["rows"] if row.get("range_label")}
+    # Prefer wrapping at the space before a number, so a scientific exponent stays with its mantissa.
+    flagged_style = ParagraphStyle("flagged", parent=body, wordWrap="LTR")
+
+    def cell(value):
+        if value in flagged:
+            label = flagged[value]
+            return Paragraph(_xml(label) + "<br/>" + _xml(value[len(label):]), flagged_style)
+        return Paragraph(_xml(value), body)
+
     story=[]
     for index,rows in enumerate(_page_tables(report)):
         if index:story.append(PageBreak())
         if report['model'].get('provenance_note'):story.extend([Paragraph(_xml(report['model']['provenance_note']),body),Spacer(1,4*mm)])
-        values=[[Paragraph(_xml(value),body) for value in row] for row in rows]
+        values=[[cell(value) for value in row] for row in rows]
         width=size[0]-margins[0]-margins[1]
         first=min(35*mm,width/3);columns=[first]+[(width-first)/max(1,len(rows[0])-1)]*(len(rows[0])-1)
+        if flagged and report["model"].get("table_layout") != "legacy_matrix":
+            weights = {"element": 0.7, "unit": 0.7, "calculated_value": 1.6}
+            columns = [w * weights.get(key, 1) for key, w in zip(report["model"]["columns"], columns)]
         table=Table(values,colWidths=columns,repeatRows=1,hAlign='LEFT')
         table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#eaf1f3')),('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBELOW',(0,0),(-1,-1),.3,colors.HexColor('#dfe7eb')),('TOPPADDING',(0,0),(-1,-1),3),('BOTTOMPADDING',(0,0),(-1,-1),3)]))
         story.append(table)

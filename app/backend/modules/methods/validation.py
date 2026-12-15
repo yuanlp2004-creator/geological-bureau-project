@@ -163,6 +163,24 @@ class MethodValidator:
                     add(f"{prefix}.angle_deg", "angle_duplicate", "同一转角只能配置一次")
                 else:
                     seen_angles.add(float(angle))
+                if len(exposures) > 1:
+                    ccds = exposure.get('ccd_indices')
+                    label = f'第 {index + 1} 个转角'
+                    if not isinstance(ccds, list) or not ccds:
+                        add(f'{prefix}.ccd_indices', 'sample_turn_mapping_missing', f'请为{label}选择 CCD')
+                    elif (any(type(ccd) is not int or ccd not in selected_ccds for ccd in ccds)
+                          or len(set(ccds)) != len(ccds)):
+                        add(f'{prefix}.ccd_indices', 'sample_turn_ccds_invalid', f'{label}只能选择已启用的 CCD，且不能重复')
+                    ref = exposure.get('dispersion_calibration_id')
+                    calibration = self.repository._dispersion(db, ref) if type(ref) in (int, str) else None
+                    if calibration is None or not layout or calibration['ccd_layout_id'] != layout['id']:
+                        add(f'{prefix}.dispersion_calibration_id', 'sample_turn_calibration_invalid',
+                            f'请为{label}选择当前 CCD 布局下已启用的色散标定')
+                    if 'line_ids' in exposure:
+                        ids = exposure['line_ids']
+                        if (not isinstance(ids, list) or not ids or any(not isinstance(key, str) or not key for key in ids)
+                                or len(ids) != len(set(ids))):
+                            add(f'{prefix}.line_ids', 'sample_turn_lines_invalid', f'请为{label}分配不重复的谱线')
                 if exposure.get("storage_mode") not in {"averaged", "full_interval"}:
                     add(
                         f"{prefix}.storage_mode",

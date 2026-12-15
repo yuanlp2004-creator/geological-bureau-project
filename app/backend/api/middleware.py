@@ -41,7 +41,10 @@ async def require_process_key(request: Request, call_next):
     recovery = runtime.sidecar_recovery
     if recovery is None or request.method in {"GET", "HEAD", "OPTIONS"}:
         return await call_next(request)
-    recovery.begin_request()
+    if not recovery.begin_request():
+        return JSONResponse(status_code=409, content={
+            "detail": {"code": "update_in_progress", "message": "正在退出并安装更新"}
+        })
     try:
         return await call_next(request)
     finally:

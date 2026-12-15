@@ -41,7 +41,8 @@ def operator_calibration(client, run_url, headers=None, sample_position=0):
 
 def _seed(
     database: Database, *, flat_gaussian: bool = False, complete_conditions: bool = False,
-    copper_standards: list[dict] | None = None,
+    copper_standards: list[dict] | None = None, internal_peak: float = 600.0,
+    sample_names: tuple[str, ...] = ("S16-A", "S16-B"),
 ) -> tuple[int, list[int]]:
     database.initialize()
     with database.write() as db:
@@ -193,7 +194,7 @@ def _seed(
             (method_id, json.dumps(payload, ensure_ascii=False, separators=(",", ":")), now),
         ).lastrowid
         sample_ids: list[int] = []
-        for sample_index, sample_name in enumerate(("S16-A", "S16-B")):
+        for sample_index, sample_name in enumerate(sample_names):
             task_id = db.execute(
                 (
                     "INSERT INTO acquisition_tasks(task_kind, name, status, device_profile_id, "
@@ -221,7 +222,7 @@ def _seed(
             amplitudes = {
                 "reference-baseline": 1200.0,
                 "AL": 700.0,
-                "IS": 600.0,
+                "IS": internal_peak,
                 "A-none": 800.0,
                 "A-background": 1000.0,
             }
@@ -479,6 +480,47 @@ def test_s16_independent_gaussian_cross_check_and_legacy_peak_boundaries() -> No
     )
 
 
+def test_early_snapshot_band_references_are_checked_without_rewriting_history(tmp_path: Path) -> None:
+    from backend.main import create_app
+    from backend.modules.analysis.serialization import _json, _sha
+
+    app = create_app(AppConfig(data_dir=tmp_path))
+    runtime = app.state.runtime
+    with TestClient(app) as client:
+        credentials = {"username": "operator", "password": "correct-horse"}
+        client.post("/api/v1/auth/bootstrap", json=credentials).raise_for_status()
+        token = client.post("/api/v1/auth/login", json=credentials).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        _, ids = _seed(runtime.database)
+        run = runtime.analysis_service().create_run({"acquisition_sample_ids": ids})
+        snapshot = run["input_snapshot"]
+        full = snapshot["samples"][0]["bands"][0]
+        early = {key: full[key] for key in ("ccd_index", "points_count", "mean_sha256")}
+        snapshot["samples"][0]["bands"][0] = early
+
+        def store_snapshot():
+            with runtime.database.write() as db:
+                db.execute("UPDATE analysis_runs SET input_snapshot_json=?,input_sha256=? WHERE id=?",
+                           (_json(snapshot), _sha(snapshot), run["id"]))
+
+        store_snapshot()
+        url = "/api/v1/analyses/runs"
+        detail_url = f'{url}/{run["id"]}'
+        for item in (client.get(url, headers=headers).json()[0], client.get(detail_url, headers=headers).json()):
+            assert item["input_snapshot"]["samples"][0]["bands"][0] == full
+            assert item["input_sha256"] == _sha(snapshot)
+        with runtime.database.read() as db:
+            row = db.execute("SELECT input_snapshot_json,input_sha256 FROM analysis_runs WHERE id=?", (run["id"],)).fetchone()
+            assert tuple(row) == (_json(snapshot), _sha(snapshot))
+
+        early["mean_sha256"] = "0" * 64
+        store_snapshot()
+        for path in (url, detail_url):
+            response = client.get(path, headers=headers)
+            assert response.status_code == 409
+            assert response.json()["detail"]["code"] == "analysis_snapshot_band_mismatch"
+
+
 def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path) -> None:
     database = Database(tmp_path / "analysis.sqlite3")
     version_id, sample_ids = _seed(database)
@@ -555,6 +597,31 @@ def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path)
     assert replay["result_sha256"] == modern["result_sha256"]
 
 
+def test_invalid_internal_peak_cannot_be_accepted_as_quantitative_signal(tmp_path):
+    database = Database(tmp_path / "invalid-internal.sqlite3")
+    version_id, samples = _seed(database, internal_peak=70.0)
+    service = Runtime(AppConfig(data_dir=tmp_path), database=database).analysis_service()
+    run = _finish(service, service.create_run({
+        "name": "内标未达到阈值", "acquisition_sample_ids": samples[:1],
+        "method_version_id": version_id, "calculation_profile": "legacy_2_0_2",
+    }))
+    assert run["status"] == "completed"
+    qc = service.build_quality(run["id"])["quality"]["latest_snapshot"]
+    assert not qc["publishable"]
+    groups = {g["line_id"]: g for g in qc["groups"]}
+    assert groups["A-none"]["statistics"]["effective_count"] == 1
+    invalid = groups["A-gaussian"]
+    assert invalid["members"][0]["invalid_internal_standard"]
+    assert invalid["statistics"]["mean"] is None
+    assert invalid["warnings"][0]["code"] == "analysis_qc_internal_standard_invalid"
+    with pytest.raises(AnalysisError) as blocked:
+        service.decide_quality(run["id"], {
+            "acquisition_task_id": invalid["acquisition_task_id"], "line_id": "A-gaussian",
+            "action": "accept", "reason": "不能接受无效分母",
+        })
+    assert blocked.value.code == "analysis_qc_internal_standard_invalid"
+
+
 def test_s16_rechecks_stale_candidates_and_keeps_validation_order(tmp_path: Path) -> None:
     database = Database(tmp_path / "analysis-inputs.sqlite3")
     _, (first_id, second_id) = _seed(database)
@@ -585,6 +652,48 @@ def test_s16_rechecks_stale_candidates_and_keeps_validation_order(tmp_path: Path
             service.create_run({"acquisition_sample_ids": ids, **extra})
         assert (rejected.value.code, rejected.value.status_code) == (code, status)
     assert service.list_runs() == []
+
+
+def test_custom_standards_from_queue_and_saved_normal_samples_use_the_bound_method(tmp_path: Path) -> None:
+    from backend.modules.sample_queues import SampleQueueService
+
+    database = Database(tmp_path / "custom-standards.sqlite3")
+    points = [{"name": f"STD-{i:02}", "value": i, "active": True} for i in range(1, 5)]
+    version_id, ids = _seed(database, copper_standards=points, sample_names=("std-01", "STD-02", "STD-03", "STD-04"))
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    analysis = runtime.analysis_service()
+    original = analysis.create_run({"acquisition_sample_ids": ids})
+    assert "sample_numbering" not in original["input_snapshot"]
+    assert all(source["sample_kind"] == "normal" for source in original["sample_sources"])
+    assert _finish(analysis, original)["status"] == "completed"
+    run = analysis.build_quality(original["id"])
+    groups = run["quality"]["latest_snapshot"]["groups"]
+    assert all(group["sample_kind"] == "standard" for group in groups)
+    copper = next(line for line in run["curves"]["lines"] if line["line_id"] == "A-none")
+    assert len(copper["workspace"]["points"]) == 4
+    assert all(point["original_intensity"] is not None for point in copper["workspace"]["points"])
+
+    # Management samples, explicit analysis numbers and acquisition renames take precedence.
+    with database.write() as db:
+        db.execute("INSERT INTO acquisition_management_tasks SELECT task_id, ? FROM acquisition_samples WHERE id=?",
+                   (utc_now(), ids[0]))
+        db.execute("UPDATE acquisition_samples SET sample_kind='standard' WHERE id IN (?, ?)", ids[1:3])
+    acquisition = runtime.acquisition_service()
+    acquisition.rename(original["sample_sources"][2]["task_id"], ids[2], "UNKNOWN")
+    copy = analysis.create_run({"acquisition_sample_ids": ids[:3], "sample_names": ["STD-01", "STD-02X", "UNKNOWN"]})
+    assert _finish(analysis, copy)["status"] == "completed"
+    changed = analysis.build_quality(copy["id"])["quality"]["latest_snapshot"]["groups"]
+    assert all(group["sample_kind"] == "normal" for group in changed)
+    assert {group["sample_name"] for group in changed if group["management_sample"]} == {"STD-01"}
+    assert analysis.run(original["id"])["quality"]["latest_snapshot"]["groups"] == groups
+
+    queue = SampleQueueService(database).create("ES", [{"pre_name": "std-01", "repeats": 2}], None)
+    draft = acquisition.create_task({
+        "method_id": original["method_id"], "method_version": original["method_version"],
+        "queue_id": queue["id"], "queue_item_id": queue["items"][0]["id"],
+    })
+    assert draft["method_version_id"] == version_id
+    assert draft["sample_kind"] == "standard" and draft["repeat_count"] == 2
 
 
 def test_s16_run_sources_keep_same_named_tasks_separate_and_stay_in_run_scope(tmp_path: Path) -> None:

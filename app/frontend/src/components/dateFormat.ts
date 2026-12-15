@@ -20,3 +20,12 @@ export const formatDateTime = (value: string | number | Date) =>
     minute: '2-digit',
     second: '2-digit'
   })
+
+export function formatSpectrumTime(value: string | null | undefined, kind?: 'raw' | 'result' | 'sample') {
+  if (!value) return ''
+  // 旧谱的无时区时间保留仪器读数。PDT/DAT 的 Delphi 日期也没有时区，
+  // result_migration._time 只在序列化时附加了 +00:00。
+  if (kind === 'result' || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return value.replace('T', ' ').slice(0, 19)
+  const instant = Date.parse(value)
+  return Number.isFinite(instant) ? formatDateTime(instant).replace(/\//g, '-') : ''
+}

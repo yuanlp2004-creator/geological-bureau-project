@@ -6,10 +6,41 @@ import threading
 import pytest
 import json
 from tests.test_sample_current_context import client_state, select_context
-from tests.test_legacy_serial_acquisition import Wire, transfer, wait_for, wire_factory
+from tests.test_legacy_serial_acquisition import Wire, serial_wires, transfer, wait_for, wire_factory
 from backend.modules.devices import DeviceError
 from backend.modules.devices import serial_acq
 from backend.schemas.system import PreliminaryConditions, SettingsPreliminary
+
+
+def test_evaporation_replay_uses_published_turn_even_after_method_changes(client_state):
+    from backend.modules.spectrum_viewer import SpectrumViewerService
+
+    _, runtime, _, call, method = client_state
+    select_context(call)
+    url = f"/methods/{method['id']}"
+    ids = [line['id'] for line in call(url)['version']['lines']]
+    turns = [dict(angle_deg=angle, storage_mode='averaged', start_frame=1, end_frame=2, ccd_indices=[0],
+                  dispersion_calibration_id='default', line_ids=[line_id]) for angle, line_id in zip([17, 4], ids)]
+    call(url + '/save', {'conditions': {'angle_exposures': turns}})
+    task = call(endpoint('evaporation'), dict(name='分角回看', frame_count=2, dark_frame_count=0))
+    for member in task['capture_turns']:
+        path = f"/acquisitions/tasks/{member['id']}"
+        state = call(path + '/start', {})
+        for _ in range(10):
+            if state['status'] == 'completed':
+                break
+            state = call(path + '/step', {})
+        assert state['status'] == 'completed'
+    turns[0]['line_ids'], turns[1]['line_ids'] = turns[1]['line_ids'], turns[0]['line_ids']
+    call(url + '/save', {'conditions': {'angle_exposures': turns}})
+    viewer = SpectrumViewerService(runtime.database)
+    for slot, angle in enumerate([17, 4]):
+        record, = viewer.list(scope='evaporation', angle_deg=angle)
+        detail = viewer.get(record['id'], ccd=0)
+        assert detail['angle_deg'] == angle and detail['turn_index'] == slot
+        assert detail['layout']['band_turn_indices'] == [slot]
+        assert [line['id'] for line in detail['observation_lines']] == [ids[slot]]
+        assert detail['ccd']['points'][0]['wavelength_nm'] is not None
 
 
 def endpoint(kind):

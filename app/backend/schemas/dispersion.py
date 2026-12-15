@@ -2,11 +2,11 @@
 from __future__ import annotations
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
+from .spectrum_viewer import SpectrumPrintOptions
 
 
-class DispersionSpectrumPrintRequest(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class DispersionSpectrumPrintRequest(SpectrumPrintOptions):
+    print_layers: list[Literal['curve', 'grayscale']] = Field(default_factory=lambda: ['grayscale', 'curve'], min_length=1, max_length=2)
     ccd: int = Field(ge=0, le=255)
     exposure_start: int = Field(ge=1, le=255)
     exposure_end: int = Field(ge=1, le=255)

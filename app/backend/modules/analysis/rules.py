@@ -9,6 +9,8 @@ LEGACY_MAX_EXTRA_INTERVALS = 20
 
 
 def _qc_group_publishable(group: dict[str, Any]) -> bool:
+    if any(w["code"] == "analysis_qc_internal_standard_invalid" for w in group["warnings"]):
+        return False
     return group['statistics']['effective_count'] > 0 and (
         not group['warnings'] or group['warning_accepted']
     )

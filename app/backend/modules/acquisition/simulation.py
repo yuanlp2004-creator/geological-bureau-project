@@ -1,107 +1,75 @@
 from __future__ import annotations
-import hashlib
-import struct
-from typing import Any
-from ..devices import DeviceEvent
-from .codec import _pack_uint16
+
+import json
+import random
+from sqlite3 import Row
+
+from ..devices import DeviceEvent, MethodSignal, ReplayRequest, simulate_signal
+from ..methods import MethodDomainError, MethodService
+from ..spectral_lines import standard_point_name
 
 
-def _mix32(value: int) -> int:
-    """Stable integer mixer used by the acquisition simulator.
-
-    This deliberately avoids Python's process-randomized hash and the global
-    random generator so a saved seed remains replayable across processes.
-    """
-
-    mixed = int(value) & 0xFFFFFFFF
-    mixed ^= mixed >> 16
-    mixed = (mixed * 0x7FEB352D) & 0xFFFFFFFF
-    mixed ^= mixed >> 15
-    mixed = (mixed * 0x846CA68B) & 0xFFFFFFFF
-    mixed ^= mixed >> 16
-    return mixed & 0xFFFFFFFF
-
-
-def _seeded_acquisition_event(
-    event: DeviceEvent,
-    *,
-    repeat_index: int,
-    phase: str,
-    frame_index: int,
-    sample_kind: str,
-) -> DeviceEvent:
-    """Create a deterministic simulated acquisition frame from a real ACQ shape.
-
-    S11 replays the bundled ACQ transfer byte-for-byte.  S13 needs temporal
-    burn/dark frames and sample-to-sample variation, so it derives those frames
-    here while retaining the source transfer hash in the event details.
-    """
-
-    details = dict(event.details or {})
-    if details.get("simulation_model") == "seeded-acq-v1":
-        return event
-    effective_seed = int(details.get("seed", 0))
-    seed_fraction = _mix32(effective_seed ^ 0xA5A5A5A5) / 0xFFFFFFFF
-    if sample_kind == "blank":
-        signal_gain = 0.025 + seed_fraction * 0.015
+def _emission_rate(line, name, kind):
+    """A forward model only. Never read saved intensities, curve fits or measured results."""
+    if line["line_type"] != "analysis":
+        return {"baseline": 2200.0, "positioning": 1700.0, "internal_standard": 1250.0}[line["line_type"]]
+    if kind == "blank":
+        return 5.0
+    standards = {standard_point_name(point, i).casefold(): float(point["value"])
+                 for i, point in enumerate(line.get("standard_points", []))}
+    # Each analyte in an unknown has a reproducible, in-range abundance.
+    # The queue row, repeat and noise seed may vary without changing its composition.
+    lower, upper = min(standards.values(), default=0), max(standards.values(), default=1)
+    if name in standards and upper > lower:
+        fraction = (standards[name] - lower) / (upper - lower)
     else:
-        signal_gain = 0.55 + seed_fraction * 0.35
-    if phase == "dark":
-        phase_gain = 0.0125 + (_mix32(effective_seed ^ 0xD4A4C0DE) % 1251) / 100_000
-    else:
-        jitter_key = effective_seed ^ ((repeat_index + 1) * 0x9E3779B9) ^ ((frame_index + 1) * 0x85EBCA6B)
-        phase_gain = signal_gain * (0.995 + (_mix32(jitter_key) % 1001) / 100_000)
+        fraction = random.Random(f"{name}:{line['id']}").uniform(0.2, 0.8)
+    return 160.0 + 720.0 * fraction
 
-    phase_key = 0xB07F1A6E if phase == "burn" else 0xDA4B5EED
-    transformed_ccds: list[dict[str, Any]] = []
-    generated_hash = hashlib.sha256()
-    for ccd in event.ccds or []:
-        ccd_index = int(ccd["ccd_index"])
-        points: list[int] = []
-        for point_index, raw_value in enumerate(ccd.get("points", [])):
-            noise_key = (
-                effective_seed
-                ^ phase_key
-                ^ ((repeat_index + 1) * 0x27D4EB2D)
-                ^ ((frame_index + 1) * 0x165667B1)
-                ^ ((ccd_index + 1) * 0x9E3779B9)
-                ^ ((point_index + 1) * 0x85EBCA6B)
-            )
-            noise = int(_mix32(noise_key) % 7) - 3
-            value = max(0, min(65_535, int(round(int(raw_value) * phase_gain)) + noise))
-            points.append(value)
-        packed = _pack_uint16(points)
-        generated_hash.update(struct.pack("<I", ccd_index))
-        generated_hash.update(packed)
-        peak = max(points) if points else 0
-        transformed_ccds.append(
-            dict(ccd)
-            | {
-                "points": points,
-                "peak": peak,
-                "peak_position": points.index(peak) if points else 0,
-            }
-        )
 
-    details.update(
-        {
-            "simulation_model": "seeded-acq-v1",
-            "source_sha256": details.get("sha256"),
-            "simulated_points_sha256": generated_hash.hexdigest(),
-            "repeat_index": int(repeat_index),
-            "phase": phase,
-            "phase_frame_index": int(frame_index),
-            "signal_gain": round(phase_gain, 9),
-        }
-    )
-    return DeviceEvent(
-        event_type=event.event_type,
-        state=event.state,
-        occurred_at=event.occurred_at,
-        correlation_id=event.correlation_id,
-        frame_index=event.frame_index,
-        frame_count=event.frame_count,
-        ccds=transformed_ccds,
-        message=event.message,
-        details=details,
+def replay_request(database, task, turn=None, band_name=None):
+    """Use the same published revision and physical CCDs as the acquisition."""
+    turn = turn or {}
+    geometry = turn.get("geometry")
+    indices = turn.get("ccd_indices") or json.loads(task["ccd_indices_json"])
+    name = task["sample_name"] if band_name is None else band_name
+    method = ""
+    if task["method_version_id"]:
+        service = MethodService(database)
+        with database.read() as db:
+            snapshot = service.bind_snapshots(db).by_id(task["method_version_id"])
+            if snapshot:
+                method = snapshot.method.name
+                conditions = snapshot.payload.get("conditions", {})
+                if (conditions.get("simulation_model") == MethodSignal.model and task["task_kind"] == "sample"
+                        and task["sample_kind"] != "preheat" and "lines" in turn):
+                    # The immutable turn plan already resolves calibration, CCD selection
+                    # and enabled lines. Reuse its coordinates, including for retries.
+                    lines = {str(line["id"]): line for line in snapshot.payload["lines"]}
+                    peaks = tuple((item["ccd_index"], item["point_index"],
+                                   _emission_rate(lines.get(item["id"], item), name.strip().casefold(), task["sample_kind"]))
+                                  for item in turn["lines"])
+                    return MethodSignal(snapshot.content_sha256, peaks)
+                if not geometry and conditions.get("dispersion_calibration_id"):
+                    try:
+                        geometry = service.bind_geometry(db, conditions).prepared_layout()
+                    except MethodDomainError:
+                        # A method without usable calibration has no physical nm mapping.
+                        geometry = None
+    if turn.get("reference_coefficients") and not turn.get("geometry"):
+        geometry = {**(geometry or {}), "ws_cof": turn["reference_coefficients"]}
+    return database.path.parent, ReplayRequest(
+        task["sample_kind"], name, method,
+        geometry=geometry, indices=tuple(indices), pre=task["pre_excitation_seconds"],
+        burn=task["burn_cycle_seconds"], dark=task["dark_cycle_seconds"],
+        burn_count=task["burn_frame_count"], dark_count=task["dark_frame_count"],
+        specimen=task["queue_item_id"] or 0)
+
+
+def _seeded_acquisition_event(event: DeviceEvent, *, task: Row, phase: str, frame_index: int, replay=None) -> DeviceEvent:
+    """The queue row is stable across retries and post-capture renaming."""
+    return simulate_signal(
+        event, sample_kind=task["sample_kind"], phase=phase, frame_index=frame_index,
+        repeat_index=task["current_repeat_index"], specimen=task["queue_item_id"] or 0,
+        cycle_seconds=task[f"{phase}_cycle_seconds"], replay=replay,
     )

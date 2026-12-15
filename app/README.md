@@ -29,6 +29,24 @@
 
 方法使用草稿/发布与不可变版本；样品摄谱和蒸发摄谱有独立表单及任务列表，共用采集引擎。谱图观察与分析保留原始输入、曝光段及结果快照。`legacy_2_0_2` 和 `modern_v1` 两种计算档案同时保留。界面隐藏的兼容字段仍在载荷及必要输出中，不能按“没有编辑框”删除字段。
 
+## 模拟信号
+
+在「工具 → 设备连接」勾选「模拟设备（用于测试）」。调试对中使用 Hg 灯谱，色散使用 WDT，样品和蒸发使用 CMT 的分时信号。按已安装的 CCD 和镜像设置显示。模拟结果只能用于操作练习和软件验证，不能据此校准仪器或判定样品含量。
+
+**多元素演示**。在 `app` 目录用 `python tools/prepare_simulation_demo.py "原演示库路径\geospectrum.sqlite3" ".local\runtime\multi-demo\data"` 生成独立副本。输入为脱敏演示包的「多元素演示方法」v8，仅启用模拟器。输出目录必须尚未创建。工具通过方法保存流程新增修订，在新版本上用默认停机策略采集 STD-01 至 STD-04 各两次，保留旧版本、谱图和报告。
+
+启动独立演示窗口时将 `SPECTRUM_DATA_DIR` 指向新目录。保持该方法和 S11 模拟器，采完待测样后，在「样品分析」点「选择谱图」，勾选同一版本的「多元素模拟标准谱」8 条记录和新测记录，点「打开谱图」。校参考线、校正谱线后开始测量，在「分析计算」确认输出选项，按 Fe 直线、Mn 二次、Si 三次拟合。若弹出「数据检查」，先复核当前谱线的异常重复。最后一条谱线确认并合并出待测样结果后，直接打开「打印报告」。取消后可右键谱图，从「分析操作」重开「打印报告」或查看「合并记录」。
+
+演示修订以 `simulation_model=method-peaks-v1` 标记，按方法的 CCD、峰位和标准含量生成带噪声的燃烧帧和暗帧。未标记的方法继续使用原有回放规则。
+
+桌面程序优先从用户数据目录的 `simulator/field-v1.sqlite3` 只读选谱。以 D20 为例，预激发 3 秒、燃烧 20 帧、暗场 3 帧、周期均为 2 秒时可以回放实测点值。每次采集固定一条谱带，重复测量按种子轮换候选记录。调试事件中的 `field-replay-v1`、源 SHA-256 和零起始记录序号可追溯选谱。无同名样品时采用相近记录，无法预测新样品成分。无匹配标定时按物理 CCD 回放，角度不会自动换算为波长。
+
+现场库约 1.81 GiB，独立于业务库、安装包和普通业务备份。新机器需要单独配置该文件。离线重建需 32 位 Jet、现场归档和对应的资料包。在 `app` 目录运行 `python tools/build_simulation_library.py --methods "资料包路径"`，将参数替换成 12 月 11 日的 `SpecDirect-方法强度及其他数据.zip` 路径。已有库只做校验。运行 `python tools/verify_simulation_library.py` 可用临时业务库复测。坏帧记录保留但不自动播放，空表不合成假记录。库损坏时报错。
+
+要将 12 月 11 日包内的 PDT、DAT、SAM 加入已有模拟库，在 `app` 目录运行 `python tools/build_simulation_library.py --results "资料包路径"`。再次运行会逐条核对。全新建库时可同时传入 `--methods` 和 `--results`，两者均指向该包。原始文件和所有来源路径见 `sim_files`，矩阵及单元值见 `sim_results`、`sim_values`，队列位置见 `sim_queue_items`。这些历史数据供本地对照，程序不会自动启用旧队列或将历史结果填进新检测。对应规则详见[增量入库记录](../docs/acceptance-reports/S11/验收报告.md#2026-12-13-强度结果与样号入库)。
+
+没有现场库的安装仍使用随包提供的 [数值模板](backend/resources/simulator/field-signals.zip)。仅离线复核需要现场归档、32 位 Jet 和 NumPy。进入 `app` 后运行 `python tools/build_field_signals.py` 可只读重算并逐字节核对模板，`python tools/verify_field_signals.py` 用另一批样品核对默认模拟谱。更新模板时使用 `--write` 并同步资源清单的大小和 SHA-256。[数据来源、模拟假设与实测对照](../docs/acceptance-reports/S11/验收报告.md#2026-12-13-现场谱图模拟信号)
+
 ## 开发环境（Windows PowerShell）
 
 浏览器开发需要 Python 3.11+、Node.js、pnpm。前端测试使用 Node 的 `--experimental-strip-types`，需支持该选项的 Node 版本。桌面编译另需 Rust stable、MSVC Build Tools 和 WebView2。构建旧 Access 读取器需要 .NET 8 SDK，运行 win-x86 读取器需要 x86 .NET 8 Runtime 与 32 位 Jet 4.0；读取器不可用不影响常规服务启动。
@@ -70,6 +88,26 @@ npm.cmd exec -- tauri dev
 ```
 
 正式运行数据默认在 `%LOCALAPPDATA%\cn.geospectrum.desktop`；开发/测试显式指定隔离目录，避免改动现有用户数据库。
+
+## 桌面更新
+
+在「帮助 → 关于软件」中开关更新推送。每个本机账号单独记住选择。接入更新源后，默认登录时和每 6 小时检查一次。发现更高版本才显示侧栏「更新」。关闭后仍可手动检查。未配置更新源的内部包不联网检查。
+
+有维护权限的用户可以下载更新。安装版验证签名和版本后需确认「退出并安装」。先保存工作、结束摄谱并断开设备。直接运行 EXE 时只能保存已校验的安装包，安装后请从新安装的入口启动。更新不会改写便携目录。
+
+### 准备内测更新
+
+1. 参考 [Tauri 更新签名与静态清单](https://v2.tauri.app/plugin/updater/) 生成独立的更新密钥，单独保管私钥。在首次分发前，将公钥文件内容和清单的固定 HTTPS 地址分别写入 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey` 和 `plugins.updater.endpoints[0]`，保留 `requireSignedVersion`。未带此配置的旧客户端需手动安装一次已配置版本。
+2. 新版同步提升主包、前端、Cargo、Tauri 和后端的应用版本。构建器会检查版本一致性。将 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向受保护的密钥，按需通过构建环境提供 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。从 `app` 运行以下命令，替换下载地址和更新说明。
+
+```powershell
+npm.cmd run release:internal
+npm.cmd run update:bundle -- --base-url 'https://下载域名/版本目录' --notes '本次更新说明'
+```
+
+3. `update:bundle` 核对发布清单中的配对程序，保留完整离线安装包，在 `.local/releases/update-版本号/` 生成省去 WebView2 的全量安装包和 `latest.json`。脚本只生成本地文件。内测分发时先放安装包，再更新清单。下载地址应直接返回文件，不经过重定向。无新版可返回 HTTP 204。
+
+更新包签名独立于 Windows 代码签名。正式发布仍须完成 S21 的签名、安装升级、回退和真机验收。
 
 ## 软件激活与模块远程诊断
 

@@ -1,7 +1,7 @@
 {
   "name": "geospectrum-app",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "scripts": {
     "backend:dev": "python -m uvicorn backend.main:app --host 127.0.0.1 --port 8787",
     "frontend:dev": "npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173",
@@ -10,10 +10,11 @@
     "generate:manifest": "python tools/generate_manifest.py",
     "sidecar:build": "python tools/build_sidecar.py",
     "sidecar:verify": "python tools/verify_sidecar.py",
+    "update:bundle": "python tools/package_update.py",
     "tauri:build": "python tools/verify_sidecar.py && tauri build --ci",
     "release:internal": "python tools/build_sidecar.py && python tools/verify_sidecar.py && tauri build --ci && python tools/build_release_manifest.py"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.11.4"
+    "@tauri-apps/cli": "^2.13.0"
   }
 }

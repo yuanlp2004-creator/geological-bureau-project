@@ -388,7 +388,7 @@
           ],
           "view": null,
           "status": "normal",
-          "required_context": "current_method"
+          "required_context": "none"
         }
       ],
       "diagnostic_path": "/api/v1/sample-queues",
@@ -527,7 +527,7 @@
           ],
           "view": null,
           "status": "normal",
-          "required_context": "current_method"
+          "required_context": "none"
         }
       ],
       "diagnostic_path": "/api/v1/spectra/records?limit=1",
@@ -560,6 +560,9 @@
         "device.connect.failed",
         "device.connection_test",
         "device.connection_test.failed",
+        "device.connection_test.retry_stop",
+        "device.connection_test.retry_stop.failed",
+        "device.connection_test.operator_confirmed_stop",
         "device.disconnect",
         "device.debug.start",
         "device.debug.turn",
@@ -743,6 +746,7 @@
       ],
       "audit_actions": [
         "acquisition.task.create",
+        "acquisition.task.start_blocked",
         "acquisition.task.discard",
         "acquisition.task.start",
         "acquisition.task.pause",
@@ -936,7 +940,7 @@
           ],
           "view": "raw",
           "status": "normal",
-          "required_context": "current_method"
+          "required_context": "none"
         }
       ],
       "diagnostic_path": "/api/v1/analyses/runs?limit=1",

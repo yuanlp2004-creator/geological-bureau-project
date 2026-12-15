@@ -19,7 +19,7 @@ type PanelProps = {
   printCurve: (snapshot: AnalysisCurveSnapshot, mode: 'image' | 'text') => Promise<void>
   selectLine: (lineId: string) => void
   onEditStandards: () => void
-  repeatability?: { pending: number }
+  repeatability?: { pending: number; check: () => void }
   next: { disabled: boolean; action: () => void }
 }
 
@@ -30,7 +30,7 @@ export function AnalysisCurves({
   const legacy = selected.calculation_profile === 'legacy_2_0_2'
   const currentFit = Boolean(currentCurveFit(curveLine, selected.quality.latest_snapshot?.id))
   const outputMenu = useContextMenu<null>()
-  const canEdit = !busy && canCurve && selected.status === 'completed' && Boolean(selected.quality.latest_snapshot)
+  const canEdit = !busy && !repeatability && canCurve && selected.status === 'completed' && Boolean(selected.quality.latest_snapshot)
   const previousSnapshot = findPreviousCurveSnapshot(curveLine.snapshots, shownSnapshot)
   const samplePreview = shownSnapshot?.diagnostics?.sample_preview ?? selected.curves.results
     .filter((item) => !item.is_standard && item.curve_snapshot_id === shownSnapshot?.id)
@@ -50,8 +50,8 @@ export function AnalysisCurves({
       <select aria-label="分析谱线" value={lineId} disabled={busy} onChange={(event) => selectLine(event.target.value)}>
         {selected.curves.lines.map((line) => <option key={line.line_id} value={line.line_id}>{standardCurveLineLabel(line)}</option>)}
       </select>
-      {repeatability && <button type="button" disabled={busy} onClick={onEditStandards}>
-        重复性检查{repeatability.pending > 0 ? `（${repeatability.pending} 组待复核）` : ''}
+      {repeatability && <button type="button" disabled={busy} onClick={repeatability.check}>
+        数据检查（{repeatability.pending} 组待复核）
       </button>}
       <button type="button" className="curve-output-button" disabled={!canOutput} aria-haspopup="menu" aria-expanded={Boolean(outputMenu.target)}
         onClick={event => outputMenu.open(event, null)}>打印与预览<ChevronDown size={12} /></button>

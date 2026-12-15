@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
+from .. import __version__
 from ..schemas.devices import (
     DeviceProfileCreate,
     DeviceProfileUpdate,
@@ -21,6 +22,30 @@ from .dependencies import get_runtime, require_permission, require_session
 from .errors import translate_errors
 
 router = APIRouter()
+
+
+@router.post("/api/v1/devices/prepare-update", include_in_schema=False)
+def prepare_update(version: str, _: Session = Depends(require_permission("maintenance.write")),
+                   *, runtime: Runtime = Depends(get_runtime)) -> dict[str, Any]:
+    recovery = runtime.sidecar_recovery
+    if not runtime.process_key or recovery is None or version != __version__:
+        raise HTTPException(status_code=403, detail="仅允许配对的同版本桌面程序安装更新")
+    if not recovery.reserve_update():
+        return {"safe_to_exit": False, "errors": [{"message": "请先结束摄谱、断开设备并等待当前操作完成"}]}
+    confirmed = False
+    try:
+        status = runtime.devices_service().diagnostics()
+        if (status.get("connected") or status.get("turning") or status.get("connection_test_recovery")
+                or status.get("stop_confirmed") is False and status.get("last_error")):
+            return {"safe_to_exit": False, "errors": [{"message": "请先确认设备已停止并断开连接"}]}
+        errors = runtime.shutdown()
+        if not errors:
+            recovery.confirm_shutdown()
+            confirmed = True
+        return {"safe_to_exit": confirmed, "errors": errors}
+    finally:
+        if not confirmed:
+            recovery.cancel_update()
 
 
 @router.post("/api/v1/devices/prepare-exit", include_in_schema=False)
@@ -164,11 +189,11 @@ def update_device_profile(
 
 @router.get("/api/v1/devices/diagnostics", tags=["devices"])
 def device_diagnostics(
-    _: Session = Depends(require_permission("devices.read")), *, runtime: Runtime = Depends(get_runtime)
+    session: Session = Depends(require_permission("devices.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
     current = runtime.devices_service()
     ownership = runtime.device_ownership.snapshot()
-    adapter = current.diagnostics()
+    adapter = current.diagnostics(actor_user_id=session.user_id, permissions=session.permissions)
     return {"profiles": current.profiles(), "adapter": adapter,
             "ownership": ownership, "active_captures": runtime.active_serial_captures(ownership=ownership)}
 
@@ -207,14 +232,31 @@ def connect_device(
 def disconnect_device(
     session: Session = Depends(require_permission("devices.execute")), *,
     confirmed_connection_test_id: str | None = None,
+    retry_alignment_release_id: str | None = None,
     runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
     with translate_errors(DeviceError, device_error):
+        if retry_alignment_release_id is not None:
+            if confirmed_connection_test_id is not None:
+                raise DeviceError("device_recovery_changed", "请一次只处理一个设备连接", status_code=409)
+            return runtime.messages.device(runtime.devices_service().retry_alignment_release(
+                retry_alignment_release_id, session.user_id,
+            ))
         if confirmed_connection_test_id is not None:
             return runtime.messages.device(runtime.devices_service().confirm_connection_test_stopped(
                 confirmed_connection_test_id, session.user_id,
             ))
         return runtime.messages.device(runtime.disconnect_devices(session.user_id))
+
+
+@router.post("/api/v1/devices/connection-test/retry-stop", tags=["devices"])
+def retry_device_connection_test_stop(
+    connection_test_id: str, session: Session = Depends(require_session), *, runtime: Runtime = Depends(get_runtime)
+) -> dict[str, Any]:
+    with translate_errors(DeviceError, device_error):
+        return runtime.messages.device(runtime.devices_service().retry_connection_test_stop(
+            connection_test_id, session.user_id, session.permissions,
+        ))
 
 
 @router.post("/api/v1/devices/debug/start", tags=["devices"])

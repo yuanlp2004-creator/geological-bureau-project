@@ -14,6 +14,7 @@ import { lineTypeLabel } from './spectralLineDraft'
 
 // 父页面统一持有草稿、选中项和请求状态。
 type PanelProps = {
+  copying: boolean
   invalidFields: readonly string[]
   errorId: string
   exposureEnabled: boolean
@@ -23,6 +24,7 @@ type PanelProps = {
   listCollapsed: boolean
   setListCollapsed: React.Dispatch<React.SetStateAction<boolean>>
   creating: boolean
+  manualAngles: number[]
   selected: SpectralLine | null
   isBaseline: boolean
   canWrite: boolean
@@ -44,6 +46,7 @@ type PanelProps = {
 }
 
 export function SpectralLineEditor({
+  copying,
   invalidFields,
   errorId,
   exposureEnabled,
@@ -53,6 +56,7 @@ export function SpectralLineEditor({
   listCollapsed,
   setListCollapsed,
   creating,
+  manualAngles,
   selected,
   isBaseline,
   canWrite,
@@ -97,7 +101,7 @@ export function SpectralLineEditor({
                 : '选择谱线'}
           </h2>
         </div>
-        {selected && !isBaseline && canWrite && (
+        {selected && !isBaseline && canWrite && !copying && (
           <div className="line-toolbar">
             <button
               className="icon-button compact"
@@ -148,20 +152,29 @@ export function SpectralLineEditor({
             </div>
           )}
           <div className="spectral-form-grid">
+            {creating && manualAngles.length > 1 && <label className="field"><span>归属转角</span>
+              <select aria-label="新增谱线归属转角" value={draft.new_line_angle_deg ?? ''} disabled={!canWrite}
+                onChange={event => updateDraft('new_line_angle_deg', event.target.value === '' ? undefined : Number(event.target.value))}>
+                <option value="">请选择转角</option>
+                {manualAngles.map((angle, index) => <option key={index} value={angle}>{angle}°</option>)}
+              </select>
+            </label>}
             {!isBaseline && <section className="spectral-exposure-block" aria-label="谱线曝光区间">
               <h3>谱线曝光区间</h3>
               <p className="method-exposure-help">{exposureEnabled
                 ? `分别设置每条谱线使用的帧，范围为 1–${frameCount}。${singleFrameExposure ? '起始帧和结束帧可以相同。' : '至少连续两帧。'}未单独指定时使用完整采集区间。`
-                : '当前为简单均值：逐线曝光区间不参与计算。请先在方法参数中开启“区间曝光”并保存方法。'}</p>
+                : '当前为简单均值，逐线曝光区间不参与计算。可在方法参数中开启“区间曝光”。'}</p>
               <label className="field"><span>曝光起始帧</span>
                 <EmptyableNumberInput {...validation('exposure_start_frame')} min="1" max={frameCount} value={draft.exposure_start_frame ?? 1}
-                  disabled={!canWrite || busy || !exposureEnabled} onValueChange={(value) => setDraft((previous) => ({
+                  disabled={!canWrite || busy || !exposureEnabled} onValueChange={(value) => setDraft((previous) =>
+                    value === (previous.exposure_start_frame ?? 1) ? previous : ({
                     ...previous, exposure_start_frame: value, exposure_end_frame: previous.exposure_end_frame ?? frameCount
                   }))} />
               </label>
               <label className="field"><span>曝光结束帧</span>
                 <EmptyableNumberInput {...validation('exposure_end_frame')} min="1" max={frameCount} value={draft.exposure_end_frame ?? frameCount}
-                  disabled={!canWrite || busy || !exposureEnabled} onValueChange={(value) => setDraft((previous) => ({
+                  disabled={!canWrite || busy || !exposureEnabled} onValueChange={(value) => setDraft((previous) =>
+                    value === (previous.exposure_end_frame ?? frameCount) ? previous : ({
                     ...previous, exposure_start_frame: previous.exposure_start_frame ?? 1, exposure_end_frame: value
                   }))} />
               </label>
@@ -437,10 +450,11 @@ export function SpectralLineEditor({
               invalidFields={invalidFields} errorId={errorId}
               onChange={(points) => updateDraft('standard_points', points)} />
           )}
-          {canWrite && !isBaseline && (
+          {canWrite && !isBaseline && !copying && (
             <div className="spectral-savebar">
-              <span>确认谱线后，点击顶部“保存”使方法修改生效。</span>
-              <button className="primary-button" onClick={save} disabled={busy || !detectability?.detectable}>
+              <span>顶部“保存”会同时保存方法参数和当前谱线。单独保存谱线只更新草稿。</span>
+              <button className="primary-button" onClick={save} disabled={busy || !detectability?.detectable ||
+                (creating && manualAngles.length > 1 && draft.new_line_angle_deg == null)}>
                 <Save size={15} />
                 {creating ? '添加谱线' : '保存谱线'}
               </button>

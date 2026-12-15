@@ -13,8 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 _serial_tests = runpy.run_path(str(Path(__file__).with_name('test_legacy_serial_acquisition.py')))
-Wire, serial_profile, transfer, wait_for, wire_factory = (_serial_tests[key] for key in
-    ('Wire', 'serial_profile', 'transfer', 'wait_for', 'wire_factory'))
+Wire, serial_profile, serial_wires, transfer, wait_for, wire_factory = (_serial_tests[key] for key in
+    ('Wire', 'serial_profile', 'serial_wires', 'transfer', 'wait_for', 'wire_factory'))
 seed = runpy.run_path(str(Path(__file__).with_name('test_sample_turn_integration.py')))['seed']
 from backend.db import utc_now
 from backend.config import AppConfig
@@ -269,22 +269,80 @@ def test_single_angle_with_a_commissioned_motor_still_confirms_position(tmp_path
     assert motor.moves == [21]
 
 
+def serial_sample(database, method, profile):
+    with database.write() as db:
+        row = db.execute('SELECT payload_json FROM method_versions WHERE method_id=? AND version=2', (method,)).fetchone()
+        data = json.loads(row['payload_json'])
+        data['conditions'].update(sampling_period_seconds=1, burn_cycle_seconds=1, dark_cycle_seconds=1)
+        db.execute("INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at) "
+                   "VALUES (?,3,'published',?,'[]',?)", (method, json.dumps(data), utc_now()))
+        db.execute('UPDATE methods SET current_version=3 WHERE id=?', (method,))
+    service = AcquisitionService(database)
+    task = service.create_task(dict(name='real sample', method_id=method, method_version=3, device_profile_id=profile['id']))
+    return service, task['id']
+
+
+@pytest.mark.parametrize('action', ['continue', 'restart_stop', 'unproven_stop'])
+def test_single_turn_wait_is_a_closed_reservation(tmp_path, motor_server, wire_factory, action):
+    database, method = seed(tmp_path)
+    profile = serial_profile(database)
+    motor = bind(database, profile, motor_server)
+    motor.allow_arrival.set()
+    service, task_id = serial_sample(database, method, profile)
+    first, second = [CheckedWire(motor, capture_payloads()) for _ in range(2)]
+    wire_factory[0].extend((first, second))
+    service.start(task_id, 1, turn_index=0, single_turn=True)
+    wait_for(lambda: service.get_task(task_id)['status'] == 'paused')
+    assert first.closed and motor.moves == [21]
+    assert service._hardware.current().state == 'reserved'
+    assert len(service.frames(task_id)) == 3
+    evidence = service.frames(task_id, evidence=True, include_points=True)
+    assert len(evidence) == 3
+    if action == 'continue':
+        other = service.create_task(dict(name='another', method_id=method, method_version=3, device_profile_id=profile['id']))
+        with pytest.raises(AcquisitionError) as blocked:
+            service.start_sequence(other['id'], 1)
+        assert blocked.value.code == 'device_busy'
+        with pytest.raises(AcquisitionError) as invalid:
+            service.start_sequence(task_id, 1, turn_index=0)
+        assert invalid.value.code == 'sample_turn_out_of_order' and not service._hardware.current().sequence
+        assert wire_factory[1] == [first]
+        service.start_sequence(task_id, 1, turn_index=1)
+        wait_for(lambda: service.get_task(task_id)['status'] == 'between_repeats' and service._sequence.current() is None)
+        assert service._hardware.current() is None and motor.moves == [21, -11]
+        assert len(service.frames(task_id)) == 6 and second.closed
+        assert service.get_task(task_id)['completed_repeats'] == 1
+        return
+    if action == 'unproven_stop':
+        with database.write() as db:
+            db.execute("UPDATE acquisition_turn_tasks SET runtime_json=json_remove(runtime_json, '$.turn_closed') WHERE task_id=?",
+                       (task_id,))
+    restored = AcquisitionService(database)
+    restored.fail_interrupted_captures()
+    if action == 'restart_stop':
+        with pytest.raises(AcquisitionError) as invalid:
+            restored.step(task_id, 1)
+        assert invalid.value.code == 'sample_turn_start_required'
+        result = restored.stop(task_id, 1)
+        assert result['status'] == 'stopped' and not result.get('stop_confirmed')
+    else:
+        with pytest.raises(AcquisitionError) as missing:
+            restored.stop(task_id, 1)
+        assert missing.value.code == 'acquisition_session_lost'
+        assert restored.get_task(task_id)['status'] == 'failed'
+    assert motor.moves == [21] and wire_factory[1] == [first]
+    assert restored.frames(task_id, evidence=True, include_points=True) == evidence
+    assert restored.frames(task_id) == []  # Incomplete repeats remain isolated.
+
+
 @pytest.mark.parametrize('kind', ['dispersion', 'evaporation', 'sample'])
 def test_real_workflows_capture_only_after_each_arrival(tmp_path, motor_server, wire_factory, kind):
     database, method = seed(tmp_path)
     profile = serial_profile(database)
     motor = bind(database, profile, motor_server)
     if kind == 'sample':
-        with database.write() as db:
-            row = db.execute('SELECT payload_json FROM method_versions WHERE method_id=? AND version=2', (method,)).fetchone()
-            data = json.loads(row['payload_json'])
-            data['conditions'].update(sampling_period_seconds=1, burn_cycle_seconds=1, dark_cycle_seconds=1)
-            db.execute("INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at) "
-                       "VALUES (?,3,'published',?,'[]',?)", (method, json.dumps(data), utc_now()))
-            db.execute('UPDATE methods SET current_version=3 WHERE id=?', (method,))
-        service = AcquisitionService(database)
-        task = service.create_task(dict(name='real sample', method_id=method, method_version=3, device_profile_id=profile['id']))
-        ids = [task['id']]
+        service, task_id = serial_sample(database, method, profile)
+        ids = [task_id]
         wires = [CheckedWire(motor, capture_payloads() * 2)]
         terminal = 'between_repeats'
     else:

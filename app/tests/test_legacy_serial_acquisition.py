@@ -207,6 +207,49 @@ def serial_profile(database):
     return DeviceService(database).create_profile({"name": "真实CCD", "transport": "serial", "port": 12})
 
 
+def test_stop_during_terminal_publish_rechecks_the_receipt_under_lock(database, monkeypatch):
+    service = AcquisitionService(database)
+    task_id = service.create_task({"task_kind": "evaporation"})["id"]
+    service._fail_task(task_id, "serial_frame_incomplete", "短帧")
+    lock = service._task_locks.setdefault(task_id, threading.Lock())
+    original_context = service.repository._context
+    original_terminal = service._hardware.stop_terminal
+    checks = []
+
+    def finish_monitor(*args, **kwargs):
+        snapshot = original_context(*args, **kwargs)
+        if not checks:
+            checks.append(snapshot[0]["status"])
+            lock.release()  # Release after the row was read, before a possible bounded wait.
+        return snapshot
+
+    def check_receipt(*args, **kwargs):
+        assert lock.locked()
+        checks.append("receipt")
+        return original_terminal(*args, **kwargs)
+
+    monkeypatch.setattr(service.repository, "_context", finish_monitor)
+    monkeypatch.setattr(service._hardware, "stop_terminal", check_receipt)
+    lock.acquire()
+    result = service.stop(task_id)
+    assert result["status"] == "failed" and not result.get("stop_confirmed")
+    assert checks == ["failed", "receipt"] and not lock.locked()
+    with lock, pytest.raises(AcquisitionError) as pending:
+        service.stop(task_id)
+    assert pending.value.code == "acquisition_task_busy" and checks == ["failed", "receipt"]
+
+    # Even if the lock becomes available immediately, a nonterminal task must not
+    # execute the stale stop request after another operation.
+    draft = service.create_task({"task_kind": "sample"})["id"]
+    lock = service._task_locks.setdefault(draft, threading.Lock())
+    checks.clear()
+    lock.acquire()
+    with pytest.raises(AcquisitionError) as busy:
+        service.stop(draft)
+    assert busy.value.code == "acquisition_task_busy" and checks == ["draft"]
+    assert service.get_task(draft)["status"] == "draft"
+
+
 def transfer_logs(runtime):
     return [
         row for row in reversed(runtime.service.list_events(category="acquisition"))
@@ -353,8 +396,9 @@ def test_real_dispersion_transition_is_not_saved_as_dark(database, wire_factory)
     ]
 
 
+@pytest.mark.parametrize("kind", ["dispersion", "evaporation", "sample", "preheat"])
 @pytest.mark.parametrize("stop_confirmed", [True, False])
-def test_dispersion_short_frame_publishes_failure_after_serial_cleanup(database, wire_factory, monkeypatch, stop_confirmed):
+def test_short_frame_publishes_failure_after_serial_cleanup(database, wire_factory, monkeypatch, stop_confirmed, kind):
     profile = serial_profile(database)
     short_frame = transfer(250)[:123]
     wire = Wire([transfer(120), short_frame], stop_replies=[transfer(0) if stop_confirmed else b""])
@@ -370,11 +414,18 @@ def test_dispersion_short_frame_publishes_failure_after_serial_cleanup(database,
     monkeypatch.setattr(wire, "close", delayed_close)
     wire_factory[0].append(wire)
     runtime = Runtime(AppConfig(data_dir=database.path.parent), database=database)
-    service = runtime.dispersion_service()
-    task_id = service.create_task(dict(name="short frame", device_profile_id=profile["id"], ccd_indices=[0],
-                                       frame_count=3, dark_frame_count=0))["id"]
+    service = runtime.dispersion_service() if kind == "dispersion" else runtime.acquisition_service()
+    payload = dict(name="short frame", device_profile_id=profile["id"], ccd_indices=[0], frame_count=3, dark_frame_count=0)
+    if kind != "dispersion":
+        payload["task_kind"] = "sample" if kind == "sample" else "evaporation"
+    task_id = service.create_task(payload)["id"]
     try:
-        service.start_task(task_id)
+        if kind == "dispersion":
+            service.start_task(task_id)
+        elif kind == "preheat":
+            task_id = service.preheat(task_id)["id"]
+        else:
+            service.start(task_id)
         try:
             assert close_started.wait(8)
             assert service.get_task(task_id)["status"] == "burn"
@@ -383,16 +434,58 @@ def test_dispersion_short_frame_publishes_failure_after_serial_cleanup(database,
             allow_close.set()
         wait_for(lambda: service.get_task(task_id)["status"] == "failed")
         assert wire.closed
-        assert wire.buffer_requests == [(64 * 1024, 4096)]
+        assert wire.buffer_requests == ([(64 * 1024, 4096)] if kind == "dispersion" else [])
         assert len(service.frames(task_id)) == 1
+        stop = service.stop_task if kind == "dispersion" else service.stop
         if stop_confirmed:
             assert runtime.active_serial_captures() == []
+            assert not stop(task_id).get("stop_confirmed")
         else:
             assert runtime.active_serial_captures()[0]["state"] == "stop_unconfirmed"
-            retry_wire = Wire([], stop_replies=[transfer(0)])
+            if kind == 'evaporation':
+                with pytest.raises(AcquisitionError) as blocked:
+                    service.retest(task_id, None)
+                assert blocked.value.code == 'acquisition_task_busy'
+            retry_wire = Wire([], stop_replies=[b"partial", transfer(0)])
             wire_factory[0].append(retry_wire)
-            assert service.stop_task(task_id)["stop_confirmed"] is True
-            assert retry_wire.closed and runtime.active_serial_captures() == []
+            with pytest.raises((AcquisitionError, DispersionError)) as missing:
+                stop(task_id)
+            assert missing.value.code == "serial_stop_unconfirmed"
+            assert runtime.active_serial_captures()[0]["state"] == "stop_unconfirmed"
+            assert retry_wire.writes == [b"\x00"]
+            assert stop(task_id)["stop_confirmed"] is True
+            # The client lost that response. Repeating the stop must not touch the port.
+            assert not service.get_task(task_id).get("stop_confirmed")
+            replay = stop(task_id)
+            assert replay["status"] == "failed" and replay.get("stop_confirmed") is True
+            assert retry_wire.writes == [b"\x00", b"\x00"] and retry_wire.closed
+            assert wire_factory[1] == [wire, retry_wire]
+            assert runtime.active_serial_captures() == []
+            if kind == "sample":
+                other = service.create_task(payload)["id"]
+                assert stop(other)["status"] == "stopped"
+                assert not stop(other).get("stop_confirmed")
+                dispersion = runtime.dispersion_service()
+                same_id = dispersion.create_task(dict(name="other source", device_profile_id=profile["id"]))["id"]
+                assert same_id == task_id
+                dispersion.stop_task(same_id)
+                assert not dispersion.stop_task(same_id).get("stop_confirmed")
+                fresh = AcquisitionService(database, ownership=runtime.device_ownership)
+                assert not fresh.stop(task_id).get("stop_confirmed")
+                assert stop(task_id)["stop_confirmed"] is True
+                use, _ = runtime.device_ownership.reserve("alignment", profile, "connecting")
+                assert not stop(task_id).get("stop_confirmed")
+                runtime.device_ownership.release(use)
+                assert not stop(task_id).get("stop_confirmed")
+        if kind == 'evaporation':
+            opened = list(wire_factory[1])
+            draft = service.retest(task_id, None)
+            assert draft['status'] == 'draft' and draft['samples'] == [] and wire_factory[1] == opened
+            assert service.get_task(task_id)['status'] == 'failed' and len(service.frames(task_id)) == 1
+        elif kind == 'preheat':
+            with pytest.raises(AcquisitionError) as invalid:
+                service.retest(task_id, None)
+            assert invalid.value.code == 'acquisition_retest_invalid'
     finally:
         runtime.messages.close()
     fault = next(row for row in stage_logs(runtime) if row["details"]["event_type"] == "communication_fault")
@@ -400,6 +493,27 @@ def test_dispersion_short_frame_publishes_failure_after_serial_cleanup(database,
     details = fault["details"]["error_details"]
     assert (details["frame_index"], details["expected"], details["actual"]) == (1, 24579, 123)
     assert details["receive_start_ms"] <= details["receive_end_ms"]
+
+
+def test_serial_finalization_failure_after_disconnect_preserves_frame(database, wire_factory, monkeypatch):
+    profile = serial_profile(database)
+    service = AcquisitionService(database)
+    task = service.create_task(dict(name="finalization", task_kind="evaporation", device_profile_id=profile["id"],
+                                    ccd_indices=[0], burn_frame_count=1, dark_frame_count=0))
+    wire = Wire([transfer(345)])
+    wire_factory[0].append(wire)
+
+    def reject_commit(*args, **kwargs):
+        assert wire.closed and service._hardware.current() is None
+        raise RuntimeError("cannot publish spectrum")
+
+    monkeypatch.setattr(service.repository, "_finalize_sample", reject_commit)
+    service.start(task["id"])
+    wait_for(lambda: service.get_task(task["id"])["status"] == "failed")
+    failed = service.get_task(task["id"])
+    assert failed["failure_message"] == "cannot publish spectrum"
+    assert not failed["samples"][0]["bands"] and failed["result_sha256"] is None
+    assert service.frames(task["id"], include_points=True)[0]["points"][0] == 345
 
 
 def test_real_repeat_waits_for_manual_start_and_preheat_creates_no_band(database, wire_factory):
@@ -422,18 +536,30 @@ def test_real_repeat_waits_for_manual_start_and_preheat_creates_no_band(database
     assert all(wire.closed for wire in wires)
 
 
-def test_open_failure_cannot_fall_back_to_simulation(database, monkeypatch):
+@pytest.mark.parametrize("kind", ["sample", "evaporation"])
+def test_open_failure_cannot_fall_back_to_simulation(database, wire_factory, monkeypatch, kind):
     profile = serial_profile(database)
     def unavailable(**settings):
         raise serial_acq.serial.SerialException("port is occupied")
-    monkeypatch.setattr(serial_acq.serial, "Serial", unavailable)
     service = AcquisitionService(database)
-    task = service.create_task({"name": "no hardware", "device_profile_id": profile["id"]})
-    with pytest.raises(AcquisitionError):
-        service.start(task["id"])
+    task = service.create_task({"name": "no hardware", "task_kind": kind, "device_profile_id": profile["id"],
+                                "ccd_indices": [0], "burn_frame_count": 1, "dark_frame_count": 0})
+    with monkeypatch.context() as blocked:
+        blocked.setattr(serial_acq.serial, "Serial", unavailable)
+        with pytest.raises(AcquisitionError) as error:
+            service.start(task["id"])
+    assert error.value.code == "serial_open_failed"
     result = service.get_task(task["id"])
-    assert result["status"] == "failed" and result["samples"] == []
+    assert result["status"] == "draft" and result["samples"] == []
+    assert result["messages"][-1]["code"] == "serial_open_failed" and not result["started_at"]
+    assert service._hardware.current() is None and task["id"] not in service._adapters
     assert not service.frames(task["id"])
+    wire = Wire([transfer(321)])
+    wire_factory[0].append(wire)
+    service.start(task["id"])
+    wait_for(lambda: service.get_task(task["id"])["status"] == "completed")
+    assert wire.closed and service.frames(task["id"], include_points=True)[0]["points"][0] == 321
+    assert len(service.list_tasks()) == 1
 
 
 def test_real_pause_rejected_and_shutdown_cancels_before_excitation(database, wire_factory, monkeypatch):

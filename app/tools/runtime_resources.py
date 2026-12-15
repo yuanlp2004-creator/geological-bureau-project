@@ -36,6 +36,13 @@ def load_runtime_resources(*, verify_sources: bool = True) -> dict[str, Any]:
         packaged = RESOURCE_ROOT / relative
         _verify_file(packaged, item, label="packaged")
         if verify_sources:
+            if key == "simulator.field-signals":
+                # Numeric aggregates are checked against their pinned digest above.
+                # Regenerating them requires the separate, read-only field archive.
+                generator = item.get("generated_by")
+                if generator != "app/tools/build_field_signals.py" or not (REPO_ROOT / generator).is_file():
+                    raise RuntimeError("Missing field signal generator")
+                continue
             # The PowerShell reader is maintained at item["source"]. Copy it to
             # the packaged path and update the manifest size and hash together.
             source = REPO_ROOT / Path(str(item.get("source", "")))

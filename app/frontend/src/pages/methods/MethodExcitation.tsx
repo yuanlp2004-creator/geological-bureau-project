@@ -39,7 +39,7 @@ export function MethodExcitation({
             }} />
           <span>区间曝光</span>
         </label>
-        <p className="method-exposure-help">关闭时按简单均值保存；开启后保存全时数据，保存方法后在“分析谱线”设置每条线的曝光起止帧。</p>
+        <p className="method-exposure-help">关闭时按各转角的存储方式保存。开启后，使用区间曝光的转角会保存全时数据，可在“分析谱线”设置起止帧。</p>
         <NumberField
           label="预激时间 (s)"
           value={conditions.pre_excitation_seconds}

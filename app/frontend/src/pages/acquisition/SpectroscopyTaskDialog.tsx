@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { FormFeedback, type useFormFeedback } from '../../components/FormFeedback'
+import { hardwareLockStore, OpenDeviceRecoveryContext, useHardwareLock } from '../../stores/hardwareLockStore'
 
 /** The page owns the draft; closing this dialog keeps its fields mounted. */
 export function SpectroscopyTaskDialog({ open, title, busy, error, feedback, actions, dismissLabel, onCancel, children }: {
@@ -17,6 +18,11 @@ export function SpectroscopyTaskDialog({ open, title, busy, error, feedback, act
   const dialog = useRef<HTMLDialogElement>(null)
   const previousFocus = useRef<Element | null>(null)
   const titleId = useId()
+  const openRecovery = useContext(OpenDeviceRecoveryContext)
+  const hardware = useHardwareLock()
+  // showModal() makes the top bar inert. Keep a path back without discarding this form.
+  const pending = feedback && openRecovery && (hardware.connectionTestRecovery || hardware.alignmentReleaseRecovery)
+  const recheck = feedback && !hardware.operation && ['testing', 'executing', 'unknown'].includes(hardware.status)
   useEffect(() => {
     const element = dialog.current
     if (!element) return
@@ -42,7 +48,13 @@ export function SpectroscopyTaskDialog({ open, title, busy, error, feedback, act
       {feedback && <FormFeedback feedback={feedback} />}
       {children}
     </div>
-    <footer><button type="button" className="secondary-button" disabled={busy}
-      onMouseDown={event => event.preventDefault()} onClick={onCancel}>{dismissLabel ?? '取消'}</button>{actions}</footer>
+    <footer>
+      <button type="button" className="secondary-button" disabled={busy}
+        onMouseDown={event => event.preventDefault()} onClick={onCancel}>{dismissLabel ?? '取消'}</button>
+      {pending ? <button type="button" className="primary-button" disabled={busy || Boolean(hardware.operation)}
+        onClick={openRecovery}>返回停机处理</button>
+        : recheck ? <button type="button" className="secondary-button" disabled={busy}
+          onClick={hardwareLockStore.refresh}>重新核实设备</button> : actions}
+    </footer>
   </dialog>
 }

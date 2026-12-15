@@ -5,16 +5,38 @@ import threading
 import time
 import re
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import wraps
 from typing import Any
 from ...db import Database, utc_now
 from .profiles import screen_conversion, validate_profile
 from .simulator import AcqSimulatorAdapter
+from .replay import Request
 from .factory import create_device_adapter
 from .motor_turn import motor_binding, prepare_motor_turn, save_motor_binding
-from .ownership import DeviceOwnership
+from .ownership import DeviceOwnership, DeviceUse
+from .serial_acq import SerialAcqAdapter
 from .values import DeviceError, DeviceEvent
 from .ports import bluetooth_connections as system_bluetooth_connections
+
+
+@dataclass(frozen=True)
+class _ConnectionTest:
+    use: DeviceUse
+    adapter: SerialAcqAdapter | AcqSimulatorAdapter
+    correlation_id: str
+    actor_user_id: int | None
+
+    def can_retry(self, actor_user_id: int | None, permissions: frozenset[str]) -> bool:
+        required = {
+            "sample-acquisition": "acquisition.execute",
+            "evaporation-acquisition": "acquisition.execute",
+            "dispersion": "dispersion.execute",
+        }.get(self.use.owner)
+        return "devices.execute" in permissions or (
+            actor_user_id is not None and self.actor_user_id == actor_user_id
+            and required is not None and required in permissions
+        )
 
 
 def device_command(method):
@@ -40,7 +62,10 @@ class DeviceService:
         self._on_serial_notice = on_serial_notice
         self._ownership = ownership or DeviceOwnership(exit_gate)
         self._alignment = None
-        self._connection_test = None
+        self._connection_test: _ConnectionTest | None = None
+        self._last_connection_test_stop: dict[str, str] | None = None
+        self._pending_alignment_release: str | None = None
+        self._last_alignment_release: str | None = None
 
     def bluetooth_devices(self) -> dict[str, Any]:
         result = system_bluetooth_connections()
@@ -96,10 +121,18 @@ class DeviceService:
                                  'JOIN device_profiles p ON p.id=s.profile_id WHERE s.id=1 AND p.enabled=1').fetchone()
         return int(row[0]) if row else 300
 
+    def _reserved_profile_id(self) -> int | None:
+        # A failed handle may already be closed while its stop is outstanding.
+        if self._connection_test is not None:
+            return self._connection_test.use.profile_id
+        if self._alignment is not None:
+            return self._alignment.profile_id
+        return None
+
     @device_command
     def select_profile(self, profile_id: int, actor_user_id: int) -> dict[str, Any]:
         profile = self.profile(profile_id)
-        if self.adapter.diagnostics()['connected'] and self.adapter.profile.get('id') != profile_id:
+        if self._reserved_profile_id() not in (None, profile_id):
             raise DeviceError('device_busy', '请先停止并断开当前设备，再切换设备档案', status_code=409)
         if not profile['enabled']:
             raise DeviceError('device_profile_disabled', '请先启用设备档案')
@@ -135,7 +168,8 @@ class DeviceService:
                    and (transport == 'simulator' or profile['port'] == port)]
         chosen = next((profile for profile in matches if current and profile['id'] == current['id']), None)
         chosen = chosen or next(iter(matches), None)
-        if self.adapter.diagnostics()['connected'] and (not chosen or self.adapter.profile.get('id') != chosen['id']):
+        reserved = self._reserved_profile_id()
+        if reserved is not None and (not chosen or reserved != chosen['id']):
             raise DeviceError('device_busy', '请先停止并断开当前设备，再切换通讯口', status_code=409)
         if chosen is None:
             base = current or next((profile for profile in profiles if profile['enabled']), None)
@@ -209,10 +243,13 @@ class DeviceService:
         self, profile_id: int, payload: dict[str, Any], actor_user_id: int | None = None
     ) -> dict[str, Any]:
         current = self.profile(profile_id)
-        if self.adapter.diagnostics()['connected'] and self.adapter.profile.get('id') == profile_id:
-            raise DeviceError('device_busy', '请先停止并断开当前设备，再修改连接参数', status_code=409)
         merged = {**current, **payload}
         normalized = validate_profile(merged)
+        if self._reserved_profile_id() == profile_id and any(
+            key not in {"screen_width_mm", "screen_resolution_px"} and normalized[key] != current[key]
+            for key in payload
+        ):
+            raise DeviceError('device_busy', '请先停止并断开当前设备，再修改连接参数', status_code=409)
         now = utc_now()
         try:
             with self.database.write() as db:
@@ -272,6 +309,8 @@ class DeviceService:
         previous = self._alignment
         try:
             diagnostics = self.adapter.diagnostics()
+            if previous is not None and not diagnostics["connected"]:
+                raise DeviceError("device_busy", "请先重试停止并确认设备已停机", status_code=409)
             if diagnostics["connected"] and (
                 profile["transport"] == "serial" or diagnostics["adapter"] != "acq-simulator"
             ):
@@ -325,7 +364,15 @@ class DeviceService:
             return
         if self.adapter.state.value != "connected" or self.adapter.profile.get("id") != profile_id:
             raise DeviceError("device_busy", "请先停止并断开当前调试，再开始摄谱", status_code=409)
-        self._disconnect_alignment(actor_user_id)
+        try:
+            self._disconnect_alignment(actor_user_id)
+        except DeviceError as exc:
+            # The old alignment still owns its port. No connection test or new
+            # capture exists yet, so recovery must target this handoff alone.
+            if exc.code == "serial_stop_unconfirmed" and self._alignment is not None:
+                self._pending_alignment_release = str(uuid.uuid4())
+                exc.details["alignment_release_id"] = self._pending_alignment_release
+            raise
 
     @contextmanager
     def capture_session(self, owner, profile_id, actor_user_id, *, position_controlled=False):
@@ -373,7 +420,7 @@ class DeviceService:
         profile_id = profile['id']
         correlation_id = str(uuid.uuid4())
         adapter = create_device_adapter(profile, exit_gate=self._exit_gate, on_serial_notice=self._on_serial_notice)
-        self._connection_test = (use, adapter, correlation_id)
+        self._connection_test = _ConnectionTest(use, adapter, correlation_id, actor_user_id)
         frame = None
         failure = None
         try:
@@ -426,41 +473,72 @@ class DeviceService:
     def _cancel_connection_test(self):
         test = self._connection_test
         if test is not None:
-            use, adapter, _ = test
-            use.cancel.set()
-            if hasattr(adapter, 'request_stop'):
-                adapter.request_stop()
+            test.use.cancel.set()
+            if hasattr(test.adapter, 'request_stop'):
+                test.adapter.request_stop()
 
-    def _confirm_connection_test_stop(self):
-        if self._connection_test is not None:
-            use, adapter, _ = self._connection_test
-            try:
-                adapter.retry_connection_test_stop()
-            except DeviceError as exc:
-                self._ownership.update(use, 'stop_unconfirmed', error=exc.detail())
-                raise
-            self._connection_test = None
-            self._ownership.release(use)
+    def _pending_connection_test(self, test_id: str) -> _ConnectionTest:
+        test = self._connection_test
+        if (test is None or test.correlation_id != test_id or test.use.state != 'stop_unconfirmed'
+                or test.use.task_id is not None or test.use.transport != 'serial'):
+            raise DeviceError("connection_test_changed", "当前停机状态已变化，请刷新后重新核对", status_code=409)
+        return test
+
+    def _release_connection_test(self, test: _ConnectionTest, confirmed_by: str) -> dict[str, Any]:
+        self._last_connection_test_stop = {"id": test.correlation_id, "stop_confirmed_by": confirmed_by}
+        self._connection_test = None
+        self._ownership.release(test.use)
+        event = DeviceEvent("disconnected", test.adapter.state, correlation_id=test.correlation_id,
+                            message="已记录现场停机确认" if confirmed_by == "operator" else "连接测试已停止",
+                            details={"stop_confirmed_by": confirmed_by})
+        return {"diagnostics": self.diagnostics(), "event": event.to_dict()}
+
+    def _retry_connection_test_stop(self, test: _ConnectionTest, actor_user_id: int | None) -> dict[str, Any]:
+        details = {"correlation_id": test.correlation_id, "port": test.use.port, "owner": test.use.owner}
+        try:
+            test.adapter.retry_connection_test_stop()
+        except DeviceError as exc:
+            self._ownership.update(test.use, 'stop_unconfirmed', error=exc.detail())
+            self._audit(actor_user_id, "device.connection_test.retry_stop.failed", test.use.profile_id,
+                        {**details, **exc.detail()})
+            raise
+        confirmed_by = "instrument" if test.adapter.diagnostics()["stop_confirmed"] else "port_closed"
+        self._audit(actor_user_id, "device.connection_test.retry_stop", test.use.profile_id,
+                    {**details, "stop_confirmed_by": confirmed_by})
+        return self._release_connection_test(test, confirmed_by)
+
+    @device_command
+    def retry_connection_test_stop(self, test_id: str, actor_user_id: int, permissions: frozenset[str]) -> dict[str, Any]:
+        # A capture may fail before a task exists. Never route this permission
+        # through disconnect(), which can interrupt an unrelated operation.
+        test = self._pending_connection_test(test_id)
+        if not test.can_retry(actor_user_id, permissions):
+            raise DeviceError("permission_denied", "当前账户不能重试本次连接测试的停机", status_code=403)
+        return self._retry_connection_test_stop(test, actor_user_id)
 
     @device_command
     def confirm_connection_test_stopped(self, test_id: str, actor_user_id: int) -> dict[str, Any]:
-        test = self._connection_test
-        if test is None or test[2] != test_id or test[0].state != 'stop_unconfirmed':
-            raise DeviceError("connection_test_changed", "当前停机状态已变化，请刷新后重新核对", status_code=409)
-        use, adapter, correlation_id = test
-        adapter.close_connection_test_port()
-        self._audit(actor_user_id, "device.connection_test.operator_confirmed_stop", use.profile_id,
-                    {"correlation_id": correlation_id, "port": use.port})
-        self._connection_test = None
-        self._ownership.release(use)
-        event = DeviceEvent("disconnected", adapter.state, correlation_id=correlation_id,
-                            message="已记录现场停机确认", details={"stop_confirmed_by": "operator"})
-        return {"diagnostics": self.diagnostics(), "event": event.to_dict()}
+        test = self._pending_connection_test(test_id)
+        test.adapter.close_connection_test_port()
+        self._audit(actor_user_id, "device.connection_test.operator_confirmed_stop", test.use.profile_id,
+                    {"correlation_id": test.correlation_id, "port": test.use.port})
+        return self._release_connection_test(test, "operator")
+
+    @device_command
+    def retry_alignment_release(self, release_id: str, actor_user_id: int) -> dict[str, Any]:
+        use = self._alignment
+        if (not release_id or release_id != self._pending_alignment_release
+                or use is None or use.state != "stop_unconfirmed" or self._connection_test is not None):
+            raise DeviceError("device_recovery_changed", "待断开的调试连接已变化，请刷新设备状态", status_code=409)
+        self._ownership.check_alignment(use)
+        self._assert_turn_idle()
+        return self._disconnect_alignment(actor_user_id)
 
     def disconnect(self, actor_user_id: int | None = None) -> dict[str, Any]:
         self._cancel_connection_test()
         with self._control:
-            self._confirm_connection_test_stop()
+            if self._connection_test is not None:
+                self._retry_connection_test_stop(self._connection_test, actor_user_id)
             return self._disconnect_alignment(actor_user_id)
 
     def _disconnect_alignment(self, actor_user_id):
@@ -478,8 +556,13 @@ class DeviceService:
         self._ownership.release(use)
         self._alignment = None
         self._angle = self._settled_at = None
+        release_id = self._pending_alignment_release
+        if release_id:
+            self._last_alignment_release = release_id
+            self._pending_alignment_release = None
         self._audit(
-            actor_user_id, "device.disconnect", None, {"state": event.state.value, "correlation_id": correlation_id}
+            actor_user_id, "device.disconnect", None, {"state": event.state.value, "correlation_id": correlation_id,
+                **({"alignment_release_id": release_id} if release_id else {})}
         )
         return {"diagnostics": self.diagnostics(), "event": event.to_dict()}
 
@@ -498,6 +581,8 @@ class DeviceService:
                 seed=int(payload.get("seed", 0)),
                 fault_frame=payload.get("fault_frame"),
                 correlation_id=correlation_id,
+                **({"alignment": True, "library": (self.database.path.parent, Request("alignment"))}
+                   if isinstance(self.adapter, AcqSimulatorAdapter) else {}),
             )
         except DeviceError as exc:
             self._update_alignment()
@@ -565,7 +650,8 @@ class DeviceService:
     def stop_debug(self, actor_user_id: int | None = None) -> dict[str, Any]:
         self._cancel_connection_test()
         with self._control:
-            self._confirm_connection_test_stop()
+            if self._connection_test is not None:
+                self._retry_connection_test_stop(self._connection_test, actor_user_id)
             return self._stop_debug(actor_user_id)
 
     def _stop_debug(self, actor_user_id):
@@ -595,15 +681,23 @@ class DeviceService:
     def _update_alignment(self):
         self._ownership.update(self._alignment, self.adapter.state.value)
 
-    def diagnostics(self) -> dict:
+    def diagnostics(self, *, actor_user_id: int | None = None, permissions: frozenset[str] = frozenset()) -> dict:
         result = self.adapter.diagnostics()
         alignment = self._alignment
         if alignment is not None and alignment.error:
             result['last_error'] = alignment.error
+        if self._pending_alignment_release and alignment is not None and alignment.state == "stop_unconfirmed":
+            result["alignment_release_recovery"] = {"id": self._pending_alignment_release, "port": alignment.port}
+        elif self._last_alignment_release:
+            result["last_alignment_release_id"] = self._last_alignment_release
         test = self._connection_test
-        if test is not None and test[0].state == 'stop_unconfirmed':
-            use, _, test_id = test
-            result.update(last_error=use.error, connection_test_recovery={"id": test_id, "port": use.port})
+        if test is not None and test.use.state == 'stop_unconfirmed':
+            result.update(last_error=test.use.error, connection_test_recovery={
+                "id": test.correlation_id, "port": test.use.port, "owner": test.use.owner,
+                "can_retry": test.can_retry(actor_user_id, permissions),
+            })
+        elif self._last_connection_test_stop is not None:
+            result["last_connection_test_stop"] = self._last_connection_test_stop.copy()
         return {**result, "angle_deg": self._angle, "turning": self._turn_cancel is not None}
 
     def _assert_turn_idle(self) -> None:
@@ -672,7 +766,7 @@ class DeviceService:
             self._angle = self._settled_at = None
         try:
             if motor is None:
-                receipt = self.adapter.position_angle(angle, correlation_id)
+                receipt = self.adapter.position_angle(angle, correlation_id, turn_slot=options["angles"].index(angle))
             else:
                 receipt = motor.position(angle, correlation_id, cancel)
             with self._control:

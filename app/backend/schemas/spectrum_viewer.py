@@ -27,12 +27,17 @@ class SpectrumSampleNumbersRequest(BaseModel):
     entries: list[SpectrumSampleNumber] = Field(max_length=1000)
 
 
-class SpectrumPrintRequest(BaseModel):
+class SpectrumPrintOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
     print_scope: Literal['visible', 'ccd'] = 'visible'
     print_layers: list[Literal['curve', 'grayscale']] = Field(default_factory=lambda: ['curve'], min_length=1, max_length=2)
     print_scale: Literal['fit_long', 'fit_short', 'ccd_10x'] = 'fit_long'
     paper: Literal['A4', 'A3', 'Letter'] = 'A4'
+    printer_name: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class SpectrumPrintRequest(SpectrumPrintOptions):
+    capture_turn_index: int | None = Field(default=None, ge=0, le=255)
     visible_x_axis: Literal['native', 'point_index'] = 'native'
 
     visible_x_min: float

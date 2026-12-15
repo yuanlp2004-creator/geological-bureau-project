@@ -1,12 +1,14 @@
 import { useHardwareStopRetry } from '../../stores/hardwareLockStore'
-import { api, saveFile, type AcquisitionTask } from '../../api'
+import { api, type AcquisitionTask } from '../../api'
+import { CaptureSpectrumPrint } from './CaptureSpectrumPrint'
 import type { DeviceCcd } from '../../api/devices'
 import { SpectrumInspector, type SpectrumViewRange } from '../../components/SpectrumInspector'
 import { stateLabel } from './acquisitionView'
 import { captureStatusInput } from './spectroscopyStatus'
 import { SpectroscopyConsole } from './SpectroscopyConsole'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { CaptureBandList } from './CaptureBandList'
+import { captureRecords, captureSequences, sampleSessionId } from './captureRecords'
 import { useCaptureRecordNumbers } from './useCaptureRecordNumbers'
 import { useCaptureObservation } from './useCaptureObservation'
 import { CaptureTurnPages } from './CaptureTurnPages'
@@ -15,6 +17,7 @@ import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { CaptureMeasurement, useCaptureMeasurement } from './CaptureMeasurement'
 import { AcquisitionMonitoring } from './AcquisitionMonitoring'
 import type { AcquisitionIntervention } from '../../api/acquisition'
+import type { SampleQueue } from '../../api/sampleQueues'
 
 // 父页面统一持有草稿、选中项和请求状态。
 type PanelProps = {
@@ -32,6 +35,9 @@ type PanelProps = {
   sampleInput?: ReactNode
   selected: AcquisitionTask | null
   formalTask?: AcquisitionTask | null
+  recordTasks?: readonly AcquisitionTask[]
+  recordQueue?: SampleQueue
+  hasQueuedSample?: boolean
   onShowFormalTask: () => void
   onChooseTurnTask: (id: number) => void
   apply: (action: "start" | "preheat" | "pause" | "resume" | "stop", turnIndex?: number, singleTurn?: boolean) => Promise<void>
@@ -51,7 +57,7 @@ export function SampleAcquisitionMonitor({
   token, active = true, canExport, canReadSpectra, canReadMethods, onToast, finish, canFinish, inputToolbar, sampleInput,
   selected,
   canWriteSamples, sampleMode,
-  formalTask,
+  formalTask, recordTasks = [], recordQueue, hasQueuedSample = false,
   onShowFormalTask,
   onChooseTurnTask,
   apply, intervene,
@@ -69,25 +75,25 @@ export function SampleAcquisitionMonitor({
   const retryStop = useHardwareStopRetry(selected?.task_kind === 'evaporation' ? 'evaporation-acquisition' : 'sample-acquisition',
     selected?.active_capture_id ?? selected?.id)
   const running = Boolean(selected && ['countdown', 'pre_excitation', 'burn', 'dark'].includes(selected.status))
-  const acquiring = Boolean(selected && ['countdown', 'pre_excitation', 'burn', 'dark', 'stopping'].includes(selected.status))
+  const captureStatus = captureStatusInput(selected)
+  const acquiring = running || captureStatus.status === 'stopping' || captureStatus.status === 'continuing'
   const enabled = Boolean(selected && !busy && canExecute)
   const isPreheat = selected?.sample_kind === 'preheat'
   const formal = isPreheat ? formalTask : selected
   const formalEnded = Boolean(formal && ['completed', 'failed', 'stopped'].includes(formal.status))
   const [sampleId, setSampleId] = useState<number | null>(null)
-  const [band, setBand] = useState<{ key: string; points: number[]; sha256?: string } | null>(null)
+  const [band, setBand] = useState<{ key: string; points: number[]; sha256: string; canAdjustExposure?: boolean } | null>(null)
   const [error, setError] = useState('')
   const [preheatSpectrum, setPreheatSpectrum] = useState<{ key: string; points: number[]; sha256?: string } | null>(null)
   const [preheatError, setPreheatError] = useState<{ key: string; message: string } | null>(null)
-  const [printing, setPrinting] = useState(false)
+  const [printView, setPrintView] = useState<{ key: string; range: SpectrumViewRange }>()
   const [measurementOpen, setMeasurementOpen] = useState(false)
-  const generation = useRef(0)
   const sampleTurns = formal?.turns
   const awaitingTurn = selected?.status === 'paused' && selected.turns?.awaiting_turn
   const simulationTransport = selected?.profile.transport === 'simulator' && canExecute &&
     (running || selected.status === 'paused' && !awaitingTurn && !selected.monitoring?.state.awaiting_intervention)
   const lockedTurn = acquiring || selected?.status === 'paused' && !awaitingTurn
-  const nextTurn = formal?.status === 'between_repeats' ? 0 : sampleTurns?.turn_index ?? 0
+  const nextTurn = hasQueuedSample || formal?.status === 'between_repeats' ? 0 : sampleTurns?.turn_index ?? 0
   const [viewTurn, setViewTurn] = useState(0)
   useEffect(() => { setViewTurn(selected?.capture_turn?.turn_index ?? nextTurn) }, [selected?.id, nextTurn])
   const turnIndex = selected?.capture_turn?.turn_index ?? (lockedTurn ? nextTurn : viewTurn)
@@ -114,20 +120,32 @@ export function SampleAcquisitionMonitor({
     }} />
   const preheatComplete = selected?.sample_kind === 'preheat' && selected.status === 'completed'
   const preheatKey = `${token}:${selected?.id}:${ccd}:${preheatComplete}`
-  const completed = formal?.samples.filter(sample => sample.sample_kind !== 'preheat' && sample.bands.length > 0
-    && sample.finalized && !sample.discarded && sample.status === 'completed') ?? []
-  const recordNumbers = useCaptureRecordNumbers(token, active && sampleMode && formal ? `task:${formal.id}` : null,
-    completed.map(sample => sample.id).join(','), canReadSpectra, canWriteSamples, busy || acquiring || isPreheat || selected?.status === 'paused', onToast)
+  // The saved record owns the plot, exposure and print data only. The live task
+  // continues to own the right-hand input, turn order and all device operations.
+  const { sources, completed } = captureRecords(formal, recordTasks)
+  const observedSample = isPreheat || acquiring ? undefined : completed.find(sample => sample.id === sampleId)
+  const plotTask = observedSample ? sources.get(observedSample.task_id)! : selected
+  const session = sampleMode && formal ? sampleSessionId(formal) : undefined
+  const numberTask = observedSample?.task_id ?? formal?.id
+  const group = active && sampleMode && formal ? session ? `session:${session}` : `task:${numberTask}` : null
+  const numbered = session ? completed : completed.filter(sample => sample.task_id === numberTask)
+  const recordNumbers = useCaptureRecordNumbers(token, group, numbered.map(sample => `sample:${sample.id}`).join(','),
+    canReadSpectra, canWriteSamples, busy || acquiring || isPreheat || selected?.status === 'paused', onToast)
+  const sequences = captureSequences(completed, !session && formal?.queue_id === recordQueue?.id ? recordQueue : undefined)
   const recordName = (sample: typeof completed[number]) => {
     const record = recordNumbers.names.get(`sample:${sample.id}`)
     return (record ? record.sample_name : sample.sample_name) || '未命名'
   }
-  const observedSample = isPreheat ? undefined : completed.find(sample => sample.id === sampleId)
+  const recordSequence = (sample: typeof completed[number]) => {
+    const record = recordNumbers.names.get(`sample:${sample.id}`)
+    if (record && (session || record.sample_no > 0 || !record.sample_name)) return record.sample_no
+    return sequences.get(sample.id)
+  }
   const measurementTask = (!observedSample || measurementOpen) && !isPreheat && selected?.task_kind === 'sample' ? selected : undefined
   const measuring = measurementOpen && Boolean(measurementTask)
   const measurement = useCaptureMeasurement(token, measuring ? measurementTask : undefined, turnIndex, ccd)
-  const observedSlot = observedSample?.bands.findIndex(item => item.ccd_index === ccd && (!selected?.turns || item.turn_index === turnIndex)) ?? -1
-  const observedKey = `${token}:${selected?.id}:${observedSample?.id}:${turnIndex}:${ccd}`
+  const observedSlot = observedSample?.bands.findIndex(item => item.ccd_index === ccd && (!plotTask?.turns || item.turn_index === turnIndex)) ?? -1
+  const observedKey = `${token}:${plotTask?.id}:${observedSample?.id}:${turnIndex}:${ccd}`
   const [turnPreview, setTurnPreview] = useState<{ key: string; points?: number[]; error?: string } | null>(null)
   const previewKey = awaitingTurn && !observedSample && turnIndex < nextTurn ? `${observedKey}:${selected?.current_repeat_index}` : null
   useEffect(() => {
@@ -143,22 +161,21 @@ export function SampleAcquisitionMonitor({
   }, [previewKey])
   useEffect(() => { setSampleId(null) }, [selected?.id])
   useEffect(() => { if (acquiring) setSampleId(null) }, [acquiring])
-  const newestSampleId = completed[completed.length - 1]?.id
+  const newestSampleId = completed.filter(sample => sample.task_id === formal?.id).slice(-1)[0]?.id
   useEffect(() => {
     if (!isPreheat && newestSampleId !== undefined && ['completed', 'between_repeats'].includes(selected?.status ?? '')) setSampleId(newestSampleId)
   }, [selected?.id, selected?.status, newestSampleId, isPreheat])
   useEffect(() => {
-    generation.current++
     setBand(null); setError('')
     if (!observedSample) return
     let cancelled = false
     void api.acquisitionBands(token, observedSample.id, true).then(bands => {
       if (cancelled) return
-      const next = bands.find(item => item.ccd_index === ccd && (!selected?.turns || item.turn_index === turnIndex))
+      const next = bands.find(item => item.ccd_index === ccd && (!plotTask?.turns || item.turn_index === turnIndex))
       if (!next?.mean_points?.length) return setError('当前CCD没有已保存谱带')
-      setBand({ key: observedKey, points: next.mean_points, sha256: next.mean_sha256 })
+      setBand({ key: observedKey, points: next.mean_points, sha256: next.mean_sha256, canAdjustExposure: next.can_adjust_exposure })
     }).catch(failure => { if (!cancelled) setError(failure instanceof Error ? failure.message : '读取已保存谱带失败') })
-    return () => { cancelled = true; generation.current++ }
+    return () => { cancelled = true }
   }, [token, observedSample?.id, ccd, observedKey])
   // Keep the last burn trace while dark frames finish; warm-up has no formal mean band.
   useEffect(() => {
@@ -190,9 +207,9 @@ export function SampleAcquisitionMonitor({
     : preheatComplete ? preheat?.points ?? (selected?.dark_frames_captured === 0 ? livePoints : []) : previewKey ? preview?.points ?? [] : livePoints
   const measurementMatchesPlot = !measuring || !measurement.scope || measurement.scope.ccd === ccd && measurement.scope.turn === turnIndex
   const detailSample = measuring && measurement.scope
-    ? completed.find(sample => sample.repeat_index === measurement.scope?.repeat) : observedSample
+    ? completed.find(sample => sample.task_id === measurementTask?.id && sample.repeat_index === measurement.scope?.repeat) : observedSample
   const detailSlot = detailSample?.bands.findIndex(band => band.ccd_index === ccd
-    && (!selected?.turns || band.turn_index === turnIndex) && band.storage_mode === 'full_interval') ?? -1
+    && (!plotTask?.turns || band.turn_index === turnIndex) && band.storage_mode === 'full_interval') ?? -1
   const liveDetails = selected && !detailSample && !selected.monitoring?.state.awaiting_intervention && measurementMatchesPlot
     && (measuring ? measurement.frame?.points.length && measurement.scope
       : preheatComplete || preview?.points?.length || lockedTurn && selected.burn_frames_captured > 0)
@@ -208,11 +225,15 @@ export function SampleAcquisitionMonitor({
       } : undefined
   const stableMeasurement = measuring && measurement.held && measurementMatchesPlot && measurement.scope && measurement.frame?.frame_sha256
   const savedBand = observedSlot >= 0 ? observedSample?.bands[observedSlot] : undefined
-  const canExpose = Boolean(!measuring && (preheatComplete || savedBand?.storage_mode === 'full_interval'))
-  const defaultInterval: [number, number] = [isPreheat ? 1 : turn?.start_frame ?? 1,
-    (isPreheat ? selected?.burn_frame_count : turn?.end_frame ?? selected?.burn_frame_count) ?? 1]
-  const captureLines = useCaptureObservation({ token, task: selected, canReadMethods, active, turnIndex, ccd, ccdIndices: visibleCcds,
-    chooseCcd: setCcdIndex, onToast, defaultInterval,
+  const sampleTitle = (savedBand?.storage_mode ?? turn?.storage_mode ?? formal?.storage_mode) === 'full_interval'
+    ? '全时样品' : '均值样品'
+  const canExpose = Boolean(!measuring && (preheatComplete || savedBand?.storage_mode === 'full_interval'
+    || savedBand?.storage_mode === 'averaged' && observed?.canAdjustExposure))
+  const plotTurn = plotTask?.turns?.plan.find(item => item.turn_index === turnIndex)
+  const defaultInterval: [number, number] = [isPreheat ? 1 : plotTurn?.start_frame ?? 1,
+    (isPreheat ? selected?.burn_frame_count : plotTurn?.end_frame ?? plotTask?.burn_frame_count) ?? 1]
+  const captureLines = useCaptureObservation({ token, task: plotTask, canReadMethods, active, turnIndex, ccd, ccdIndices: visibleCcds,
+    chooseCcd: setCcdIndex, onToast, defaultInterval, fixedView: fixed.enabled,
     canInspect: Boolean(active && !busy && points.length && (stableMeasurement || !acquiring && !measuring && (observed || preheatComplete && preheat))),
     readScope: stableMeasurement && measurement.scope && measurement.frame ? {
       key: `frame:${measurement.scope.repeat}:${measurement.scope.frame}:${selected?.monitoring?.state.attempt ?? 0}`,
@@ -221,7 +242,7 @@ export function SampleAcquisitionMonitor({
     } : !measuring && selected && (observedSample || preheatComplete) ? {
       key: preheatComplete ? 'preheat' : `sample:${observedSample?.id}`,
       source: { repeat_index: observedSample?.repeat_index ?? selected.current_repeat_index, turn_index: turnIndex, ccd_index: ccd },
-      canExpose,
+      canExpose, manualExposureOnly: savedBand?.storage_mode === 'averaged',
     } : null,
   })
   const plottedPoints = captureLines.appliedBand?.values ?? points
@@ -230,38 +251,21 @@ export function SampleAcquisitionMonitor({
   const canBrowseRecords = !busy && !acquiring && !isPreheat && !recordNumbers.recordLocked
   const measurementAction = measurementTask && <SpectroscopyToolButton icon="crosshair" label="测量观察" aria-pressed={measuring}
     onClick={() => { measurement.reset(); setMeasurementOpen(value => !value) }} />
-  const print = async (range: SpectrumViewRange) => {
-    if (!selected || !observedSample || !observed || !canExport || printing || busy || acquiring) return
-    const ticket = generation.current
-    setPrinting(true)
-    try {
-      const recordId = `sample:${observedSample.id}`
-      const result = await api.printSpectrumPdf(token, recordId, {
-        print_scope: 'visible', print_layers: ['grayscale', 'curve'], print_scale: 'fit_long', paper: 'A4',
-        visible_x_axis: 'point_index', intensity_mode: 'legacy_2_0_2',
-        visible_x_min: range.xMin - 1, visible_x_max: range.xMax - 1, visible_y_min: range.yMin, visible_y_max: range.yMax,
-        ccd: observedSlot, line: 0, mode: 'mean', reference_shift: 0,
-        selected_record_ids: [recordId], priority_record_id: recordId, frame_phase: 'burn', frame_index: 0,
-        exposure_start: captureLines.appliedBand?.interval[0], exposure_end: captureLines.appliedBand?.interval[1],
-      })
-      if (ticket !== generation.current) return
-      const path = await saveFile(result.blob, `摄谱-${recordName(observedSample)}-CCD${ccd + 1}.pdf`)
-      if (ticket === generation.current) onToast(path ? `谱图PDF已保存：${path}` : '已取消保存')
-    } catch (failure) {
-      if (ticket === generation.current) onToast(failure instanceof Error ? failure.message : '打印谱图失败')
-    } finally { setPrinting(false) }
-  }
+  const interval = captureLines.appliedBand?.interval
+  const printKey = `${observedKey}:${interval?.join('-') ?? 'stored'}`
+  useEffect(() => { setPrintView(undefined) }, [printKey, active, acquiring, measuring])
+  const range = printView?.key === printKey ? printView.range : undefined
   return (
     <SpectroscopyConsole className="acquisition-monitor" commandShortcuts={active} showSimulationTransport={simulationTransport}
       inputToolbar={inputToolbar} sampleInput={sampleInput}
       monitoring={selected?.task_kind === 'sample' && !isPreheat && selected.monitoring &&
         <AcquisitionMonitoring key={selected.id} monitoring={selected.monitoring} enabled={enabled} intervene={intervene} />}
       topActions={<><SpectroscopyToolButton icon="sample-input" label="录入已摄样品编号"
-        disabled />
+        disabled={!sampleMode || !recordNumbers.canEdit} onClick={recordNumbers.edit} />
         {captureLines.actions}
         {measurementAction}</>}
       turnPages={turnPages}
-      bandTitle={formal?.task_kind === 'evaporation' ? '蒸发数据' : formal?.storage_mode === 'full_interval' ? '全时样品' : '均值样品'}
+      bandTitle={formal?.task_kind === 'evaporation' ? '蒸发数据' : sampleTitle}
       showRepeats={selected?.task_kind !== 'evaporation'}
       context={isPreheat ? <>
         <span>预热观察（不生成正式谱带）</span>
@@ -273,25 +277,27 @@ export function SampleAcquisitionMonitor({
       recordValue={String(selected?.id ?? '')} recordChoices={selected ? [{ value: String(selected.id), name: selected.sample_name || selected.name }] : []}
       repeats={selected?.repeat_count}
       viewLabel={`${measuring ? '原始燃烧帧' : observedSample ? `已保存谱带 · ${recordName(observedSample)} / ${observedSample.repeat_index + 1}` : preheatComplete ? '预热燃烧谱图 · 仅观察' : '实时谱图'}${turn ? ` · ${turn.angle_deg}°` : ''}`}
-      records={<><CaptureBandList title={!sampleMode ? '蒸发谱带' : formal?.storage_mode === 'full_interval' ? '全时样品' : '均值样品'}
+      records={<><CaptureBandList title={!sampleMode ? '蒸发谱带' : sampleTitle}
         actions={sampleMode && recordNumbers.actions} variant={sampleMode ? 'sample' : 'band'} showReturn={sampleMode}
         emptyText={isPreheat ? '尚无正式谱带。预热仅供观察，不生成正式谱带。' : '当前任务没有已保存的正式谱带。'}
-        rows={completed.map(sample => ({ id: sample.id, name: recordName(sample), sequence: recordNumbers.names.get(`sample:${sample.id}`)?.sample_no ?? sample.repeat_index + 1,
+        rows={completed.map(sample => ({ id: sample.id, name: recordName(sample), sequence: recordSequence(sample),
           detail: sampleMode ? `重复 ${sample.repeat_index + 1} · ${selected?.turns?.multiple ? `${selected.turns.plan.length} 转角 · ` : ''}${new Set(sample.bands.map(band => band.ccd_index)).size} CCD` : undefined }))}
         selected={measuring ? null : observedSample?.id ?? null} disabled={!canBrowseRecords} onChoose={id => {
           setMeasurementOpen(false)
           measurement.reset()
           setSampleId(id)
         }} />{recordNumbers.dialog}</>}
-      finish={{ run: finish, enabled: canFinish }} name={formal?.name ?? selected?.name} {...captureStatusInput(selected)}
-      start={{ run: () => apply('start', startAngle), enabled: enabled && canStart && readyAngle,
-        disabledReason: formalEnded ? '正式任务已结束，请新建任务后再摄谱' : !readyAngle ? '请先从当前待采转角开始' : undefined }}
+      finish={{ run: finish, enabled: canFinish }} name={formal?.name ?? selected?.name} {...captureStatus}
+      start={{ run: () => apply('start', startAngle), enabled: enabled && canStart && (hasQueuedSample || readyAngle),
+        disabledReason: formalEnded && !canStart && !hasQueuedSample ? (formal?.status === 'completed' ? '正式任务已结束，请选择待测样品或新建任务' : '正式任务已结束，可按原条件重测')
+          : !readyAngle && !hasQueuedSample ? '请先从当前待采转角开始' : undefined }}
       singleTurn={sampleTurns?.multiple || formal?.capture_turn?.multiple ? { run: () => apply('start', startAngle, true), enabled: enabled && canStart && readyAngle,
         disabledReason: !readyAngle ? '请先从当前待采转角开始' : undefined } : undefined}
       preheat={{ run: () => apply('preheat', sampleTurns ? turnIndex : undefined), enabled: enabled && canPreheat }}
       pause={{ run: () => apply('pause'), enabled: enabled && running && simulationTransport }}
       resume={{ run: () => apply('resume'), enabled: enabled && simulationTransport && selected?.status === 'paused' }}
-      stop={{ run: () => apply('stop'), enabled: enabled && (retryStop || selected?.active_capture_id !== undefined
+      stop={{ run: () => apply('stop'), required: retryStop || selected?.active_capture_id !== undefined,
+        enabled: enabled && (retryStop || selected?.active_capture_id !== undefined
         || ['countdown', 'pre_excitation', 'burn', 'dark', 'paused', 'stopping', 'between_repeats'].includes(selected?.status ?? ''))
         && !selected?.monitoring?.state.awaiting_intervention }}
       progress={selected ? [
@@ -316,9 +322,22 @@ export function SampleAcquisitionMonitor({
           bandNavigation={{ previous: () => setSampleId(completed[recordIndex - 1]?.id ?? null), next: () => setSampleId(completed[recordIndex + 1]?.id ?? null),
             canPrevious: !measuring && canBrowseRecords && recordIndex > 0,
             canNext: !measuring && canBrowseRecords && recordIndex < completed.length - 1 }}
-          onPrint={canExport && !measuring ? range => void print(range) : undefined}
-          printDisabledReason={measuring ? '切回已保存谱带后可打印' : printing ? '正在生成谱图PDF' : busy || acquiring ? '采集操作完成后可打印' : !observedSample ? '选择左侧已保存谱带后可打印' : !observed ? '等待已保存谱带读取完成' : undefined}
+          onPrint={canExport && !measuring ? range => setPrintView({ key: printKey, range }) : undefined}
+          printDisabledReason={measuring ? '切回已保存谱带后可打印' : busy || acquiring ? '采集操作完成后可打印' : !observedSample ? '选择左侧已保存谱带后可打印' : !observed || captureLines.reading ? '等待谱带读取完成' : undefined}
           emptyText={measurement.error || displayError || (measuring ? '等待已入库的原始燃烧帧…' : observedSample ? '正在读取已保存谱带…' : preheatComplete || previewKey ? '正在读取燃烧帧…' : '开始采集后显示实时 CCD 曲线')} />
+        {range && observedSample && observed && !measuring && !acquiring && canExport &&
+          <CaptureSpectrumPrint token={token} name={`摄谱-${recordName(observedSample)}-CCD${ccd + 1}`}
+            onClose={() => setPrintView(undefined)} onToast={onToast} render={async options => {
+              const recordId = `sample:${observedSample.id}`
+              return (await api.printSpectrumPdf(token, recordId, {
+                ...options, visible_x_axis: 'point_index', intensity_mode: 'legacy_2_0_2',
+                visible_x_min: range.xMin - 1, visible_x_max: range.xMax - 1, visible_y_min: range.yMin, visible_y_max: range.yMax,
+                ccd: observedSlot, line: 0, mode: 'mean', reference_shift: 0,
+                selected_record_ids: [recordId], priority_record_id: recordId, frame_phase: 'burn', frame_index: 0,
+                exposure_start: interval?.[0], exposure_end: interval?.[1],
+                capture_turn_index: interval && savedBand?.storage_mode === 'averaged' ? turnIndex : undefined,
+              })).blob
+            }} />}
       </>}
     </SpectroscopyConsole>
   )

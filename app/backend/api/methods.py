@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 from ..schemas.methods import (
     MethodActionRequest,
+    MethodCopy,
     MethodCreate,
     MethodCurrentResponse,
     MethodPrintRequest,
@@ -167,13 +168,18 @@ def publish_method(
 @router.post("/api/v1/methods/{method_id}/copy", response_model=MethodResponse, status_code=201, tags=["methods"])
 def copy_method(
     method_id: int,
-    payload: MethodCreate,
+    payload: MethodCopy,
     session: Session = Depends(require_permission("methods.write")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> MethodResponse:
     with translate_errors(MethodDomainError, method_error):
-        return MethodResponse(**runtime.methods_service().copy(method_id, payload.name, session.user_id))
+        return MethodResponse(**runtime.methods_service().copy(
+            method_id, payload.name, session.user_id,
+            expected_latest_version=payload.expected_latest_version,
+            conditions=payload.conditions if "conditions" in payload.model_fields_set else None,
+            line_edit=payload.line_edit,
+        ))
 
 
 @router.post("/api/v1/methods/{method_id}/open", response_model=MethodResponse, tags=["methods"])
@@ -252,6 +258,7 @@ def detect_spectral_line(
             payload.actual_wavelength_nm,
             payload.scan_width_points,
             payload.line_id,
+            payload.new_line_angle_deg,
         )
 
 

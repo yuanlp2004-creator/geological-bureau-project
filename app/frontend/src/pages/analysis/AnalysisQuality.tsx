@@ -1,178 +1,154 @@
-import { CheckCircle2, Clock3, RefreshCw, ShieldAlert } from 'lucide-react'
-import { api, type AnalysisRun } from '../../api'
-import type { AnalysisQcGroup } from '../../api/analysis'
-import { useState } from 'react'
-import { qcGroupBlocksPublishing } from './standardCurveModel'
+import { useEffect, useState } from 'react'
+import { api, type AnalysisQcGroup, type AnalysisQcMember, type AnalysisRun } from '../../api'
+import { ViewerDialog } from '../spectra/ViewerDialog'
+import { qcGroupBlocksPublishing, qcHasInvalidInternalStandard } from './standardCurveModel'
+import type { useAnalysisRunActions } from './useAnalysisRunActions'
+import './analysis-quality-dialog.css'
 
-// 父页面统一持有草稿、选中项和请求状态。
-type PanelProps = {
+type Props = {
   selected: AnalysisRun
   busy: boolean
   canQuality: boolean
-  mutate: (operation: () => Promise<AnalysisRun>, success: string) => Promise<boolean>
+  mutate: ReturnType<typeof useAnalysisRunActions>['mutate']
   token: string
   qcGroups: AnalysisQcGroup[]
-  qualityDecision: (group: NonNullable<AnalysisRun["quality"]["latest_snapshot"]>["groups"][number], action: "accept" | "exclude" | "restore", lineResultId: number | null, reason: string) => void
+  onClose: () => void
 }
 
-export function AnalysisQuality({
-  selected,
-  busy,
-  canQuality,
-  mutate,
-  token,
-  qcGroups,
-  qualityDecision,
-}: PanelProps) {
-  const [groupByLine, setGroupByLine] = useState<Record<string, number>>({})
-  const context = `${selected.id}-${qcGroups[0]?.line_id ?? ''}`
-  const groupKey = (group: AnalysisQcGroup) => group.sample_group_position ?? group.acquisition_task_id
-  const pendingGroups = qcGroups.filter(qcGroupBlocksPublishing)
-  const currentGroup = qcGroups.find((group) => groupKey(group) === groupByLine[context])
-    ?? pendingGroups[0]
-    ?? qcGroups[0]
+const reasons = {
+  accept: '人工复核后接受当前重复性提示',
+  exclude: '重复测量复核后剔除',
+  restore: '恢复原始重复测量',
+}
+
+// 重新编号的分析副本按组位置区分同名样品，原批次沿用采集任务。
+const groupId = (group: AnalysisQcGroup) => group.sample_group_position ?? group.acquisition_task_id
+
+function reading(value: number | null, digits = 5) {
+  if (value == null) return '—'
+  const magnitude = Math.abs(value)
+  return magnitude >= 1e6 || (magnitude > 0 && magnitude < 10 ** -digits)
+    ? value.toExponential(5) : value.toFixed(digits)
+}
+
+function warningText(warning: AnalysisQcGroup['warnings'][number]) {
+  if (warning.threshold == null) return warning.message
+  const unit = warning.code === 'analysis_qc_rsd_exceeded' ? '%' : ''
+  return `${warning.message} ${warning.threshold}${unit}`
+}
+
+export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcGroups, onClose }: Props) {
+  const [heldGroupId, setHeldGroupId] = useState<number | null>(null)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [error, setError] = useState('')
+  const pending = qcGroups.filter(qcGroupBlocksPublishing)
+  // 剔除后即使已达标，也保留当前组供恢复或确认。
+  const group = qcGroups.find(item => groupId(item) === heldGroupId) ?? pending[0]
+  useEffect(() => {
+    if (!group && !busy) onClose()
+  }, [busy, group, onClose])
+  if (!group) return null
+
+  const snapshot = selected.quality.latest_snapshot
+  const writable = canQuality && !busy && selected.status === 'completed' && !!snapshot
+  const blocked = qcGroupBlocksPublishing(group)
+  const stats = group.statistics
+  const current = group.members.find(member => member.line_result_id === selectedId) ?? group.members[0]
+  const canAccept = writable && stats.effective_count > 0 && !qcHasInvalidInternalStandard(group)
+  const canExclude = (member: AnalysisQcMember) =>
+    member.included && stats.effective_count > (member.invalid_internal_standard ? 0 : 1)
+  const reportError = (failure: unknown) =>
+    setError(failure instanceof Error ? failure.message : '数据检查失败，请重新统计')
+
+  const save = async (action: keyof typeof reasons | 'recalculate', member?: AnalysisQcMember) => {
+    if (!writable || !snapshot) return
+    if (action === 'accept' && (!blocked || !canAccept)) return
+    if (action === 'exclude' && (!member || !canExclude(member))) return
+    if (action === 'restore' && (!member || member.included)) return
+    setError('')
+    if (action !== 'accept') setHeldGroupId(groupId(group))
+    const saved = await mutate(() => action === 'recalculate'
+      ? api.recalculateAnalysisQuality(token, selected.id)
+      : api.decideAnalysisQuality(token, selected.id, {
+          acquisition_task_id: group.acquisition_task_id,
+          sample_group_position: group.sample_group_position,
+          qc_snapshot_id: action === 'accept' ? snapshot.id : undefined,
+          line_id: group.line_id,
+          action,
+          line_result_id: member?.line_result_id ?? null,
+          reason: reasons[action],
+        }), '', undefined, reportError)
+    if (saved && action === 'accept') setHeldGroupId(null)
+  }
+
   return (
-    <div className="analysis-workspace analysis-quality-panel" aria-label="重复测量质控">
-      <div className="surface-heading">
-        <div>
-          <h3>重复性检查</h3>
+    <ViewerDialog title="数据检查" onClose={onClose} closeDisabled={busy}>
+      <div className="analysis-quality-dialog" aria-busy={busy}>
+        <div className="quality-identifiers" aria-live="polite">
+          <span>谱线 <strong>{group.element} {group.wavelength_nm.toFixed(4)} nm</strong></span>
+          <span>分析号 <strong>{group.sample_name}</strong></span>
+          <span>待处理 {pending.length} 组</span>
         </div>
-        <div className="analysis-actions">
-          <span
-            className={`snapshot-state ${!selected.quality.latest_snapshot ? 'pending' : pendingGroups.length ? 'blocked' : 'ready'}`}
-          >
-            {!selected.quality.latest_snapshot ? <Clock3 size={14} /> : pendingGroups.length ? <ShieldAlert size={14} /> : <CheckCircle2 size={14} />}
-            {selected.quality.latest_snapshot
-              ? (pendingGroups.length ? '确认本线各组后可发布' : '本线复核通过')
-              : '尚未计算'}
-          </span>
-          <button
-            className="secondary-button"
-            disabled={busy || !canQuality || selected.status !== 'completed'}
-            onClick={() =>
-              void mutate(
-                () => api.recalculateAnalysisQuality(token, selected.id),
-                '重复统计已形成新的不可变质控快照'
-              )
-            }
-          >
-            <RefreshCw size={14} />
-            重新统计
-          </button>
-        </div>
-      </div>
-      {!selected.quality.latest_snapshot && (
-        <div className="empty-state compact-empty">
-          分析完成后计算平均值、极差、标准差、RSD、ID 和有效次数。
-        </div>
-      )}
-      {qcGroups.length > 0 && <label className="field qc-sample-picker">
-        <span>检查样品 · {pendingGroups.length} 组待复核</span>
-        <select aria-label="重复性检查样品" value={currentGroup ? groupKey(currentGroup) : ''} disabled={busy}
-          onChange={(event) => setGroupByLine((current) => ({ ...current, [context]: Number(event.target.value) }))}>
-          {qcGroups.map((group) => <option key={groupKey(group)} value={groupKey(group)}>
-            {group.warnings.length && !group.warning_accepted ? '⚠ ' : ''}{group.sample_name} · {group.warning_accepted ? '已接受' : group.warnings.length ? '待复核' : '正常'}
-          </option>)}
-        </select>
-      </label>}
-      <div className="analysis-qc-groups">
-        {(currentGroup ? [currentGroup] : []).map((group) => (
-          <article
-            key={`${groupKey(group)}-${group.line_id}`}
-            className={`surface qc-group ${group.warnings.length ? 'warning' : 'ready'}`}
-          >
-            <header>
-              <div>
-                <strong>{group.sample_name}</strong>
-                <span>
-                  {group.element} {group.wavelength_nm.toFixed(3)} nm · {group.repeat_count} 次重复
-                </span>
-              </div>
-              <div className="qc-group-actions">
-                <span className={`qc-state ${group.warning_accepted ? 'accepted' : group.warnings.length ? 'warning' : 'ready'}`}>
-                  {group.warnings.length && !group.warning_accepted ? <ShieldAlert size={14} /> : <CheckCircle2 size={14} />}
-                  {group.warning_accepted ? '已人工接受' : group.warnings.length ? '待复核' : '统计正常'}
-                </span>
-                {group.statistics.effective_count > 0 && qcGroupBlocksPublishing(group) && (
-                  <button
-                    className="secondary-button"
-                    disabled={busy || !canQuality}
-                    onClick={() => qualityDecision(group, 'accept', null, '人工复核后接受当前重复性提示')}
-                  >
-                    接受提示
-                  </button>
-                )}
-              </div>
-            </header>
-            {group.warnings.length > 0 && (
-              <div className="qc-warning-list" role="note" aria-label="重复测量提示">
-                <ShieldAlert size={16} />
-                <div>
-                  {group.warnings.map((warning) => (
-                    <p key={warning.code}>{warning.message}</p>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="qc-stat-grid">
-              {(
-                [
-                  ['均值', group.statistics.mean],
-                  ['极差', group.statistics.range],
-                  ['标准差', group.statistics.stddev],
-                  ['RSD %', group.statistics.rsd],
-                  ['ID', group.statistics.id],
-                  ['有效次数', group.statistics.effective_count]
-                ] as Array<[string, number | null]>
-              ).map(([label, value]) => (
-                <div key={label}>
-                  <span>{label}</span>
-                  <strong>{value == null ? '—' : label === '有效次数' ? value : value.toFixed(5)}</strong>
-                </div>
-              ))}
-            </div>
-            <div className="qc-members">
-              <table aria-label={`${group.sample_name}重复测量明细`}>
-                <thead>
-                  <tr><th>重复测量</th><th>测量值</th><th>状态</th><th>操作</th></tr>
-                </thead>
-                <tbody>
-                  {group.members.map((member) => (
-                    <tr key={member.line_result_id} className={member.included ? '' : 'excluded'}>
-                      <td>重复 {member.repeat_index + 1}</td>
-                      <td className="qc-measurement">{member.value.toFixed(6)}</td>
-                      <td><span className={`qc-member-state ${member.included ? 'included' : 'excluded'}`}>{member.included ? '有效' : '已剔除'}</span></td>
-                      <td>
-                        {member.included ? (
-                          <button
-                            className="secondary-button"
-                            disabled={busy || !canQuality}
-                            onClick={() =>
-                              qualityDecision(group, 'exclude', member.line_result_id, '重复测量复核后剔除')
-                            }
-                          >
-                            剔除
-                          </button>
-                        ) : (
-                          <button
-                            className="secondary-button"
-                            disabled={busy || !canQuality}
-                            onClick={() =>
-                              qualityDecision(group, 'restore', member.line_result_id, '恢复原始重复测量')
-                            }
-                          >
-                            恢复
-                          </button>
-                        )}
-                      </td>
+        <div className="quality-details">
+          <div className="quality-repeats" key={groupId(group)}>
+            <table aria-label={`${group.sample_name}重复测量明细`}>
+              <thead><tr><th>序号</th><th>强度</th><th>状态</th></tr></thead>
+              <tbody>
+                {group.members.map(member => {
+                  const chosen = member === current
+                  return (
+                    <tr key={member.line_result_id} tabIndex={chosen ? 0 : -1} aria-selected={chosen}
+                      className={!member.included ? 'excluded' : member.invalid_internal_standard ? 'invalid' : ''}
+                      onFocus={() => setSelectedId(member.line_result_id)}
+                      onClick={event => event.currentTarget.focus()}
+                      onDoubleClick={() => void save(member.included ? 'exclude' : 'restore', member)}
+                      onKeyDown={event => {
+                        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+                        event.preventDefault()
+                        const row = event.currentTarget
+                        const next = event.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling
+                        if (next instanceof HTMLTableRowElement) next.focus()
+                      }}>
+                      <td>{member.repeat_index + 1}</td>
+                      <td title={String(member.value)}>{reading(member.value, 6)}</td>
+                      <td>{!member.included ? '已剔除' : member.invalid_internal_standard ? '内标无效' : '有效'}</td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </article>
-        ))}
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <dl aria-label="重复测量统计">
+            <dt>平均值</dt><dd>{reading(stats.mean)}</dd>
+            <dt>最小值</dt><dd>{reading(stats.minimum)}</dd>
+            <dt>最大值</dt><dd>{reading(stats.maximum)}</dd>
+            <dt>极差</dt><dd>{reading(stats.range)}</dd>
+            <dt>标准偏差</dt><dd>{reading(stats.stddev)}</dd>
+            <dt>RSD（%）</dt><dd>{reading(stats.rsd, 2)}</dd>
+            <dt>ID</dt><dd>{reading(stats.id, 2)}</dd>
+            <dt>有效点数</dt><dd>{stats.effective_count}</dd>
+          </dl>
+        </div>
+        <div role="note" aria-label="重复测量提示" className={blocked ? 'quality-warning' : 'quality-ready'}>
+          {blocked ? group.warnings.map(warningText).join('，') || '本组无有效重复，请恢复或重新测量' : '本组检查通过'}
+        </div>
+        {!canQuality && <p role="note">当前账户只能查看，请由有重复质控权限的人员处理。</p>}
+        {error && <p role="alert">{error}</p>}
+        <footer>
+          <button type="button" className="secondary-button" disabled={!writable}
+            onClick={() => void save('recalculate')}>重新统计</button>
+          <button type="button" className="secondary-button" accessKey="y" disabled={!writable || !current || current.included}
+            onClick={() => void save('restore', current)}>恢复</button>
+          <button type="button" className="secondary-button" accessKey="n" disabled={!writable || !current || !canExclude(current)}
+            onClick={() => void save('exclude', current)}>剔除</button>
+          <button type="button" className="primary-button" accessKey="o" disabled={busy || (blocked && !canAccept)}
+            onClick={event => {
+              if (event.detail > 1) return
+              if (blocked) void save('accept')
+              else setHeldGroupId(null)
+            }}>{blocked ? '接受提示' : '确定'}</button>
+        </footer>
       </div>
-    </div>
+    </ViewerDialog>
   )
 }

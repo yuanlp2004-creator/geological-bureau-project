@@ -7,8 +7,8 @@ import sqlite3
 from copy import deepcopy
 from typing import Any
 from ...db import Database, utc_now
-from ...schemas.methods import MethodCreate, MethodSave, MethodUpdate
-from .values import _json, _normalize_conditions, validate_method_name, DEFAULT_CONDITIONS
+from ...schemas.methods import MethodCondition, MethodCreate, MethodLineEdit, MethodSave, MethodUpdate
+from .values import _condition_patch, _json, _normalize_conditions, validate_method_name, DEFAULT_CONDITIONS
 from .errors import MethodDomainError
 from .geometry import MethodGeometry, MethodLineLocator, prepared_layout_geometry
 from .repository import MethodRepository
@@ -259,6 +259,40 @@ class MethodService:
         with self.database.write() as db:
             return self._update_in_transaction(db, method_id, payload, actor_user_id)
 
+    @staticmethod
+    def _check_version(latest: sqlite3.Row | None, expected: int | None) -> None:
+        if expected is not None and (latest is None or latest["version"] != expected):
+            raise MethodDomainError(
+                "method_version_changed", "方法已有更新，本次未保存；请先保留输入并刷新核对", status_code=409
+            )
+
+    @staticmethod
+    def _apply_edits(
+        source: dict[str, Any], conditions: MethodCondition | dict[str, Any] | None,
+        line_edit: MethodLineEdit | None, *, explicit_draft: bool = False,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], tuple[str, str, dict[str, Any]] | None]:
+        from ..spectral_lines import apply_line_input, bind_new_line
+
+        result = deepcopy(source)
+        # 先以编辑器显示的单位应用谱线，再随整套方法换算一次。两处编辑共用最终校验。
+        edit = apply_line_input(result["lines"], line_edit.line_id, line_edit.input) if line_edit else None
+        current = source["conditions"]
+        patch = _condition_patch(conditions)
+        unit_changes = []
+        # 回传未改动的旧版条件时，保留原存储档案、曝光语义和版本。
+        if explicit_draft or any(key not in current or current[key] != value for key, value in patch.items()):
+            updated = _normalize_conditions(current, patch)
+            result["conditions"] = updated
+            if updated.get("analysis_unit") != current.get("analysis_unit"):
+                for index, line in enumerate(result["lines"]):
+                    converted = convert_line_unit(line, updated.get("analysis_unit", ""))
+                    if converted.get("unit") != line.get("unit"):
+                        unit_changes.append({"line_id": line.get("id"), "from": line.get("unit"), "to": converted["unit"]})
+                    result["lines"][index] = converted
+        if line_edit and line_edit.line_id is None and edit:
+            bind_new_line(result['conditions'], edit[1], line_edit.input.new_line_angle_deg)
+        return result, unit_changes, edit
+
     def _update_in_transaction(
         self, db: sqlite3.Connection, method_id: int, payload: MethodUpdate, actor_user_id: int
     ) -> dict[str, Any]:
@@ -275,49 +309,44 @@ class MethodService:
                 db.execute("UPDATE methods SET name=?, updated_at=? WHERE id=?", (name, now, method_id))
                 self.repository._audit(db, actor_id, "method.rename", method_id, {"from": row["name"], "to": name})
         metadata: dict[str, Any] = {}
-        if payload.description is not None:
+        if payload.description is not None and payload.description.strip() != row["description"]:
             metadata["description"] = payload.description.strip()
         if payload.work_type is not None:
             work_type = payload.work_type.strip()
             if not work_type:
                 raise MethodDomainError("work_type_required", "工作类型不能为空", fields=["work_type"])
-            metadata["work_type"] = work_type
+            if work_type != row["work_type"]:
+                metadata["work_type"] = work_type
         if metadata:
             db.execute(
                 "UPDATE methods SET description=COALESCE(?, description), work_type=COALESCE(?, work_type), updated_at=? WHERE id=?",
                 (metadata.get("description"), metadata.get("work_type"), now, method_id),
             )
             self.repository._audit(db, actor_id, "method.metadata.update", method_id, metadata)
-        if payload.conditions is not None:
-            latest = self.repository._latest_row(db, method_id)
-            latest_payload = (
-                json.loads(latest["payload_json"]) if latest else {"conditions": deepcopy(DEFAULT_CONDITIONS)}
+        saving = isinstance(payload, MethodSave)
+        line_edit = payload.line_edit if saving else None
+        edit = None
+        if payload.conditions is not None or line_edit:
+            editor = self.bind_line_editor(db)
+            source = editor.load(method_id).payload
+            updated, unit_changes, edit = self._apply_edits(
+                source, payload.conditions, line_edit, explicit_draft=not saving
             )
-            from .legacy_values import legacy_payload
-            latest_payload = legacy_payload(latest_payload, db, method_id)
-            current = latest_payload.get("conditions", {})
-            conditions = _normalize_conditions(current, payload.conditions)
-            # 一次草稿事务内换算谱线，标准强度和已发布版本保持原样。
-            unit_changes = []
-            if conditions.get("analysis_unit") != current.get("analysis_unit"):
-                for index, line in enumerate(latest_payload.get("lines", [])):
-                    converted = convert_line_unit(line, conditions.get("analysis_unit", ""))
-                    if converted.get("unit") != line.get("unit"):
-                        unit_changes.append({"line_id": line.get("id"), "from": line.get("unit"), "to": converted["unit"]})
-                    latest_payload["lines"][index] = converted
-            latest_payload["conditions"] = conditions
-            version, errors = self._insert_payload_draft(db, method_id, latest_payload, actor_user_id, now)
-            db.execute("UPDATE methods SET updated_at=? WHERE id=?", (now, method_id))
-            self.repository._audit(
-                db,
-                actor_id,
-                "method.update",
-                method_id,
-                {"version": version, "validation_issue_count": len(errors), "unit_changes": unit_changes},
-            )
+            if not saving or updated != source:
+                version, errors = self._insert_payload_draft(db, method_id, updated, actor_user_id, now)
+                db.execute("UPDATE methods SET updated_at=? WHERE id=?", (now, method_id))
+                self.repository._audit(
+                    db, actor_id, "method.update", method_id,
+                    {"version": version, "validation_issue_count": len(errors), "unit_changes": unit_changes},
+                )
+                if edit:
+                    editor.audit(method_id, version, actor_id, len(errors), *edit)
         row = db.execute("SELECT * FROM methods WHERE id=?", (method_id,)).fetchone()
         current = db.execute("SELECT current_method_id FROM method_runtime_state WHERE id=1").fetchone()
-        return self.repository._method_dict(db, row, current_id=current[0] if current else None)
+        result = self.repository._method_dict(db, row, current_id=current[0] if current else None)
+        if edit:
+            result["changed_line_id"] = edit[1]
+        return result
 
     def publish(self, method_id: int, actor_user_id: int) -> dict[str, Any]:
         with self.database.write() as db:
@@ -371,18 +400,16 @@ class MethodService:
             if row is None or row["status"] == "deleted":
                 raise MethodDomainError("method_not_found", "方法不存在", status_code=404)
             latest = self.repository._latest_row(db, method_id)
-            if payload.expected_latest_version is not None and (
-                latest is None or latest["version"] != payload.expected_latest_version
-            ):
-                raise MethodDomainError(
-                    "method_version_changed", "方法已有更新，本次未保存；请先保留输入并刷新核对", status_code=409
-                )
+            self._check_version(latest, payload.expected_latest_version)
             try:
                 updated = self._update_in_transaction(db, method_id, payload, actor_user_id)
                 latest = self.repository._latest_row(db, method_id)
                 if latest is not None and latest["state"] == "published":
                     return updated
-                return self._publish_in_transaction(db, method_id, actor_user_id)
+                published = self._publish_in_transaction(db, method_id, actor_user_id)
+                if "changed_line_id" in updated:
+                    published["changed_line_id"] = updated["changed_line_id"]
+                return published
             except MethodDomainError as exc:
                 if exc.code != "invalid_method_draft":
                     raise
@@ -392,18 +419,22 @@ class MethodService:
                     "invalid_method_save", f"方法未保存：{message}", fields=exc.fields, details=exc.details
                 ) from exc
 
-    def copy(self, method_id: int, name: str, actor_user_id: int) -> dict[str, Any]:
+    def copy(
+        self, method_id: int, name: str, actor_user_id: int, *, expected_latest_version: int | None = None,
+        conditions: MethodCondition | dict[str, Any] | None = None, line_edit: MethodLineEdit | None = None,
+    ) -> dict[str, Any]:
         name = validate_method_name(name)
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
             source = db.execute("SELECT * FROM methods WHERE id=? AND status <> 'deleted'", (method_id,)).fetchone()
             if source is None:
                 raise MethodDomainError("method_not_found", "方法不存在", status_code=404)
             if self.repository._duplicate_name(db, name):
                 raise MethodDomainError("method_name_exists", "方法名称已存在", status_code=409)
-            latest = self.repository._latest_row(db, method_id)
-            source_payload = (
-                json.loads(latest["payload_json"]) if latest else {"conditions": deepcopy(DEFAULT_CONDITIONS)}
-            )
+            self._check_version(self.repository._latest_row(db, method_id), expected_latest_version)
+            editor = self.bind_line_editor(db)
+            source_payload = editor.load(method_id).payload
+            edited, unit_changes, edit = self._apply_edits(source_payload, conditions, line_edit)
             now = utc_now()
             cursor = db.execute(
                 "INSERT INTO methods(name, description, work_type, status, current_version, created_at, updated_at) "
@@ -411,7 +442,14 @@ class MethodService:
                 (name, source["description"], source["work_type"], now, now),
             )
             new_id = int(cursor.lastrowid)
-            version, errors = self._insert_payload_draft(db, new_id, deepcopy(source_payload), actor_user_id, now)
+            version, errors = self._insert_payload_draft(db, new_id, edited, actor_user_id, now)
+            if errors and edited != source_payload:
+                raise MethodDomainError(
+                    "invalid_method_copy", f"方法未另存：{errors[0]['message']}",
+                    fields=sorted({error["field"] for error in errors}), details={"validation_errors": errors},
+                )
+            if edit:
+                editor.audit(new_id, version, actor_user_id, len(errors), *edit)
             self.repository._audit(
                 db,
                 self.repository._valid_actor(db, actor_user_id),
@@ -419,12 +457,16 @@ class MethodService:
                 new_id,
                 {
                     "source_method_id": method_id,
+                    "unit_changes": unit_changes,
                     "version": version,
                     "validation_issue_count": len(errors),
                 },
             )
             row = db.execute("SELECT * FROM methods WHERE id=?", (new_id,)).fetchone()
-            return self.repository._method_dict(db, row)
+            result = self.repository._method_dict(db, row)
+            if edit:
+                result["changed_line_id"] = edit[1]
+            return result
 
     _layout_geometry = staticmethod(MethodGeometry._layout_geometry)
 

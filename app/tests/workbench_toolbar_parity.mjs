@@ -3,7 +3,7 @@ import { copyFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { call, navigate } from './contract_browser_support.mjs'
-import { openViewerPlotAction, openViewerPlotMenu, selectViewerFile, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
+import { assertViewerPlotMenu, openViewerPlotMenu, selectViewerFile, setViewerDisplayMode, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 // FmView.dfm TlbLines and TlbTsImage. FmViewMulti hides pan and print.
 // Describe every visible control in order, including controls without an image.
@@ -153,7 +153,7 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
     await waitForSpectrumInk(host)
     if (label === '蒸发曲线') {
       const menu = await openViewerPlotMenu(host)
-      assert.equal(await menu.getByRole('menuitem', { name: /^(查看原始帧|蒸发帧统计)$/ }).count(), 0)
+      await assertViewerPlotMenu(menu, true)
       const toggle = menu.getByRole('menuitemcheckbox', { name: '显示分时', exact: true })
       await toggle.waitFor()
       if (await toggle.getAttribute('aria-checked') === 'true') {
@@ -164,9 +164,25 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
       await host.getByRole('complementary', { name: '分时数据' }).getByText('第1次积分强度', { exact: true }).waitFor()
     }
     if (label === '谱图查看') {
-      await openViewerPlotAction(host, '查看原始帧')
-      const dialog = host.getByRole('dialog', { name: '原始帧', exact: true })
-      await dialog.getByRole('button', { name: '关闭原始帧', exact: true }).click()
+      const menu = await openViewerPlotMenu(host)
+      await assertViewerPlotMenu(menu)
+      assert.equal(await menu.getByRole('menuitem', { name: '上一 CCD' }).isDisabled(), true)
+      const fixed = menu.getByRole('menuitemcheckbox', { name: '固定视图' })
+      assert.equal(await fixed.getAttribute('aria-checked'), 'true')
+      await fixed.click()
+      await openViewerPlotMenu(host)
+      assert.equal(await fixed.getAttribute('aria-checked'), 'false')
+      await fixed.click()
+      await setViewerDisplayMode(host, 'single')
+      await assertViewerPlotMenu(await openViewerPlotMenu(host), true)
+      await menu.getByRole('menuitemcheckbox', { name: '显示分时' }).click()
+      const panel = host.getByRole('complementary', { name: '分时数据' })
+      await panel.getByText('第1次积分强度', { exact: true }).waitFor()
+      await panel.getByText('第1次空白强度', { exact: true }).waitFor()
+      await setViewerDisplayMode(host, 'multi')
+      await assertViewerPlotMenu(await openViewerPlotMenu(host))
+      assert.equal(await host.locator('.spectrum-point-panel').count(), 0)
+      await page.keyboard.press('Escape')
     }
     const expected = label === '色散曲线' ? wdtBar : label === '样品分析' ?
       ['选择分析谱线','定位分析谱线','曝光区间', ...sampleActions] : [...fields, ...sampleActions]

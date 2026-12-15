@@ -28,7 +28,12 @@ type LockSnapshot = {
   transport: string | null
   port: string | null
   activeOwner: string | null
+  activeTaskId: number | null
   operation: OperationToken | null
+  connectionTestRecovery?: Adapter['connection_test_recovery']
+  lastConnectionTestStop?: Adapter['last_connection_test_stop']
+  alignmentReleaseRecovery?: Adapter['alignment_release_recovery']
+  lastAlignmentReleaseId?: string
 }
 
 const alignmentStops = new Set(['debug_stop', 'disconnect', 'finish'])
@@ -49,6 +54,9 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
   let issue: Issue | null = null
   let recovery: CaptureRecovery | undefined
   let inFlight: { snapshot: LockSnapshot; result: Promise<DeviceDiagnostics | null> } | undefined
+  let cleanupCheck: ReturnType<typeof setTimeout> | undefined
+  let pendingCheck: ReturnType<typeof setTimeout> | undefined
+  let pendingReads = 0
 
   function readSnapshot(): LockSnapshot {
     const capture = occupancy && occupancy.owner !== 'alignment' ? occupancy : null
@@ -60,12 +68,24 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
       : capture ? 'capturing'
       : state === 'debugging' ? 'debugging'
       : adapter?.connected ? 'connected_idle' : 'idle'
+    // Only a server-identified test or failed idle port handoff can leave the
+    // current page. Active capture and motor failures keep their own controls.
+    const taskless = issue?.stop && occupancy?.state === 'stop_unconfirmed' &&
+      occupancy.task_id == null && !adapter?.turning
+    const connectionTestRecovery = taskless && !adapter?.connected ? adapter?.connection_test_recovery : undefined
+    const alignmentReleaseRecovery = taskless && occupancy?.owner === 'alignment' && !adapter?.connection_test_recovery
+      ? adapter?.alignment_release_recovery : undefined
     return {
-      status, operation,
+      status, operation, connectionTestRecovery, lastConnectionTestStop: adapter?.last_connection_test_stop,
+      alignmentReleaseRecovery, lastAlignmentReleaseId: adapter?.last_alignment_release_id,
       profileId: occupancy?.profile_id ?? (adapter?.connected ? adapter.profile_id : null) ?? operation?.profileId ?? null,
       port: occupancy?.port ?? (adapter?.connected ? adapter.port : null) ?? null,
       transport: occupancy?.transport ?? (adapter?.connected ? adapter.adapter === 'acq-simulator' ? 'simulator' : 'serial' : null),
-      activeOwner: capture?.owner ?? (status === 'turning' || status === 'debugging' ? 'alignment' : null)
+      activeTaskId: capture?.task_id ?? null,
+      activeOwner: connectionTestRecovery || alignmentReleaseRecovery ? null :
+        capture?.task_id != null ? capture.owner :
+        status === 'turning' || status === 'debugging' ||
+          (status === 'stop_unconfirmed' && occupancy?.owner === 'alignment') ? 'alignment' : null
     }
   }
 
@@ -76,6 +96,9 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
   }
 
   function reset(next: Session | null) {
+    clearTimeout(cleanupCheck)
+    clearTimeout(pendingCheck)
+    pendingReads = 0
     session = next
     adapter = occupancy = operation = abandoned = null
     recovery = inFlight = undefined
@@ -131,7 +154,8 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
   function canRetryStop(owner: string, taskId?: number) {
     const target = issue?.stop
     if (!target) return false
-    if (owner === 'device-connection') return true
+    if (owner === 'device-connection') return Boolean(snapshot.connectionTestRecovery || snapshot.alignmentReleaseRecovery)
+    if (snapshot.connectionTestRecovery || snapshot.alignmentReleaseRecovery) return false
     if (target.owner === 'alignment') return owner === 'alignment'
     return target.owner === owner && target.taskId === taskId
   }
@@ -162,9 +186,30 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
       && profileId !== snapshot.profileId && (kind === 'test' || kind.startsWith('capture_')))
       return { ok: false, reason: '当前连接的是其他设备档案，请先断开设备。' }
     const token = { ...request }
+    clearTimeout(cleanupCheck)
+    clearTimeout(pendingCheck)
+    pendingReads = 0
     operation = token
     publish()
     return { ok: true, token }
+  }
+
+  // An interrupted request can leave a short-lived reservation in the first
+  // diagnostics response. Never infer completion or replay a command on timeout.
+  function recheckPendingUse() {
+    clearTimeout(pendingCheck)
+    const current = session
+    if (!current || operation || abandoned || !occupancy || occupancy.task_id != null ||
+        !['testing', 'connecting', 'stopping', 'reserved'].includes(occupancy.state)) {
+      pendingReads = 0
+      return
+    }
+    if (pendingReads >= 20) return
+    const expected = snapshot
+    const delay = Math.min(10_000, 250 * 2 ** pendingReads++)
+    pendingCheck = setTimeout(() => {
+      if (session === current && snapshot === expected) void reconcile(current.token)
+    }, delay)
   }
 
   function reconcile(authToken: string): Promise<DeviceDiagnostics | null> {
@@ -175,26 +220,40 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
     const result = Promise.resolve().then(async () => {
       if (snapshot !== requested) return null
       try {
-        const [diagnostics, recovered] = await Promise.all([fetchDiagnostics(authToken), captureRecovery?.read()])
+        const [diagnostics, recovered] = await Promise.all([
+          fetchDiagnostics(authToken), captureRecovery?.read().catch(error => ({ error }))
+        ])
         if (snapshot !== requested) return null
-        if (!abandoned && !issue?.stop) issue = null
         const serverUse = diagnostics.ownership ?? diagnostics.active_captures?.[0]
+        // A failed task-list refresh cannot hide a stop failure reported by the instrument service.
+        if (recovered && 'error' in recovered && !serverUse) throw recovered.error
+        const next = diagnostics.adapter
+        const pendingId = requested.connectionTestRecovery?.id
+        const releaseId = requested.alignmentReleaseRecovery?.id
+        const confirmed = (pendingId && next.last_connection_test_stop?.id === pendingId ||
+          releaseId && next.last_alignment_release_id === releaseId) &&
+          !serverUse && !next.connection_test_recovery && !next.alignment_release_recovery &&
+          !next.last_error && !next.connected && !next.turning
+        if (!abandoned && (!issue?.stop || confirmed)) issue = null
         if (serverUse) occupancy = { ...serverUse, transport: serverUse.transport ?? 'serial' }
         else if (occupancy?.transport !== 'simulator' || occupancy.owner === 'alignment') occupancy = null
-        if (occupancy?.state === 'stop_unconfirmed' && !issue?.stop)
+        if (occupancy?.state === 'stop_unconfirmed')
           stopIssue(occupancy.owner, occupancy.task_id, occupancy.last_error?.message ?? '请检查仪器状态')
-        setAdapter(diagnostics.adapter)
+        setAdapter(next)
         if (!abandoned && captureRecovery) {
-          if (!serverUse) setCapture(captureRecovery.owner, recovered ?? null, occupancy?.task_id ?? undefined)
+          if (!serverUse && !(recovered && 'error' in recovered))
+            setCapture(captureRecovery.owner, recovered ?? null, occupancy?.task_id ?? undefined)
           recovery = undefined
         }
         publish()
+        recheckPendingUse()
         publishDiagnostics?.(diagnostics)
         return diagnostics
       } catch (error) {
         if (snapshot === requested) {
           if (!issue?.stop) issue = { reason: error instanceof Error ? error.message : '无法读取设备诊断' }
           publish()
+          recheckPendingUse()
           publishDiagnosticError?.(error)
         }
         return null
@@ -206,6 +265,19 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
 
   function refresh() {
     if (session) void reconcile(session.token)
+  }
+
+  // Task state and serial cleanup can arrive in different responses. Only re-read
+  // diagnostics for this exact task. Time passing never releases the device.
+  async function checkCaptureCleanup(owner: string, taskId: number, attempt = 0) {
+    const current = session
+    const sameTask = () => session === current && !operation && !issue &&
+      occupancy?.owner === owner && occupancy.task_id === taskId && occupancy.transport === 'serial'
+    if (!current || !sameTask()) return
+    const result = await reconcile(current.token)
+    if (!result || !sameTask() || attempt >= 5 || occupancy?.state === 'reserved' || occupancy?.state === 'paused') return
+    clearTimeout(cleanupCheck)
+    cleanupCheck = setTimeout(() => void checkCaptureCleanup(owner, taskId, attempt + 1), 250 * 2 ** attempt)
   }
 
   function markUnknown(reason: string, captureRecovery?: CaptureRecovery) {
@@ -281,6 +353,9 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
     },
     stopSession: () => reset(null),
     blockedReason,
+    refresh,
+    canHandOffDeviceRecovery: () => Boolean((snapshot.connectionTestRecovery || snapshot.alignmentReleaseRecovery) &&
+      !operation && !abandoned),
     canRetryStop,
     acquireOperation,
     owns,
@@ -309,7 +384,11 @@ export function createHardwareLockStore({ fetchDiagnostics, publishDiagnostics, 
     observeCapture(observation: LockSnapshot | null, owner: string, activity: CaptureActivity | null, taskId?: number) {
       if (observation !== snapshot || operation || issue) return
       if (!activity && occupancy?.owner === owner && (taskId === undefined || taskId === occupancy.task_id)) {
-        if (occupancy.transport === 'serial') { refresh(); return }
+        if (occupancy.transport === 'serial') {
+          if (occupancy.task_id != null) void checkCaptureCleanup(owner, occupancy.task_id)
+          else refresh()
+          return
+        }
         taskId = occupancy.task_id ?? undefined
       }
       if (activity?.taskId === occupancy?.task_id && activity?.state === occupancy?.state) return

@@ -1,6 +1,6 @@
 [package]
 name = "geospectrum"
-version = "0.1.0"
+version = "0.1.1"
 description = "GeoSpectrum desktop shell"
 authors = ["GeoSpectrum"]
 edition = "2021"
@@ -15,6 +15,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "query"] }
+futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]

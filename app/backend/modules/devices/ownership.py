@@ -24,6 +24,7 @@ class DeviceOwnership:
     def __init__(self, exit_gate=None):
         self._lock = threading.Lock()
         self._current: DeviceUse | None = None
+        self._stop_receipt = None
         self._exit_gate = exit_gate
 
     @staticmethod
@@ -42,7 +43,13 @@ class DeviceOwnership:
             if previous is not None:
                 if (reuse and not previous.sequence and not previous.cancel.is_set()
                         and previous.state != 'stop_unconfirmed'
-                        and (previous.owner, previous.task_id, previous.profile_id) == (owner, task_id, profile['id'])):
+                        and (previous.owner, previous.task_id, previous.profile_id) == (owner, task_id, profile['id'])
+                        and previous.transport == transport
+                        and previous.port == (f"COM{profile['port']}" if transport == 'serial' else None)):
+                    if sequence:
+                        if previous.state != 'reserved' or task_id is None:
+                            raise self._busy()
+                        previous.sequence = True
                     return previous, False
                 if not (handoff and previous.owner == 'alignment' and previous.state == 'connected'
                         and previous.profile_id == profile['id'] and not previous.cancel.is_set()):
@@ -50,6 +57,7 @@ class DeviceOwnership:
             use = self._current = DeviceUse(owner, profile['id'], transport,
                                           f"COM{profile['port']}" if transport == 'serial' else None,
                                           state, task_id, sequence)
+            self._stop_receipt = None
         if previous is not None:
             try:
                 handoff(profile['id'])
@@ -58,7 +66,7 @@ class DeviceOwnership:
                 raise
         return use, True
 
-    def update(self, use, state, *, task_id=None, profile_id=None, error=None):
+    def update(self, use, state, *, task_id=None, profile_id=None, error=None, sequence=None):
         with self._lock:
             if use is not None:
                 use.state = state
@@ -67,6 +75,8 @@ class DeviceOwnership:
                     use.task_id = task_id
                 if profile_id is not None:
                     use.profile_id = profile_id
+                if sequence is not None:
+                    use.sequence = sequence
 
     def begin_alignment(self, use, state):
         with self._lock:
@@ -97,10 +107,15 @@ class DeviceOwnership:
             if self._current is not None:
                 self._current.cancel.set()
 
-    def release(self, use, *, restore=None):
+    def release(self, use, *, restore=None, stop_receipt=None):
         with self._lock:
             if use is not None and self._current is use:
                 self._current = restore
+                self._stop_receipt = stop_receipt
+
+    def has_stop_receipt(self, receipt):
+        with self._lock:
+            return self._current is None and self._stop_receipt is not None and self._stop_receipt == receipt
 
     def snapshot(self):
         with self._lock:
@@ -123,14 +138,15 @@ class CaptureDevice:
         self.ownership = ownership or DeviceOwnership(exit_gate)
         self.handoff = handoff
         self.error = error
+        self._stop_scope = object()
 
-    def reserve(self, owner, profile, task_id, actor, *, sequence=False):
+    def reserve(self, owner, profile, task_id, actor, *, sequence=False, resume_reserved=False):
         if profile['transport'] != 'serial':
             return None, False
         handoff = (lambda profile_id: self.handoff(profile_id, actor)) if self.handoff else None
         try:
             return self.ownership.reserve(owner, profile, 'reserved', task_id=task_id,
-                                          sequence=sequence, handoff=handoff, reuse=not sequence)
+                                          sequence=sequence, handoff=handoff, reuse=not sequence or resume_reserved)
         except DeviceError as exc:
             raise self.error(exc.code, exc.message, details=exc.details, status_code=exc.status_code) from exc
 
@@ -152,6 +168,25 @@ class CaptureDevice:
         if isinstance(adapter, SerialAcqAdapter):
             adapter.request_stop()
         return use is not None or isinstance(adapter, SerialAcqAdapter)
+
+    def stop_terminal(self, task, owner, *, retry):
+        """Replay a lost explicit stop reply only until the next device reservation."""
+        task_id = task['id']
+        receipt = (self._stop_scope, owner, task_id, task['status'], task['completed_at'])
+        use = self.for_task(task_id)
+        if use is None:
+            return retry and self.ownership.has_stop_receipt(receipt)
+        pending = use.state == 'stop_unconfirmed'
+        if pending and (use.owner != owner or not isinstance(self.adapters.get(task_id), SerialAcqAdapter)):
+            raise self.error('serial_stop_unconfirmed', '无法确认原摄谱会话已停机，请检查仪器状态', status_code=409)
+        try:
+            self.close(task_id, strict=True, retain=pending, retry=retry and pending)
+        except DeviceError as exc:
+            raise self.error(exc.code, exc.message, details=exc.details, status_code=409) from exc
+        if retry and pending:
+            self.ownership.release(use, stop_receipt=receipt)
+            return True
+        return False
 
     def close(self, task_id, *, strict=False, retain=False, retry=False):
         correlation_id = f'{self.source}-{task_id}'
@@ -181,8 +216,8 @@ class CaptureDevice:
         else:
             self.ownership.release(use)
 
-    def sequence(self, runner, pending, *, owner, profile, actor, start, **callbacks):
-        use, _ = self.reserve(owner, profile, pending[0], actor, sequence=True)
+    def sequence(self, runner, pending, *, owner, profile, actor, start, resume_reserved=False, **callbacks):
+        use, acquired = self.reserve(owner, profile, pending[0], actor, sequence=True, resume_reserved=resume_reserved)
 
         def settle():
             if use is not None:
@@ -203,5 +238,9 @@ class CaptureDevice:
             return runner.start(pending, start=start_member, ready=settle, finish=finish, **callbacks)
         except Exception:
             if use is not None and use.state != 'stop_unconfirmed' and use.task_id not in self.adapters:
-                self.ownership.release(use)
+                if (not acquired and not use.cancel.is_set()
+                        and callbacks['get_task'](use.task_id)['status'] == 'paused'):
+                    self.ownership.update(use, 'reserved', sequence=False)
+                else:
+                    self.ownership.release(use)
             raise

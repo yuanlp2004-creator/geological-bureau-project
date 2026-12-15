@@ -162,6 +162,7 @@ class AnalysisMessage(OpenResponse):
 
 
 class AnalysisQcMember(OpenResponse):
+    invalid_internal_standard: bool = None
     line_result_id: int
     sample_position: int
     repeat_index: int
@@ -263,7 +264,16 @@ class AnalysisCurveDiagnosticPoint(AnalysisCurvePoint):
     relative_error_percent: float | None
 
 
-class AnalysisCurveSamplePreview(OpenResponse):
+class AnalysisCurveRange(OpenResponse):
+    range_status: Literal["below", "within", "above"] = None
+    range_min: float = None
+    range_max: float = None
+    range_limited: bool = None
+    content_status: Literal["below", "within", "above"] | None = None
+    range_label: str = None
+
+
+class AnalysisCurveSamplePreview(AnalysisCurveRange):
     sample_name: str
     intensity: float | None
     calculated_value: float | None
@@ -352,7 +362,7 @@ class AnalysisCurveActionResult(OpenResponse):
     created_at: str
 
 
-class AnalysisCurveResult(OpenResponse):
+class AnalysisCurveResult(AnalysisCurveRange):
     id: int
     run_id: int
     curve_snapshot_id: int
@@ -369,7 +379,7 @@ class AnalysisCurveResult(OpenResponse):
     created_at: str
 
 
-class AnalysisMergedValue(OpenResponse):
+class AnalysisMergedValue(AnalysisCurveRange):
     element: str
     line_id: str
     curve_snapshot_id: int

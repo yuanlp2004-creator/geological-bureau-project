@@ -17,10 +17,20 @@ from .rendering import _encode_table, _pdf, _table
 from .values import ReportError, _json, _sha
 
 
-def _display_analysis_value(value: float, places: int) -> str:
+def _display_analysis_value(
+    value: float, places: int, *, range_label: str | None = None, range_limited: bool = False
+) -> str:
     number = Decimal(str(value))
-    rounded = number.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
-    return format(number, ".5E") if number and not rounded else format(rounded, "f")
+    # Extreme extrapolations can exceed Decimal's fixed-point precision and the print cell.
+    if range_label and abs(number) >= 1e15:
+        text = format(number, ".5E")
+    else:
+        rounded = number.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+        text = format(number, ".5E") if number and not rounded else format(rounded, "f")
+    if not range_label:
+        return text
+    kind = "兼容值" if range_limited else "估计值"
+    return f"{range_label}（{kind} {text}）"
 
 
 class ReportService:
@@ -180,6 +190,7 @@ class ReportService:
                     if element_filter and element_filter not in str(value.get("element") or "").lower():
                         continue
                     line_id = str(value.get("line_id") or "")
+                    places = decimal_places.get(line_id, 2)
                     rows.append(
                         {
                             "report_number": "",
@@ -189,8 +200,14 @@ class ReportService:
                             "element": value.get("element"),
                             "wavelength_nm": float(value.get("wavelength_nm") or 0.0),
                             "calculated_value": float(value["value"]),
-                            "decimal_places": decimal_places.get(line_id, 2),
-                            "display_value": _display_analysis_value(value["value"], decimal_places.get(line_id, 2)),
+                            "decimal_places": places,
+                            "display_value": _display_analysis_value(
+                                value["value"], places, range_label=value.get("range_label"),
+                                range_limited=value.get("range_limited", False),
+                            ),
+                            **{key: value[key] for key in (
+                                "range_label", "range_limited", "range_status", "content_status", "range_min", "range_max"
+                            ) if key in value},
                             "unit": units.get(line_id, ""),
                             "curve_snapshot_id": int(value["curve_snapshot_id"]),
                             "calculation_profile": run["calculation_profile"],
@@ -230,8 +247,12 @@ class ReportService:
                 "calculation_profile",
                 "qc_status",
             ]
-        return {"columns": columns, "rows": rows, "runs": runs, "arrangement": arrangement, "filters": filters,
-                'analysis_times':[run.get('completed_at') or run.get('created_at') for run in runs]}
+        model = {"columns": columns, "rows": rows, "runs": runs, "arrangement": arrangement, "filters": filters,
+                 'analysis_times':[run.get('completed_at') or run.get('created_at') for run in runs]}
+        flagged = sum(bool(row.get("range_label")) for row in rows)
+        if flagged:
+            model["provenance_note"] = f"有 {flagged} 项结果带有范围提示，标注的兼容值或估计值仅供复核，不作定量依据。"
+        return model
 
     def create(self, payload: dict[str, Any], actor_user_id: int | None = None) -> dict[str, Any]:
         run_ids = [int(value) for value in payload.get("analysis_run_ids") or []]
@@ -382,7 +403,10 @@ class ReportService:
             content, pages = _pdf(report)
             media, extension = "application/pdf", ".pdf"
         else:
-            content, media, extension = _encode_table(_table(report["model"]), fmt)
+            model = report["model"]
+            content, media, extension = _encode_table(
+                _table(model), fmt, wrap_results=any(row.get("range_label") for row in model["rows"])
+            )
             pages = 0
         path = None
         export_id = f"report-export-{uuid.uuid4().hex}"

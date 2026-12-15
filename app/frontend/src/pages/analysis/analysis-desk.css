@@ -30,7 +30,14 @@
 :root .app-shell .analysis-desk-spectrum .legacy-grayscale { height:106px; flex-basis:106px; }
 :root .app-shell .analysis-desk-error { padding:5px 8px; color:#b42318; background:#fff4f2; font-size:12px; }
 :root .app-shell .analysis-desk-error button { margin-left:12px; }
-:root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-manager) { width:min(1320px,calc(100vw - 48px)); height:min(820px,calc(100dvh - 48px)); max-height:calc(100dvh - 48px); padding:16px; }
+:root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-spectrum-picker, .analysis-merge-history) {
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+}
+.analysis-merge-history { display: grid; gap: 12px; font-size: 13px; }
+.analysis-merge-history label { display: flex; align-items: center; gap: 8px; }
+.analysis-merge-history code { overflow-wrap: anywhere; }
+.analysis-merge-history summary { cursor: pointer; color: var(--ui-muted); }
 :root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-calculation-confirmation) { width:min(420px,calc(100vw - 32px)); }
 .analysis-calculation-options {
   display:grid;
@@ -44,13 +51,7 @@
 }
 .analysis-calculation-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .analysis-calculation-footer .viewer-dialog-actions { justify-content:flex-end; }
-:root .app-shell .analysis-manager { height:calc(100% - 48px); min-height:300px; }
-:root .app-shell .analysis-manager .analysis-layout { height:100%; min-height:0; }
-:root .app-shell .analysis-manager[data-mode='setup'] .analysis-detail { display:none; }
-:root .app-shell .analysis-manager[data-mode='setup'] .analysis-setup { display:block; overflow:auto; }
-:root .app-shell .analysis-manager[data-mode='setup'] .analysis-setup .form-disclosure { margin-bottom:10px; }
-:root .app-shell .analysis-manager[data-mode='setup'] .analysis-setup .disclosure-body { position:static; max-height:none; box-shadow:none; }
-:root .app-shell .analysis-manager[data-mode='review'] .analysis-setup { display:none; }
+:root .app-shell .analysis-manager { display: flex; flex-direction: column; min-height: 0; }
 :root .app-shell > .main-area:has(> .page-scroll-region > .analysis-review-open) {
   display: flex;
   flex-direction: column;

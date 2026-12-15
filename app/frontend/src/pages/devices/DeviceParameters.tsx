@@ -117,6 +117,11 @@ export function DeviceParameters({ selectedId, token, canWrite, canExecute, canW
     return () => window.removeEventListener('keydown', unlock)
   }, [active, canWrite])
   const screenPixels = screenPixelWidth(settings?.display.screen_resolution_px || 1920)
+  const indices = slots.trim().split(/[,，\s]+/).map(value => Number(value) - 1)
+  const original = profiles.find(item => item.id === draft?.id)
+  const connectionChanged = !draft || !original || draft.baud_rate !== original.baud_rate
+    || indices.length !== original.ccd_indices.length || indices.some((index, i) => index !== original.ccd_indices[i])
+    || serviceMode && normalizeDrift(drift) !== (original.allow_ccd_drift_um ?? defaultDriftUm)
   const save = async () => {
     if (!draft || !canWrite || busy || inFlight.current) return
     if (!currentProfileId) return feedback.show('请选择通讯口，或启用模拟设备', ['port'])
@@ -125,7 +130,6 @@ export function DeviceParameters({ selectedId, token, canWrite, canExecute, canW
       requestAnimationFrame(() => reportInvalidNumericInput(form.current))
       return
     }
-    const indices = slots.trim().split(/[,，\s]+/).map(value => Number(value) - 1)
     const volume = draft.frame_count * draft.ccds_per_frame
     if (!slots.trim() || indices.some(index => !Number.isInteger(index) || index < 0 || index >= volume) || new Set(indices).size !== indices.length)
       return feedback.show(`安装插槽须为 1–${volume} 之间不重复的整数`, ['ccd_indices'])
@@ -134,16 +138,16 @@ export function DeviceParameters({ selectedId, token, canWrite, canExecute, canW
     feedback.clear()
     inFlight.current = true; setBusy(true)
     try {
-      const saved = await api.updateDeviceProfile(token, draft.id, { name: draft.name, transport: draft.transport,
-        port: draft.port, baud_rate: draft.baud_rate, ccd_indices: indices,
-        ...(serviceMode ? { allow_ccd_drift_um: normalizeDrift(drift) } : {}),
-        ...(canWriteScreen ? { screen_width_mm: screenWidth, screen_resolution_px: Math.min(16000, screenPixels) } : {}) })
-      if (!hardwareLockStore.owns(operation)) return
-      await api.selectDeviceProfile(token, saved.id)
+      const saveScreen = canWriteScreen && screenDirty.current
+      const screenOnly = saveScreen && !connectionChanged
+      const saved = await api.updateDeviceProfile(token, draft.id, {
+        ...(!screenOnly ? { baud_rate: draft.baud_rate, ccd_indices: indices } : {}),
+        ...(!screenOnly && serviceMode ? { allow_ccd_drift_um: normalizeDrift(drift) } : {}),
+        ...(saveScreen ? { screen_width_mm: screenWidth, screen_resolution_px: Math.min(16000, screenPixels) } : {}) })
       if (!hardwareLockStore.owns(operation)) return
       setCurrentProfileId(saved.id)
       setProfiles(current => current.map(item => item.id === saved.id ? saved : item))
-      if (canWriteScreen) {
+      if (saveScreen) {
         try {
           const current = await api.settings(token)
           if (!hardwareLockStore.owns(operation)) return
@@ -153,11 +157,11 @@ export function DeviceParameters({ selectedId, token, canWrite, canExecute, canW
           screenDirty.current = false; onSettingsChange(savedSettings)
         } catch (error) {
           onSaved()
-          throw new Error(`通讯参数已保存，屏幕参数保存失败，请重试：${error instanceof Error ? error.message : '未知错误'}`)
+          throw new Error(`设备档案已更新，屏幕参数保存失败，请重试：${error instanceof Error ? error.message : '未知错误'}`)
         }
       }
       select(saved); onProfileChange(saved)
-      onSaved(); onToast('设备参数已保存，重新连接设备后使用新参数')
+      onSaved(); onToast(screenOnly ? '屏幕参数已保存' : '设备参数已保存，重新连接设备后使用新参数')
     } catch (error) {
       hardwareLockStore.failOperation(operation, error)
       feedback.report(error, '保存设备参数失败')
@@ -166,7 +170,7 @@ export function DeviceParameters({ selectedId, token, canWrite, canExecute, canW
   }
   const testConnection = async () => {
     if (!draft || !canExecute || busy || draft.id !== currentProfileId || inFlight.current) return
-    if (dirty.current || screenDirty.current) return onToast('请先保存设备参数，再进行连接测试')
+    if (connectionChanged) return onToast('请先保存设备参数，再进行连接测试')
     const handoff = hardwareLockStore.getSnapshot().status === 'connected_idle' ? handoffPurpose : undefined
     const operation = acquireHardwareOperation({ owner, kind: 'test', profileId: draft.id }, onToast)
     if (!operation) return
@@ -234,7 +238,7 @@ export function DeviceParameters({ selectedId, token, canWrite, canExecute, canW
             <legend>屏幕参数</legend>
             <label className="field legacy-parameter-row"><span>当前分辨率（μm/点）</span><input disabled value={(screenWidth * 1000 / screenPixels).toFixed(1)} /></label>
             <label className="field legacy-parameter-row"><span>屏幕宽度（cm）</span><NumericInput {...feedback.field('screen_width_mm', 'display.screen_width_mm')} min={25.4} max={122.76} step="any" value={Number((screenWidth / 10).toFixed(4))}
-              onValueChange={value => { screenDirty.current = true; setScreenWidth(value * 10) }} /></label>
+              onValueChange={value => { screenDirty.current = true; setScreenWidth(Number((value * 10).toPrecision(15))) }} /></label>
           </fieldset>
         </section>
         <section className="ccd-settings-card legacy-ccd-parameters" aria-label="CCD设置">

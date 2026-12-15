@@ -168,6 +168,11 @@
 :root .app-shell [data-capture-screen][hidden] { display: none !important; }
 :root .app-shell .spectroscopy-workbench .spectroscopy-mode-content:is(.sample-acquisition-page, .dispersion-page[data-view='capture']) { padding-inline: 0; padding-bottom: 0; }
 :root .app-shell .spectroscopy-task-list { padding: 18px; }
+:root .app-shell .spectroscopy-task-list .capture-history {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted);
+}
+:root .app-shell .capture-history input { width: 192px; min-height: 30px; }
+:root .app-shell .capture-history button { min-height: 30px; padding: 4px 10px; }
 :root .app-shell .spectroscopy-task-table-wrap { overflow: auto; scrollbar-gutter: stable; max-height: 540px; margin-top: 17px; }
 :root .app-shell .spectroscopy-task-table { --task-action-inset: 24px; table-layout: auto; min-width: 640px; }
 :root .app-shell .spectroscopy-task-table .task-name-column { width: 224px; }

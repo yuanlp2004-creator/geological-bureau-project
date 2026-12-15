@@ -3,6 +3,7 @@ import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { calculationProfileLabel } from '../../components/calculationProfile'
 import {
   BarChart3,
+  ListChecks,
   Play,
   ShieldAlert,
   StepForward,
@@ -15,6 +16,7 @@ import { PreviewFrame } from '../../components/PreviewFrame'
 import type { AnalysisSampleNumber } from '../../api/analysis'
 import { AnalysisCurves } from './AnalysisCurves'
 import { currentCurveFit, curveQcIsCurrent, hasCurrentMergedResults, nextReviewLine, qcGroupBlocksPublishing } from './standardCurveModel'
+import { AnalysisReportDialog } from './AnalysisReportDialog'
 import { AnalysisCalculationDialog } from './AnalysisCalculationDialog'
 import { AnalysisIntervention } from './AnalysisIntervention'
 import { AnalysisQuality } from './AnalysisQuality'
@@ -50,6 +52,10 @@ function AnalysisWorkspace({
   canQuality,
   canCurve,
   canPrint,
+  canReadReports,
+  canWriteReports,
+  canExportReports,
+  canReadMethods,
   canSaveMethod = false,
   information,
   onCurrentRunChange,
@@ -57,6 +63,7 @@ function AnalysisWorkspace({
 }: Props) {
   const { data: options, error: optionsError, loadOptions, saveOutputDefaults } = useAnalysisOptions(token)
   const [runs, setRuns] = useState<AnalysisRun[]>([])
+  const [runsError, setRunsError] = useState<string | null>(null)
   const [selected, setSelected] = useState<AnalysisRun | null>(null)
   useEffect(() => { if (selected) onCurrentRunChange?.(selected) }, [selected, onCurrentRunChange])
   const [viewByRun, setViewByRun] = useState<Record<number, AnalysisView>>({})
@@ -65,6 +72,8 @@ function AnalysisWorkspace({
   const [preview, setPreview] = useState<{ title: string; html: string } | null>(null)
   const [railCollapsed, setRailCollapsed] = useState(false)
   const [manager, setManager] = useState<'setup' | 'review' | null>(null)
+  const [checkingLine, setCheckingLine] = useState<string | null>(null)
+  const [output, setOutput] = useState<'history' | 'report' | null>(null)
   const [spectrumRevision, setSpectrumRevision] = useState(0)
   const visit = useWorkbenchVisit('analysis', { userId, permissionsKey, methodVersionId }, token)
   const [loadedVisit, setLoadedVisit] = useState<typeof visit | null>(null)
@@ -72,7 +81,7 @@ function AnalysisWorkspace({
   useLayoutEffect(() => {
     externalView.current = explicitInitialView ? initialView : undefined
     if (loadedVisit !== visit || !externalView.current) return
-    setManager('review')
+    setManager(selected ? 'review' : 'setup')
     if (selected) setViewByRun(current => ({ ...current, [selected.id]: initialView }))
   }, [initialView, explicitInitialView, navigationId, visit])
 
@@ -90,15 +99,18 @@ function AnalysisWorkspace({
     token, visit, selected, canExecute, canIntervene, canQuality, loadOptions, onRunChange: updateRun, setManager, onToast,
   })
   const setup = useAnalysisSetup({
-    token, options, loadOptions, busy, setBusy, canExecute, ticket, mutate, onToast,
-    onCreated: () => { setManager(null); setPaused(false) },
+    token, options, loadOptions, busy, canExecute, ticket, mutate, onToast,
+    currentMethodVersionId: methodVersionId,
+    onCreated: () => { setManager(null); setPaused(false); onViewChange('raw') },
     onOpenSetup: () => setManager('setup'),
   })
 
+  const { restoreDraft } = setup
   const load = useCallback(async () => {
     const current = ticket()
     const request = visit.beginLoad()
     const valid = () => current() && request.valid()
+    setRunsError(null)
     setBusy(true)
     try {
       const nextRuns = await api.analysisRuns(token)
@@ -119,22 +131,25 @@ function AnalysisWorkspace({
       }
       if (!valid()) return
       const snapshot = request.consume()
+      restoreDraft(snapshot?.picker)
       const restored = restoreAnalysisSelection(snapshot, runIds, detail, externalView.current)
       setRuns(nextRuns.filter(run => runIds.includes(run.id)))
       setSpectrumRevision(value => value + 1)
       if (detail) update(detail)
       else setSelected(null)
-      if (snapshot || externalView.current) setManager(restored.manager)
+      if (snapshot || externalView.current) {
+        setManager(!detail && restored.manager === 'review' ? 'setup' : restored.manager)
+      }
       setRailCollapsed(restored.railCollapsed)
       setViewByRun(restored.viewByRun)
       setLineByRun(restored.lineByRun)
       setLoadedVisit(visit)
     } catch (error) {
-      if (valid()) onToast(error instanceof Error ? error.message : '无法读取分析数据')
+      if (valid()) setRunsError(error instanceof Error ? error.message : '请求失败')
     } finally {
       if (valid()) setBusy(false)
     }
-  }, [onToast, ticket, token, update, visit])
+  }, [ticket, token, update, visit, restoreDraft])
 
   useEffect(() => {
     void load()
@@ -143,38 +158,15 @@ function AnalysisWorkspace({
   const choose = async (run: AnalysisRun) => {
     if (busy || hasPendingOperation()) return
     invalidate()
+    setManager(null)
+    setOutput(null)
+    onViewChange('raw')
     setSelected(run)
     setPaused(false)
     setPreview(null)
     setBusy(false)
     const valid = ticket()
     return runPageAction(onToast, '无法读取分析批次', () => api.analysisRun(token, run.id), update, { isCurrent: valid })
-  }
-
-  const qualityDecision = (
-    group: NonNullable<AnalysisRun['quality']['latest_snapshot']>['groups'][number],
-    action: 'accept' | 'exclude' | 'restore',
-    lineResultId: number | null,
-    reason: string
-  ) => {
-    if (!selected || !canQuality) return onToast('当前账户没有重复质控权限')
-    void mutate(
-      () =>
-        api.decideAnalysisQuality(token, selected.id, {
-          acquisition_task_id: group.acquisition_task_id,
-          sample_group_position: group.sample_group_position,
-          qc_snapshot_id: action === 'accept' ? selected.quality.latest_snapshot?.id : undefined,
-          line_id: group.line_id,
-          action,
-          line_result_id: lineResultId,
-          reason
-        }),
-      action === 'accept'
-        ? '质控提示已接受并保留审计记录'
-        : action === 'exclude'
-          ? '该重复已剔除并重新统计'
-          : '该重复已恢复并重新统计'
-    )
   }
 
   const curveAction = (
@@ -230,14 +222,15 @@ function AnalysisWorkspace({
   const minPoint = chart[0]?.point_index ?? 0
   const span = Math.max(1, (chart[chart.length - 1]?.point_index ?? minPoint + 1) - minPoint)
   const requestedView = selected ? (viewByRun[selected.id] ?? (selected.status === 'completed' && initialView === 'raw' ? 'curve' : initialView)) : initialView
-  const currentView = requestedView === 'quality' ? 'curve' : requestedView
+  // Historical links to the retired results and quality views return to the curve.
+  const currentView = selected?.status !== 'completed' || !selected.curves.lines.length ? 'raw'
+    : requestedView === 'quality' || requestedView === 'samples' ? 'curve' : requestedView
   const showRawOptions = Boolean(selected && manager === 'review' && currentView === 'raw')
-  const reviewNeedsOptions = manager === 'review' && (showRawOptions || !runs.length)
   const requestOptions = useCallback(() => { void loadOptions().catch(() => {}) }, [loadOptions])
   const refreshOptions = useCallback(() => { void loadOptions('refresh').catch(() => {}) }, [loadOptions])
   useEffect(() => {
-    if (loadedVisit === visit && (manager === 'setup' || reviewNeedsOptions)) refreshOptions()
-  }, [loadedVisit, manager, refreshOptions, reviewNeedsOptions, visit])
+    if (loadedVisit === visit && (manager === 'setup' || showRawOptions)) refreshOptions()
+  }, [loadedVisit, manager, refreshOptions, showRawOptions, visit])
   const optionsStatus = optionsError
     ? <div className="auth-error" role="alert">
         <span>无法读取分析选项。{optionsError}</span>
@@ -253,14 +246,23 @@ function AnalysisWorkspace({
       if (curveLineId) lines[selected.id] = curveLineId
       else delete lines[selected.id]
     }
-    visit.save({ selectedRunId: selected?.id ?? null, manager, railCollapsed, viewByRun, lineByRun: lines })
-  }, [visit, loadedVisit, selected, manager, railCollapsed, viewByRun, lineByRun, curveLineId])
+    visit.save({ selectedRunId: selected?.id ?? null, manager, picker: setup.draft, railCollapsed, viewByRun, lineByRun: lines })
+  }, [visit, loadedVisit, selected, manager, setup.draft, railCollapsed, viewByRun, lineByRun, curveLineId])
   const activeSnapshot = curveLine?.snapshots.find((item) => item.id === curveLine.active_curve_snapshot_id)
   const shownSnapshot = curveLine?.snapshots[curveLine.snapshots.length - 1] ?? activeSnapshot
   const standardCurveView = manager === 'review' && currentView === 'curve' && Boolean(curveLine)
   const qcGroups =
     selected?.quality.latest_snapshot?.groups.filter((group) => !curveLineId || group.line_id === curveLineId) ?? []
   const pendingReviewCount = qcGroups.filter(qcGroupBlocksPublishing).length
+
+  // Keep the dialog on the same group after exclusion so the operator can restore it.
+  // Dismissal never accepts a warning or makes the line publishable.
+  const lineKey = standardCurveView && selected ? JSON.stringify([selected.id, curveLineId]) : null
+  const blockedLine = pendingReviewCount ? lineKey : null
+  useLayoutEffect(() => {
+    if (blockedLine) setCheckingLine(blockedLine)
+    else if (!lineKey) setCheckingLine(null)
+  }, [blockedLine, lineKey])
 
   const lineIndex = selected?.curves.lines.findIndex((line) => line.line_id === curveLine?.line_id) ?? -1
   const fit = curveLine && currentCurveFit(curveLine, selected?.quality.latest_snapshot?.id)
@@ -272,6 +274,12 @@ function AnalysisWorkspace({
   }
   const nextLineDisabled = busy || !selected || !fit?.publishable || pendingReviewCount > 0 ||
     (!canCurve && (!lineSaved || (!nextReviewLine(selected, lineIndex) && !hasCurrentMergedResults(selected))))
+  const canReport = canReadReports && canWriteReports
+  const currentMerge = selected && hasCurrentMergedResults(selected) ? selected.curves.merges[selected.curves.merges.length - 1] : null
+  const closeReview = () => {
+    setManager(null)
+    onViewChange('raw')
+  }
   const nextLine = async () => {
     if (!selected || !curveLine || !fit || nextLineDisabled) return
     let confirmed = selected
@@ -286,11 +294,20 @@ function AnalysisWorkspace({
     if (next) {
       setLineByRun((current) => ({ ...current, [selected.id]: next.line_id }))
       changeView('curve')
-    } else {
-      if (!hasCurrentMergedResults(confirmed) && !await mutate(() =>
-        api.mergeAnalysisResults(token, selected.id, '逐线复核完成，合并保存样品结果'), '样品结果已保存')) return
-      changeView('samples')
+      return
     }
+    if (!hasCurrentMergedResults(confirmed)) {
+      const merged = await mutate(async () => {
+        confirmed = await api.mergeAnalysisResults(token, selected.id, '逐线复核完成，合并保存样品结果')
+        return confirmed
+      }, '')
+      if (!merged) return
+    }
+    if (!hasCurrentMergedResults(confirmed)) return onToast('曲线已变化，请重新复核后再合并')
+    closeReview()
+    if (!confirmed.curves.merges[confirmed.curves.merges.length - 1]?.results.length) return onToast('曲线已保存，本批没有待报告的试样')
+    if (!canReport) return onToast('结果已合并，当前账户没有生成报告的权限')
+    setOutput('report')
   }
 
   const saveSampleNames = async (ids: number[], numbering: AnalysisSampleNumber[] | null) => {
@@ -303,211 +320,160 @@ function AnalysisWorkspace({
     }), numbering ? '当前分析副本的样品编号已保存' : '当前分析副本的样品编号已清除')
   }
 
-  const reviewTitle = standardCurveView ? '标准曲线' : currentView === 'samples' ? '样品结果' : '分析结果与复核'
-  const managerContent = manager && (
-      <div className={`analysis-manager${standardCurveView ? ' standard-curve-manager' : ''}`} data-mode={manager}>
-      <div className={`analysis-layout task-columns ${railCollapsed ? 'rail-hidden' : ''}`}>
-        <aside className="surface analysis-sidebar">
-          <div className="surface-heading">
+  const reviewTitle = standardCurveView ? '标准曲线' : currentView === 'standards' ? '标准点修正与管理样适配' : '分析结果与复核'
+  const runsFailure = runsError && (
+    <div role="alert" className="auth-error">
+      <span>无法读取分析批次。{runsError}</span>
+      <button type="button" className="secondary-button" disabled={busy} onClick={() => void load()}>重新读取分析批次</button>
+    </div>
+  )
+  const managerContent = manager === 'review' && selected && (
+    <div className={`analysis-manager${standardCurveView ? ' standard-curve-manager' : ''}`}>
+      <section className="surface analysis-detail">
+        {selected.curves.lines.some(
+          (line) =>
+            line.active_curve_snapshot_id &&
+            !curveQcIsCurrent(line.snapshots.find((snapshot) => snapshot.id === line.active_curve_snapshot_id),
+              selected.quality.latest_snapshot?.id)
+        ) && <div className="auth-error">质控已变化，请重新拟合，再按“下一谱线”确认结果。</div>}
+        {!standardCurveView && <div className="analysis-status-row">
+          <div>
+            <h2>{selected.name}</h2>
+            <span className={`analysis-status ${selected.status}`}>{statusLabels[selected.status]}</span>
+            <p>
+              {selected.method_name} v{selected.method_version} · <span title={selected.calculation_profile}>{calculationProfileLabel(selected.calculation_profile)}</span>
+            </p>
+          </div>
+          <div className="analysis-actions">
+            {selected.status === 'draft' && (
+              <button className="primary-button" onClick={() => setManager(null)} disabled={busy || !canExecute}>
+                <Play size={16} aria-hidden="true" />
+                返回谱图校线
+              </button>
+            )}
+            {selected.status === 'running' && (
+              <button className="primary-button" onClick={() => void act('step')} disabled={busy || !canExecute}>
+                <StepForward size={15} />
+                推进一条谱线
+              </button>
+            )}
+            {canExecute && active.has(selected.status) && (
+              <button className="secondary-button danger" onClick={() => void act('cancel')}>
+                <X size={16} aria-hidden="true" />
+                取消
+              </button>
+            )}
+          </div>
+        </div>}
+        {selected.failure_code && (
+          <div className="analysis-failure">
+            <ShieldAlert size={17} />
             <div>
-              <h2>分析批次 <span className="analysis-count">{runs.length}</span></h2>
+              <strong>{selected.failure_code}</strong>
+              <span>{selected.failure_message}</span>
             </div>
           </div>
-          <div className="analysis-run-list">
-            {runs.map((run) => (
-              <button key={run.id} disabled={busy} className={selected?.id === run.id ? 'active' : ''} onClick={() => void choose(run)}>
-                <strong>{run.name}</strong>
-                <span>
-                  {statusLabels[run.status]} · {run.samples.length} 样品
-                </span>
-                <small><span title={run.calculation_profile}>{calculationProfileLabel(run.calculation_profile)}</span></small>
-              </button>
-            ))}
+        )}
+        {checkpoint && (
+          <AnalysisIntervention
+            checkpoint={checkpoint}
+            chart={chart}
+            minPoint={minPoint}
+            span={span}
+            maxValue={maxValue}
+            adjustedPosition={adjustedPosition}
+            setAdjustedPosition={setAdjustedPosition}
+            reason={reason}
+            setReason={setReason}
+            intervene={intervene}
+            busy={busy}
+            canIntervene={canIntervene}
+          />
+        )}
+        {currentView === 'raw' && (
+          <div className="analysis-measurement-content">
+            <AnalysisSpectrum key={selected.id} token={token} run={selected} canSaveMethod={canSaveMethod} onToast={onToast} preferences={options?.preferences} />
+            {options?.preferences?.log_analysis && selected.messages.length>0 && <p role="status">{selected.messages[selected.messages.length-1]?.message}</p>}
+            <AnalysisRawResults
+              selected={selected}
+            />
+            {optionsStatus}
+            {selected.status==='completed' && options && <IntensityOutput key={selected.id} token={token} runId={selected.id} defaults={options.intensity_output_defaults}
+              canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute} onToast={onToast}/>}
           </div>
-          {selected && <>
-              {currentView !== 'raw' && selected.curves.lines.length > 0 && (
-                <div className="analysis-line-nav">
-                  <span>分析谱线 <small>{selected.curves.lines.length}</small></span>
-                  {selected.curves.lines.map((line) => (
-                    <button
-                      disabled={busy}
-                      key={line.line_id}
-                      className={curveLine?.line_id === line.line_id ? 'active' : ''}
-                      onClick={() => setLineByRun((current) => ({ ...current, [selected.id]: line.line_id }))}
-                    >
-                      <strong>{line.element}</strong>
-                      <small>{line.wavelength_nm.toFixed(3)} nm</small>
-                      {line.active_curve_snapshot_id && <i>已有曲线</i>}
-                    </button>
-                  ))}
-                </div>
-              )}
-          </>}
-        </aside>
-        <div className="analysis-main">
+        )}
+        {standardCurveView && !selected.quality.latest_snapshot && (
+          <div className="analysis-progress-actions" role="alert">
+            <span>尚无重复性统计，完成检查后才能拟合。</span>
+            {canQuality && <button type="button" disabled={busy} onClick={() => void mutate(
+              () => api.recalculateAnalysisQuality(token, selected.id), '已完成重复性统计'
+            )}>重新统计</button>}
+          </div>
+        )}
+        {currentView !== 'raw' && (
+          <div className="analysis-review-content">
+            {currentView === 'curve' && curveLine && (
+              <AnalysisCurves
+                curveLine={curveLine}
+                canCurve={canCurve}
+                curveAction={curveAction}
+                busy={busy}
+                selected={selected}
+                mutate={mutate}
+                token={token}
+                shownSnapshot={shownSnapshot}
+                showPreview={showPreview}
+                canPrint={canPrint}
+                printCurve={printCurve}
+                selectLine={(lineId) => setLineByRun((current) => ({ ...current, [selected.id]: lineId }))}
+                onEditStandards={() => changeView('standards')}
+                repeatability={pendingReviewCount
+                  ? { pending: pendingReviewCount, check: () => setCheckingLine(lineKey) } : undefined}
+                next={{ disabled: nextLineDisabled, action: () => void nextLine() }}
+              />
+            )}
+            {currentView === 'standards' && curveLine && (
+              <AnalysisStandards
+                curveLine={curveLine}
+                selected={selected}
+                setAdjustments={setAdjustments}
+                adjustments={adjustments}
+                busy={busy || Boolean(pendingReviewCount)}
+                canCurve={canCurve}
+                curveAction={curveAction}
+              />
+            )}
+          </div>
+        )}
+        {selected.status === 'completed' && !standardCurveView && curveLine && <div className="analysis-progress-actions">
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => changeView('curve')}>查看标准曲线</button>
+          <button className="secondary-button" disabled={busy || lineIndex <= 0}
+            onClick={() => { setLineByRun((current) => ({ ...current, [selected.id]: selected.curves.lines[lineIndex - 1].line_id })); changeView('curve') }}>上一条谱线</button>
+          <button className="primary-button" disabled={nextLineDisabled}
+            onClick={() => void nextLine()}>下一谱线</button>
+        </div>}
 
-          <AnalysisSetup setup={setup} options={options} optionsStatus={optionsStatus} hasRuns={Boolean(runs.length)}
-            runId={selected?.id} busy={busy} canExecute={canExecute}
-            refreshOnOpen={manager === 'review' && !showRawOptions} refreshOptions={refreshOptions} />
-          {selected && (
-            <section className="surface analysis-detail">
-              {selected.curves.lines.some(
-                (line) =>
-                  line.active_curve_snapshot_id &&
-                  !curveQcIsCurrent(line.snapshots.find((snapshot) => snapshot.id === line.active_curve_snapshot_id),
-                    selected.quality.latest_snapshot?.id)
-              ) && <div className="auth-error">质控已变化，请重新拟合，再按“下一谱线”确认结果。</div>}
-              <div className="analysis-status-row">
-                <div>
-                  <h2>{selected.name}</h2>
-                  <span className={`analysis-status ${selected.status}`}>{statusLabels[selected.status]}</span>
-                  <p>
-                    {selected.method_name} v{selected.method_version} · <span title={selected.calculation_profile}>{calculationProfileLabel(selected.calculation_profile)}</span>
-                  </p>
-                </div>
-                <div className="analysis-actions">
-                  {selected.status === 'draft' && (
-                    <button className="primary-button" onClick={() => setManager(null)} disabled={busy || !canExecute}>
-                      <Play size={16} aria-hidden="true" />
-                      返回谱图校线
-                    </button>
-                  )}
-                  {selected.status === 'running' && (
-                    <button className="primary-button" onClick={() => void act('step')} disabled={busy || !canExecute}>
-                      <StepForward size={15} />
-                      推进一条谱线
-                    </button>
-                  )}
-                  {canExecute && active.has(selected.status) && (
-                    <button className="secondary-button danger" onClick={() => void act('cancel')}>
-                      <X size={16} aria-hidden="true" />
-                      取消
-                    </button>
-                  )}
-                </div>
-              </div>
-              {selected.failure_code && (
-                <div className="analysis-failure">
-                  <ShieldAlert size={17} />
-                  <div>
-                    <strong>{selected.failure_code}</strong>
-                    <span>{selected.failure_message}</span>
-                  </div>
-                </div>
-              )}
-              {checkpoint && (
-                <AnalysisIntervention
-                  checkpoint={checkpoint}
-                  chart={chart}
-                  minPoint={minPoint}
-                  span={span}
-                  maxValue={maxValue}
-                  adjustedPosition={adjustedPosition}
-                  setAdjustedPosition={setAdjustedPosition}
-                  reason={reason}
-                  setReason={setReason}
-                  intervene={intervene}
-                  busy={busy}
-                  canIntervene={canIntervene}
-                />
-              )}
-              {currentView === 'raw' && (
-                <div className="analysis-measurement-content">
-                <AnalysisSpectrum key={selected.id} token={token} run={selected} canSaveMethod={canSaveMethod} onToast={onToast} preferences={options?.preferences} />
-                {options?.preferences?.log_analysis && selected.messages.length>0 && <p role="status">{selected.messages[selected.messages.length-1]?.message}</p>}
-                <AnalysisRawResults
-                  selected={selected}
-                />
-                {optionsStatus}
-                {selected.status==='completed' && options && <IntensityOutput key={selected.id} token={token} runId={selected.id} defaults={options.intensity_output_defaults}
-                  canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute} onToast={onToast}/>}
-                </div>
-              )}
-              <div className={`analysis-review-layout ${currentView === 'raw' ? 'measurement-view' : ''}`}>
-                <div className="analysis-review-content">
-              {currentView === 'curve' && curveLine && (
-                <AnalysisCurves
-                  curveLine={curveLine}
-                  canCurve={canCurve}
-                  curveAction={curveAction}
-                  busy={busy}
-                  selected={selected}
-                  mutate={mutate}
-                  token={token}
-                  shownSnapshot={shownSnapshot}
-                  showPreview={showPreview}
-                  canPrint={canPrint}
-                  printCurve={printCurve}
-                  selectLine={(lineId) => setLineByRun((current) => ({ ...current, [selected.id]: lineId }))}
-                  onEditStandards={() => changeView('standards')}
-                  repeatability={pendingReviewCount || qcGroups.some(group => group.repeat_count > 1)
-                    ? { pending: pendingReviewCount } : undefined}
-                  next={{ disabled: nextLineDisabled, action: () => void nextLine() }}
-                />
-              )}
-              {currentView === 'standards' && curveLine && (
-                <AnalysisStandards
-                  curveLine={curveLine}
-                  selected={selected}
-                  setAdjustments={setAdjustments}
-                  adjustments={adjustments}
-                  busy={busy}
-                  canCurve={canCurve}
-                  curveAction={curveAction}
-                />
-              )}
-              {currentView === 'samples' && curveLine && (
-                <AnalysisSamples
-                  busy={busy}
-                  canCurve={canCurve}
-                  selected={selected}
-                  mutate={mutate}
-                  token={token}
-                  curveLine={curveLine}
-                />
-              )}
-                </div>
-                <aside className="analysis-review-qc" aria-label="当前谱线复核">
-              {currentView !== 'raw' && (
-                <AnalysisQuality
-                  selected={selected}
-                  busy={busy}
-                  canQuality={canQuality}
-                  mutate={mutate}
-                  token={token}
-                  qcGroups={qcGroups}
-                  qualityDecision={qualityDecision}
-                />
-              )}
-
-                </aside>
-              </div>
-              {selected.status === 'completed' && currentView !== 'samples' && !standardCurveView && curveLine && <div className="analysis-progress-actions">
-                <button type="button" className="secondary-button" disabled={busy} onClick={() => changeView('curve')}>查看标准曲线</button>
-                <button className="secondary-button" disabled={busy || lineIndex <= 0}
-                  onClick={() => { setLineByRun((current) => ({ ...current, [selected.id]: selected.curves.lines[lineIndex - 1].line_id })); changeView('curve') }}>上一条谱线</button>
-                <button className="primary-button" disabled={nextLineDisabled}
-                  onClick={() => void nextLine()}>下一谱线</button>
-              </div>}
-
-            </section>
-          )}
-
-        </div>
-      </div>
-      </div>
+      </section>
+    </div>
   )
 
   return (
-    <div className={`page-content analysis-page refined-page remaining-page analysis-workbench analysis-legacy-page${!selected ? ' analysis-preparing' : ''}${!runs.length ? ' analysis-no-batches' : ''}${manager === 'review' ? ' analysis-review-open' : ''}`} data-navigation-view={currentView}>
+    <div className={`page-content analysis-page refined-page remaining-page analysis-workbench analysis-legacy-page${manager === 'review' ? ' analysis-review-open' : ''}`} data-navigation-view={currentView}>
       <section className="analysis-hero">
         <div className="analysis-title"><span className="analysis-title-icon"><BarChart3 className="page-title-glyph" size={22} strokeWidth={1.75} aria-hidden="true" /></span><div><h1>样品分析</h1></div></div>
         <div className="analysis-header-actions file-actions">
-          <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="analysis" label="打开样品文件" disabled={busy || active.has(selected?.status ?? '')} onOpened={setup.openLegacy}/><select aria-label="选择分析批次" value={selected?.id ?? ''} disabled={busy || active.has(selected?.status ?? '')} onChange={event => { const run = runs.find(item => item.id === Number(event.target.value)); if (run) void choose(run) }}>
+          <button className="secondary-button" type="button" onClick={setup.openPicker}
+            disabled={!canExecute || busy || active.has(selected?.status ?? '')}>
+            <ListChecks size={16} aria-hidden="true" />选择谱图
+          </button>
+          <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="analysis" label="打开样品文件" disabled={!canExecute || busy || active.has(selected?.status ?? '')} onOpened={setup.openLegacy} />
+          <select aria-label="选择分析批次" value={selected?.id ?? ''} disabled={busy || active.has(selected?.status ?? '')} onChange={event => { const run = runs.find(item => item.id === Number(event.target.value)); if (run) void choose(run) }}>
             <option value="">选择分析批次</option>{runs.map(run => <option key={run.id} value={run.id}>{run.name} · {statusLabels[run.status]}</option>)}
           </select></div>
       </section>
-      <AnalysisDesk key={selected?.id ?? 'empty'} token={token} run={selected} canSaveMethod={canSaveMethod} canPrint={canPrint} canExecute={canExecute}
+      {!manager && runsFailure}
+      <AnalysisDesk key={selected?.id ?? 'empty'} token={token} run={selected} canReadMethods={canReadMethods}
+        canSaveMethod={canSaveMethod} canPrint={canPrint} canExecute={canExecute}
         information={information}
         revision={spectrumRevision}
         sampleSources={options?.samples}
@@ -516,7 +482,9 @@ function AnalysisWorkspace({
         onSaveSampleNames={saveSampleNames} onShowRail={() => setRailCollapsed(false)}
         onReview={() => { changeView(selected?.status === 'completed' ? 'curve' : 'raw'); setManager('review') }}
         busy={busy} paused={paused} railCollapsed={railCollapsed} followSample={options?.preferences?.look_band} onHideRail={() => setRailCollapsed(true)}
-        onToast={onToast} onPrepare={() => setManager('setup')}
+        onViewMerges={selected?.curves.merges.length ? () => setOutput('history') : undefined}
+        onReport={canReport && currentMerge?.results.length ? () => setOutput('report') : undefined}
+        onToast={onToast} onPrepare={setup.openPicker}
         onStart={calibration => { if (checkpoint) { changeView('raw'); setManager('review') } else void act(selected?.status === 'draft' ? 'start' : 'step', calibration) }}
         onPause={pause} onObservationReady={observationReady}
         onClose={async () => {
@@ -530,20 +498,34 @@ function AnalysisWorkspace({
           setBusy(false)
         }} />
       {manager === 'setup' && (
-        <ViewerDialog title="分析设置" onClose={() => setManager(null)}>{managerContent}</ViewerDialog>
+        <ViewerDialog title={setup.pickerTitle} onClose={() => setManager(null)} closeDisabled={busy}>
+          {runsFailure || (loadedVisit !== visit ? <p role="status">正在读取分析批次…</p> :
+            <AnalysisSetup setup={setup} options={options} optionsStatus={optionsStatus} busy={busy} canExecute={canExecute} />)}
+        </ViewerDialog>
       )}
-      {manager === 'review' && (
+      {manager === 'review' && selected && (
         <section className="analysis-inline-review" aria-labelledby="analysis-review-title">
           <header className="analysis-inline-review-header">
             <h2 id="analysis-review-title">{reviewTitle}</h2>
-            <button type="button" className="secondary-button" onClick={() => setManager(null)}>关闭</button>
+            <button type="button" className="secondary-button" disabled={busy} onClick={closeReview}>关闭</button>
           </header>
           {managerContent}
         </section>
       )}
+      {selected && lineKey && checkingLine === lineKey && (
+        <AnalysisQuality key={lineKey} selected={selected} busy={busy} canQuality={canQuality}
+          token={token} mutate={mutate} qcGroups={qcGroups} onClose={() => setCheckingLine(null)} />
+      )}
+      {output === 'history' && selected && (
+        <AnalysisSamples selected={selected} onClose={() => setOutput(null)} />
+      )}
+      {output === 'report' && selected && canReport && Boolean(currentMerge?.results.length) && (
+        <AnalysisReportDialog key={`report-${selected.id}-${currentMerge?.id}`} token={token} run={selected}
+          canWrite={canWriteReports} canExport={canExportReports} onClose={() => setOutput(null)} onToast={onToast} />
+      )}
       {selected?.id === calculationRunId && selected.status === 'completed' && !busy && (
         <AnalysisCalculationDialog
-          key={selected.id} token={token} runId={selected.id} runName={selected.name} defaults={options?.intensity_output_defaults}
+          key={`calculation-${selected.id}`} token={token} runId={selected.id} runName={selected.name} defaults={options?.intensity_output_defaults}
           canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute}
           onClose={() => setCalculationRunId(null)}
           onDefaultsSaved={saveOutputDefaults}

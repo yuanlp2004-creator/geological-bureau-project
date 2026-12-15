@@ -309,7 +309,6 @@ SAMPLE_QUEUE_MANIFEST = ModuleManifest(
             "samples",
             10,
             ("samples.read",),
-            required_context="current_method",
         ),
     ),
 )
@@ -393,7 +392,6 @@ SPECTRUM_VIEWER_MANIFEST = ModuleManifest(
             "spectra",
             40,
             ("spectra.read",),
-            required_context="current_method",
         ),
     ),
 )
@@ -420,6 +418,9 @@ DEVICE_MANIFEST = ModuleManifest(
         "device.connect.failed",
         "device.connection_test",
         "device.connection_test.failed",
+        "device.connection_test.retry_stop",
+        "device.connection_test.retry_stop.failed",
+        "device.connection_test.operator_confirmed_stop",
         "device.disconnect",
         "device.debug.start",
         "device.debug.turn",
@@ -551,6 +552,7 @@ ACQUISITION_MANIFEST = ModuleManifest(
     ),
     audit_actions=(
         "acquisition.task.create",
+        "acquisition.task.start_blocked",
         "acquisition.task.discard",
         "acquisition.task.start",
         "acquisition.task.pause",
@@ -701,7 +703,6 @@ ANALYSIS_MANIFEST = ModuleManifest(
             50,
             ("analysis.read",),
             view="raw",
-            required_context="current_method",
         ),
     ),
 )

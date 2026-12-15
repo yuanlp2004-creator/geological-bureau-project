@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from . import __version__
 from .db import Database, utc_now
 from .schemas.system import (
     RuntimeEventCreate,
@@ -341,7 +342,7 @@ class AppService:
         return {
             "status": "ok",
             "app": "GeoSpectrum",
-            "version": "0.1.0",
+            "version": __version__,
             "schema_version": schema_version,
             "database": "ok",
             "uptime_seconds": round(time.monotonic() - self.started_at, 3),

@@ -7,6 +7,7 @@ import './legacy-viewing.css'
 type Props = {
   title?: ReactNode
   showReadout?: boolean
+  captureView?: boolean
   curves: SpectrumPlotCurve[]
   xMin: number; xMax: number; yMin: number; yMax: number
   cursor: SpectrumPlotCursor | null
@@ -30,6 +31,7 @@ export function LegacySpectrumSurface(p: Props) {
   const [{ width, left: plotLeft, plotWidth }, setGeometry] = useState({ width: 960, left: 54, plotWidth: 872 })
   const showStrip = p.showGrayscale !== false && p.upperTable == null
   const drag = useRef<{ start:number; last:number } | null>(null)
+  const [selection, setSelection] = useState<[number, number] | null>(null)
   useLayoutEffect(() => {
     const element = strip.current
     if (!root.current || !element) return
@@ -58,14 +60,14 @@ export function LegacySpectrumSurface(p: Props) {
       while (data[next]?.x === datum.x) next++
       // A cell covers the pixels for which this point is nearest in the peak plot.
       const start = previous ? (previous.x + datum.x) / 2 : p.xMin
-      const end = data[next] ? (data[next].x + datum.x) / 2 : p.xMax
+      const end = data[next] ? (data[next].x + datum.x) / 2 : p.captureView ? datum.x + 0.5 : p.xMax
       if (end <= p.xMin || start >= p.xMax) return null
       const gray = legacyGray(datum.y, maximum)
       return <rect key={index} data-point-index={datum.point.point_index} data-intensity={datum.y} data-gray={gray}
         x={x(start)} y="0" width={x(end) - x(start)} height="72" shapeRendering="crispEdges"
         fill={`rgb(${gray}, ${gray}, ${gray})`}/>
     })
-  }, [data, p.xMin, p.xMax, span, plotLeft, plotWidth, showStrip])
+  }, [data, p.xMin, p.xMax, p.captureView, span, plotLeft, plotWidth, showStrip])
   const nativeX = (event: React.MouseEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     const fraction = ((event.clientX - rect.left) / rect.width * width - plotLeft) / plotWidth
@@ -87,10 +89,12 @@ export function LegacySpectrumSurface(p: Props) {
         p.onPointerPresence?.(true, event.ctrlKey)
         const value = nativeX(event), current = drag.current
         if (p.tool === 'pan' && current) { p.onPan((event.clientX-current.last)/event.currentTarget.getBoundingClientRect().width*width/plotWidth,0); current.last=event.clientX }
+        else if (p.captureView && p.tool === 'box' && current) setSelection([current.start, value])
         else if (p.tool === 'crosshair' && !event.ctrlKey && !p.locked) p.onCursor(pick(value))
       }}
       onPointerUp={event => {
         const value = nativeX(event), current = drag.current; drag.current=null
+        setSelection(null)
         if (!current) return
         if (p.tool === 'box' && Math.abs(value-current.start) > span*.005)
           p.onBox({xMin:Math.min(value,current.start),xMax:Math.max(value,current.start),yMin:p.yMin,yMax:p.yMax})
@@ -98,14 +102,19 @@ export function LegacySpectrumSurface(p: Props) {
           const selected = p.locked ? p.cursor : pick(value)
           if (selected) { p.onCursor(selected); p.onToggleLock(selected) }
         }
-      }} onPointerCancel={() => {drag.current=null}}
+      }} onPointerCancel={() => {drag.current=null; setSelection(null)}}
       onPointerLeave={event => {
         p.onPointerPresence?.(false, event.ctrlKey)
         if (!event.ctrlKey && !p.locked && !drag.current) p.onCursor(null)
       }}>
       <defs><clipPath id={clip}><rect x={plotLeft} y="0" width={plotWidth} height="72"/></clipPath></defs>
       <rect x={plotLeft} y="0" width={plotWidth} height="72" fill="white"/>
-      <g clipPath={`url(#${clip})`}>{grayscale}{p.cursor && <line x1={x(p.cursor.datum.x)} x2={x(p.cursor.datum.x)} y1="0" y2="72" stroke="var(--spec-crosshair, #e32b2b)" />}</g>
+      <g clipPath={`url(#${clip})`}>
+        {grayscale}
+        {p.cursor && <line x1={x(p.cursor.datum.x)} x2={x(p.cursor.datum.x)} y1="0" y2="72" stroke="var(--spec-crosshair, #e32b2b)" />}
+        {selection && <rect x={x(Math.min(...selection))} y="0" width={Math.abs(x(selection[1]) - x(selection[0]))}
+          height="72" className="plot-selection" pointerEvents="none" />}
+      </g>
       <text x={plotLeft} y="88">{formatEdge(left)}</text><text x={plotLeft + plotWidth} y="88" textAnchor="end">{formatEdge(right)}</text>
     </svg>)}
     <div className="legacy-peak-plot">

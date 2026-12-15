@@ -2,17 +2,19 @@ import { runPageAction } from '../../layout/runPageAction'
 import { convertLineUnit } from '../../components/analysisUnits'
 import { useConfirmation } from '../../components/ActionConfirmation'
 import { AlertTriangle, X } from 'lucide-react'
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import {
   api,
   type LineDetectability,
   type MethodConditions,
   type MethodLineCollection,
   type MethodOptions,
+  type MethodValidationIssue,
   type SpectralLine,
   type SpectralLineInput,
   type SpectralLineOptions
 } from '../../api'
+import type { MethodLineEdit } from '../../api/methods'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
 import { SpectralLineEditor } from './SpectralLineEditor'
 import { SpectralLineList } from './SpectralLineList'
@@ -24,7 +26,17 @@ import { describeLineIssue, lineIssueFields, lineIssueIndex, methodValidationIss
 
 type LineValidationNotice = ReturnType<typeof describeLineIssue> & { draft: SpectralLineInput }
 
+export type LineEditorHandle = {
+  pendingEdit: MethodLineEdit | null
+  showValidation: (issue: MethodValidationIssue) => boolean
+  clearError: () => void
+}
+
 export function SpectralLinesPanel({
+  editorRef,
+  visible,
+  copying,
+  onBusyChange,
   methodId,
   conditions,
   importedStandards,
@@ -37,6 +49,10 @@ export function SpectralLinesPanel({
   onChanged,
   onToast
 }: {
+  editorRef: Ref<LineEditorHandle>
+  visible: boolean
+  copying: boolean
+  onBusyChange: (busy: boolean) => void
   methodId: number
   conditions: MethodConditions | null
   importedStandards: boolean
@@ -56,7 +72,6 @@ export function SpectralLinesPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [draft, setDraft] = useState<SpectralLineInput>(defaultLine)
   const [creating, setCreating] = useState(false)
-  const [createBaseline, setCreateBaseline] = useState<SpectralLineInput | null>(null)
   const [detectability, setDetectability] = useState<LineDetectability | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | LineValidationNotice | null>(null)
@@ -138,7 +153,22 @@ export function SpectralLinesPanel({
   const ccdLayout = methodOptions?.ccd_layouts.find(layout =>
     String(layout.id) === String(conditions?.ccd_layout_id) || layout.name === conditions?.ccd_layout_id)
   const savedInput = useMemo(() => selected ? lineToInput(selected) : null, [selected])
-  const dirty = lineFormIsDirty(draft, creating ? createBaseline : savedInput)
+  const dirty = creating || lineFormIsDirty(draft, savedInput)
+  const lineIndex = creating ? collection?.lines.length ?? 0 : collection?.lines.findIndex(line => line.id === selectedId) ?? -1
+  // 背景内标自动引用唯一参考基线。顶部保存、另存为和单独保存谱线使用相同输入。
+  const input = draft.internal_standard_mode === 'background' && !draft.background_line_id
+    ? { ...draft, background_line_id: collection?.lines.find((line) => line.line_type === 'baseline' && line.enabled)?.id ?? null }
+    : draft
+  const showValidation = (issue: MethodValidationIssue) => {
+    if (lineIndex < 0 || !lineIssueFields(issue, lineIndex).length) return false
+    setError({ ...describeLineIssue(issue, lineIndex, draft, importedStandards), draft })
+    return true
+  }
+  useImperativeHandle(editorRef, () => ({
+    pendingEdit: dirty ? { line_id: creating ? null : selectedId, input } : null,
+    showValidation,
+    clearError: () => setError(null),
+  }))
   const validation = error && typeof error !== 'string' ? error : null
   const validationIsCurrent = validation !== null && !lineFormIsDirty(draft, validation.draft)
   const message = typeof error === 'string' ? error : validationIsCurrent ? validation.message : null
@@ -153,6 +183,10 @@ export function SpectralLinesPanel({
     onDirtyChange?.(dirty)
     return () => onDirtyChange?.(false)
   }, [dirty, onDirtyChange])
+  useLayoutEffect(() => {
+    onBusyChange(busy)
+    return () => onBusyChange(false)
+  }, [busy, onBusyChange])
 
   useEffect(() => {
     if (!creating && (!savedInput || (
@@ -170,6 +204,7 @@ export function SpectralLinesPanel({
       void api
         .detectLine(token, methodId, {
           line_id: creating ? undefined : selected?.id,
+          new_line_angle_deg: creating ? draft.new_line_angle_deg : undefined,
           wavelength_nm: draft.wavelength_nm,
           actual_wavelength_nm: draft.actual_wavelength_nm,
           scan_width_points: draft.scan_width_points
@@ -185,12 +220,20 @@ export function SpectralLinesPanel({
       active = false
       window.clearTimeout(timer)
     }
-  }, [creating, savedInput, selected, draft.actual_wavelength_nm, draft.scan_width_points, draft.wavelength_nm, methodId, token])
+  }, [creating, savedInput, selected, draft.actual_wavelength_nm, draft.scan_width_points, draft.wavelength_nm, draft.new_line_angle_deg, methodId, token])
 
   const updateDraft = <K extends keyof SpectralLineInput>(key: K, value: SpectralLineInput[K]) =>
     setDraft((previous) => ({ ...previous, [key]: value }))
-  const edit = (line: SpectralLine) => {
+  const hasUnsavedInput = () => dirty || Boolean(workbench.current?.querySelector(
+    '.spectral-editor-surface [data-numeric-input]:invalid:not(:disabled)'
+  ))
+  const confirmDiscard = () => confirm({
+    title: '放弃未保存的修改', message: '谱线有未保存的修改，确定放弃并继续？',
+    confirmLabel: '放弃修改', cancelLabel: '继续编辑',
+  })
+  const edit = async (line: SpectralLine) => {
     if (line.id === selectedId && !creating) return
+    if (busy || (hasUnsavedInput() && !await confirmDiscard())) return
     setError(null)
     setCreating(false)
     setSelectedId(line.id)
@@ -209,10 +252,7 @@ export function SpectralLinesPanel({
     if (!line) return
     setListCollapsed(false)
     // 输入框里的无效原文也属于草稿，即使尚未写入 draft。
-    const invalidInput = workbench.current?.querySelector(
-      '.spectral-editor-surface [data-numeric-input][aria-invalid="true"]:invalid:not(:disabled)'
-    )
-    if (!busy && !creating && !dirty && !invalidInput) edit(line)
+    if (!busy && !hasUnsavedInput()) void edit(line)
   }
   const toggleBatchSelection = (id: string) => setBatchSelectedIds(previous => {
     const next = new Set(previous)
@@ -220,12 +260,12 @@ export function SpectralLinesPanel({
     else next.add(id)
     return next
   })
-  const beginCreate = () => {
+  const beginCreate = async () => {
+    if (busy || !collection || creating || (hasUnsavedInput() && !await confirmDiscard())) return
     const next = convertLineUnit(defaultLine(), collection?.lines.find((line) => line.line_type === 'baseline')?.unit ?? 'ug/g')
     setCreating(true)
     setError(null)
     setSelectedId(null)
-    setCreateBaseline(next)
     setDraft(next)
     setDetectability(null)
   }
@@ -241,7 +281,7 @@ export function SpectralLinesPanel({
 
   const saving = useRef<object | null>(null)
   const save = async () => {
-    if (saving.current || !canWrite || selected?.line_type === 'baseline') return
+    if (saving.current || !canWrite || copying || selected?.line_type === 'baseline') return
     if (!reportInvalidNumericInput(workbench.current?.querySelector('.spectral-editor-surface')))
       return onToast('请先修正谱线中的无效数值')
     const creatingNow = creating
@@ -255,10 +295,6 @@ export function SpectralLinesPanel({
     setBusy(true)
     setError(null)
     try {
-      // 背景内标自动引用唯一参考基线；已有引用和其他隐藏值保持原样。
-      const input = draft.internal_standard_mode === 'background' && !draft.background_line_id
-        ? { ...draft, background_line_id: collection?.lines.find((line) => line.line_type === 'baseline' && line.enabled)?.id ?? null }
-        : draft
       const result = creatingNow
         ? await api.createLine(token, methodId, input)
         : selectedId
@@ -276,6 +312,7 @@ export function SpectralLinesPanel({
         ) })),
         exposure_mode: methodExposureMode(revision.conditions, revision.lines), frame_count: revision.conditions.frame_count }
       setCollection(next)
+      lastLines.current = next
       const saved = next.lines.find(line => line.id === changedId)
       if (saved) {
         setSelectedId(saved.id)
@@ -288,14 +325,11 @@ export function SpectralLinesPanel({
     } catch (cause) {
       if (!valid()) return
       const lines = collection?.lines ?? []
-      const lineIndex = creatingNow ? lines.length : lines.findIndex(line => line.id === selectedId)
       const issues = methodValidationIssues(cause)
       const issue = issues.find(item => lineIssueFields(item, lineIndex).length > 0) ?? issues[0]
       if (!issue) {
         setError(cause instanceof Error ? cause.message : '谱线保存失败')
-      } else if (lineIssueFields(issue, lineIndex).length > 0) {
-        setError({ ...describeLineIssue(issue, lineIndex, draft, importedStandards), draft })
-      } else {
+      } else if (!showValidation(issue)) {
         const index = lineIssueIndex(issue.field)
         const line = index === undefined ? undefined : lines[index]
         setError(line && index !== undefined
@@ -308,7 +342,8 @@ export function SpectralLinesPanel({
     }
   }
 
-  const toggle = (line: SpectralLine) => {
+  const toggle = async (line: SpectralLine) => {
+    if (hasUnsavedInput() && !await confirmDiscard()) return
     const input = lineToInput(line)
     input.enabled = !input.enabled
     void mutate(() => api.updateLine(token, methodId, line.id, input), input.enabled ? '谱线已启用' : '谱线已停用')
@@ -317,7 +352,7 @@ export function SpectralLinesPanel({
   const remove = async (line: SpectralLine) => {
     if (!(await confirm({
       title: '删除谱线',
-      message: `确认删除 ${line.element} ${line.wavelength_nm.toFixed(4)} nm？`,
+      message: `确认删除 ${line.element} ${line.wavelength_nm.toFixed(4)} nm？${hasUnsavedInput() ? '该谱线未保存的修改将一并放弃。' : ''}`,
       confirmLabel: '删除',
     }))) return
     void mutate(() => api.deleteLine(token, methodId, line.id), '谱线已删除')
@@ -382,7 +417,8 @@ export function SpectralLinesPanel({
   const isBaseline = !creating && selected?.line_type === 'baseline'
 
   return (
-    <div ref={workbench} className={`spectral-workbench ${listCollapsed ? 'list-collapsed' : ''}`} data-testid="spectral-lines-panel">
+    <div ref={workbench} style={visible ? undefined : { display: 'none' }}
+      className={`spectral-workbench ${listCollapsed ? 'list-collapsed' : ''}`} data-testid="spectral-lines-panel">
       {message && (
         <div className="auth-error spectral-error">
           <div className="spectral-error-message">
@@ -400,7 +436,7 @@ export function SpectralLinesPanel({
         collection={collection}
         canWrite={canWrite}
         beginCreate={beginCreate}
-        busy={busy}
+        busy={busy || copying}
         sortBy={sortBy}
         movable={movable}
         selectedId={selectedId}
@@ -418,18 +454,22 @@ export function SpectralLinesPanel({
       />
 
       <SpectralLineEditor
+        manualAngles={conditions?.angle_exposures.every(angle => Array.isArray(angle.line_ids))
+          ? conditions.angle_exposures.map(angle => angle.angle_deg) : []}
+        key={creating ? 'new' : selectedId}
+        copying={copying}
         invalidFields={invalidFields}
         errorId={errorId}
         singleFrameExposure={conditions?.storage_profile === 'legacy_specdirect_202'}
         importedStandards={importedStandards}
-        exposureEnabled={collection?.exposure_mode === 'line_interval'}
-        frameCount={collection?.frame_count ?? 20}
+        exposureEnabled={(conditions?.exposure_mode ?? collection?.exposure_mode) === 'line_interval'}
+        frameCount={conditions?.frame_count ?? collection?.frame_count ?? 20}
         listCollapsed={listCollapsed}
         setListCollapsed={setListCollapsed}
         creating={creating}
         selected={selected}
         isBaseline={isBaseline}
-        canWrite={canWrite}
+        canWrite={canWrite && !busy}
         move={move}
         busy={busy}
         movable={movable}

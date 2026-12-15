@@ -241,6 +241,9 @@
 :root .app-shell .analysis-quality-panel .qc-member-state.included {
   color: var(--ui-success);
 }
+:root .app-shell .analysis-quality-panel .qc-member-state.invalid {
+  color: var(--ui-danger);
+}
 :root .app-shell .analysis-quality-panel .qc-member-state.excluded {
   color: var(--ui-muted);
 }

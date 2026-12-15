@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { hardwareLockStore } from '../stores/hardwareLockStore'
+import { hardwareLockStore, OpenDeviceRecoveryContext, useHardwareLock } from '../stores/hardwareLockStore'
 import { AlertTriangle, CheckCircle2, Info, CircleX, X } from 'lucide-react'
 import {
   api,
@@ -12,7 +12,7 @@ import {
 import { retryInitialRead } from '../api/client'
 import type { AnalysisRun } from '../api'
 import type { ReportSource } from '../pages/reports/ReportBuilder'
-import { entryForPage, navigationAvailability, navigationEntries, type NavigationEntry, type Page } from '../navigation'
+import { deviceControlEntry, entryForPage, navigationAvailability, navigationEntries, type NavigationEntry, type Page } from '../navigation'
 import { type ToastNotice, feedbackMessage, feedbackToneFor } from './feedback'
 import { ErrorPage, StartupScreen } from './StatusPages'
 import { PageHeading } from '../components/PageHeading'
@@ -25,7 +25,10 @@ import { shellLayoutStore, useShellLayout } from '../stores/shellLayoutStore'
 import { themeStore, useTheme } from '../stores/themeStore'
 import type { CSSProperties } from 'react'
 import { Sidebar } from './Sidebar'
+import { useUpdates } from '../platform/updates'
+import { UpdateDialog } from '../components/SoftwareUpdate'
 import { Header } from './Header'
+import { ConnectionTestRecovery } from './ConnectionTestRecovery'
 import { ActionConfirmation, ConfirmationContext, useConfirmationHost } from '../components/ActionConfirmation'
 import { createNavigationGuard, type DirtyGuard, type GuardNavigation, type RegisterDirtyGuard } from './navigationGuard'
 import { WorkspaceOpenMethodDialog } from '../pages/methods/OpenMethodDialog'
@@ -79,6 +82,7 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   const [capabilities, setCapabilities] = useState<Capability[]>([])
   const [health, setHealth] = useState<'online' | 'offline'>('offline')
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false)
+  const updates = useUpdates(user.id, workspaceLoaded && user.permissions.includes('about.read'))
   const [currentMethod, setCurrentMethod] = useState<CurrentMethodState | null>(null)
   useLayoutEffect(() => onCurrentMethodObserved(currentMethod), [currentMethod, onCurrentMethodObserved])
   const currentMethodRevision = useRef(0)
@@ -87,6 +91,8 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   const [methodShortcut, setMethodShortcut] = useState<MethodShortcutRequest | null>(null)
   const shortcutId = useRef(0)
   const [sampleEntryRequest, setSampleEntryRequest] = useState(0)
+  const [recoveryRequest, setRecoveryRequest] = useState(0)
+  const openDeviceRecovery = useCallback(() => setRecoveryRequest(current => current + 1), [])
   const rememberAnalysis = useCallback((run: AnalysisRun) => setReportSource({
     kind: 'analysis', id: run.id, name: run.name, sampleCount: run.samples.length, status: run.status
   }), [])
@@ -103,6 +109,10 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   const activeEntry =
     entries.find((entry) => entry.key === target.key) ?? entryForPage(entries, target.page, target.view)
   const page = target.page
+  const hardware = useHardwareLock()
+  const returningOwner = page === 'workspace' && target.navigationId === 0 && !hardware.operation &&
+    ['debugging', 'turning', 'capturing', 'stop_unconfirmed'].includes(hardware.status) ? hardware.activeOwner : null
+  const returningEntry = deviceControlEntry(entries, user.permissions, returningOwner)
   const pageRegistration = workspacePages[page]
   const spectroscopyLock = useRef<string | null>(null)
   const dirtyGuardRef = useRef<DirtyGuard | null>(null)
@@ -117,7 +127,9 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   })))
   const switchBlockedReason = useCallback(() => hardwareLockStore.blockedReason() ?? spectroscopyLock.current, [])
   const canLeave = useCallback(() => {
-    const blocked = switchBlockedReason()
+    // The server retains an identified, taskless handoff or test across navigation and login.
+    // Changing the method, installing updates and starting hardware still use the full lock.
+    const blocked = hardwareLockStore.canHandOffDeviceRecovery() ? spectroscopyLock.current : switchBlockedReason()
     if (blocked) showToast(blocked)
     return !blocked
   }, [showToast, switchBlockedReason])
@@ -184,7 +196,8 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   }, [token, user.permissions, canReadEvents, canReadDevices])
 
   const handleRefresh = async () => {
-    if (hardwareLockStore.getSnapshot().status === 'unknown') await hardwareLockStore.reconcile(token)
+    if (['unknown', 'capturing', 'testing', 'executing', 'stop_unconfirmed'].includes(hardwareLockStore.getSnapshot().status))
+      await hardwareLockStore.reconcile(token)
     return guardNavigation(() => {
       const dirty = dirtyGuardRef.current?.()
       return dirty ? { reason: dirty.reason } : null
@@ -199,13 +212,21 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
     window.sessionStorage.removeItem(refreshTargetKey)
   }, [])
   useLayoutEffect(() => {
+    // A WebView reload or renewed login can outlive the UI that started the
+    // operation. Restore only that device's controls from the initial dashboard.
+    if (!loading && returningEntry && !dirtyGuardRef.current?.()) {
+      const { page, view, key } = returningEntry
+      setTarget({ page, key, view, entryView: view, explicitView: true, navigationId: 1 })
+      setRefreshTarget(null)
+      return
+    }
     if (loading || !capabilities.length || !refreshTarget) return
     const entry = entries.find(item => item.key === refreshTarget.key)
     if (entry && !navigationAvailability(entry, currentMethod).disabled) {
       setTarget({ ...refreshTarget, page: entry.page, entryView: refreshTarget.view, explicitView: true, navigationId: 0 })
     }
     setRefreshTarget(null)
-  }, [loading, capabilities, refreshTarget, entries, currentMethod])
+  }, [loading, capabilities, refreshTarget, entries, currentMethod, returningEntry])
 
   useLayoutEffect(() => {
     const session = { token, userId: user.id, canRead: canReadDevices }
@@ -258,24 +279,27 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   }, [toast])
 
   const handleNavigation = async (entry: NavigationEntry, spectrumFileGroup?: string, spectrumRecordId?: string,
-    methodAction?: MethodShortcutAction, explicitMethodView = false) => {
+    methodAction?: MethodShortcutAction, quickAccess = false) => {
     const sameTarget = entry.key === target.key && entry.view === target.view
       && spectrumFileGroup === target.spectrumFileGroup && spectrumRecordId === target.spectrumRecordId
-    if (sameTarget && !methodAction) return true
+    const createSample = quickAccess && entry.page === 'sample-acquisition' && user.permissions.includes('acquisition.write')
+    if (sameTarget && !methodAction && !createSample) return true
     if (!canLeave()) return false
     const availability = navigationAvailability(entry, currentMethod)
     if (availability.disabled) {
       showToast(availability.reason ?? '当前入口不可用')
       return false
     }
-    return guardNavigation(() => dirtyGuardRef.current?.() ?? null, () => {
+    // MethodsPage owns the shared editor and protects actual method changes itself.
+    const sameMethodPage = page === 'methods' && entry.page === 'methods'
+    return guardNavigation(() => sameMethodPage ? null : dirtyGuardRef.current?.() ?? null, () => {
       const explicitView = entry.page === 'methods'
-        ? Boolean(methodAction || explicitMethodView || entry.view === 'lines' || entry.view?.startsWith('print-') || page === 'methods')
+        ? Boolean(methodAction || quickAccess || entry.view === 'lines' || entry.view?.startsWith('print-') || page === 'methods')
         : entry.page === 'analysis' && Boolean(entry.view && entry.view !== 'raw')
       setMethodShortcut(methodAction ? { id: ++shortcutId.current, action: methodAction } : null)
       setTarget(current => ({
         page: entry.page, key: entry.key, view: entry.view, entryView: entry.view, explicitView,
-        navigationId: current.navigationId + 1, spectrumFileGroup, spectrumRecordId
+        navigationId: current.navigationId + 1, spectrumFileGroup, spectrumRecordId, createSample
       }))
     })
   }
@@ -292,7 +316,7 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
     else setMethodDialogToken(token)
   }
   const handleQuickNavigation = async (entry: NavigationEntry) => {
-    const accepted = await handleNavigation(entry, undefined, undefined, undefined, entry.page === 'methods')
+    const accepted = await handleNavigation(entry, undefined, undefined, undefined, true)
     if (accepted && entry.page === 'samples') setSampleEntryRequest(request => request + 1)
     return accepted
   }
@@ -311,11 +335,20 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
     setTarget(current => (current.page === nextPage || (current.page === 'mercury-calibration' && nextPage === 'acquisition'))
       && (current.view !== view || current.key !== entry.key) ? { ...current, page: nextPage, key: entry.key, view } : current)
   }, [canLeave, entries])
-  const handleLogout = () => guardNavigation(() => dirtyGuardRef.current?.() ?? null, () => {
+  const finishLogout = () => {
     hardwareLockStore.stopSession()
     deviceStatusStore.stopSession()
     onLogout()
-  })
+  }
+  const handleLogout = () => {
+    // A read-only account on the initial dashboard cannot stop another
+    // operator's work. Keep the device held while an authorized user signs in.
+    if (!loading && returningOwner && !returningEntry && !dirtyGuardRef.current?.()) {
+      finishLogout()
+      return
+    }
+    return guardNavigation(() => dirtyGuardRef.current?.() ?? null, finishLogout)
+  }
   const handleMethodView = useCallback((view: string) => handleInternalView('methods', view), [handleInternalView])
   const handleAnalysisView = useCallback((view: string) => handleInternalView('analysis', view), [handleInternalView])
 
@@ -337,6 +370,9 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
       <RenderProfilerProbe id="WorkspaceApp" />
         <>
           <Sidebar
+            version={about?.version}
+            updateVersion={updates.enabled ? updates.offer?.version : undefined}
+            onUpdate={updates.open}
             activeEntry={activeEntry}
             entries={entries}
             onNavigate={handleNavigation}
@@ -364,6 +400,7 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
               focusMode={focusMode}
               onToggleFocusMode={shellLayoutStore.toggleFocusMode}
               onLogout={handleLogout}
+              onRecoverTest={openDeviceRecovery}
             />
             {canWriteMethods && methodDialogToken === token && (
               <WorkspaceOpenMethodDialog token={token} selectedId={currentMethod?.method_id ?? null}
@@ -379,31 +416,42 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
                   showToast('当前方法已打开')
                 }} />
             )}
-            <div className="page-scroll-region">
-              {activeEntry && pageRegistration.shellHeading !== false && (
-                <PageHeading title={activeEntry.label} icon={iconForEntry(activeEntry)} actionsRef={setPageActionsTarget} />
-              )}
-              <ConfirmationContext value={confirm}>
-                <ScreenWidthContext.Provider value={settings?.display.screen_width_mm}>
-                  {pageRegistration.render({
-                    target, token, user, identity: workbenchIdentity, health, settings, about, currentMethod, capabilities, entries,
-                    actionsTarget: pageActionsTarget,
-                    information: canReadEvents ? { expanded: informationExpanded, setExpanded: shellLayoutStore.setInformationExpanded } : undefined,
-                    methodShortcut, sampleEntryRequest, onNavigate: handlePage, onNavigateEntry: handleNavigation,
-                    onViewChange: handleInternalView, onMethodViewChange: handleMethodView, onAnalysisViewChange: handleAnalysisView,
-                    onMethodShortcutHandled: () => setMethodShortcut(null), switchBlockedReason, registerDirtyGuard, guardNavigation,
-                    onSpectroscopyLockChange: updateSpectroscopyLock, onSettingsChange: setSettings, onCurrentMethodChange: updateCurrentMethod,
-                    onViewSpectra: viewSpectrumFile, onCurrentRunChange: rememberAnalysis, reportSource, onReportSourceChange: setReportSource,
-                    onToast: showToast
-                  })}
-                </ScreenWidthContext.Provider>
-              </ConfirmationContext>
-            </div>
+            <OpenDeviceRecoveryContext value={openDeviceRecovery}>
+              <div className="page-scroll-region">
+                {activeEntry && pageRegistration.shellHeading !== false && (
+                  <PageHeading title={activeEntry.label} icon={iconForEntry(activeEntry)} actionsRef={setPageActionsTarget} />
+                )}
+                <ConfirmationContext value={confirm}>
+                  <ScreenWidthContext.Provider value={settings?.display.screen_width_mm}>
+                    {pageRegistration.render({
+                      target, token, user, identity: workbenchIdentity, health, settings, about, updates, currentMethod, capabilities, entries,
+                      actionsTarget: pageActionsTarget,
+                      information: canReadEvents ? { expanded: informationExpanded, setExpanded: shellLayoutStore.setInformationExpanded } : undefined,
+                      methodShortcut, sampleEntryRequest, onNavigate: handlePage, onNavigateEntry: handleNavigation,
+                      onViewChange: handleInternalView, onMethodViewChange: handleMethodView, onAnalysisViewChange: handleAnalysisView,
+                      onMethodShortcutHandled: () => setMethodShortcut(null), switchBlockedReason, registerDirtyGuard, guardNavigation,
+                      onSpectroscopyLockChange: updateSpectroscopyLock, onSettingsChange: setSettings, onCurrentMethodChange: updateCurrentMethod,
+                      onViewSpectra: viewSpectrumFile, onCurrentRunChange: rememberAnalysis, reportSource, onReportSourceChange: setReportSource,
+                      onToast: showToast
+                    })}
+                  </ScreenWidthContext.Provider>
+                </ConfirmationContext>
+              </div>
+            </OpenDeviceRecoveryContext>
             {canReadEvents && <MessagePanel key={user.id} userId={user.id} onHeightChange={setDockHeight}
               health={health} canReadDevices={canReadDevices} expanded={informationExpanded}
               onExpandedChange={shellLayoutStore.setInformationExpanded} />}
           </main>
         </>
+      {updates.opened && updates.offer && <UpdateDialog offer={updates.offer} version={about?.version} token={token}
+        canInstall={user.permissions.includes('maintenance.write')} close={updates.close}
+        blocked={() => switchBlockedReason() ?? (dirtyGuardRef.current?.() ? '请先保存当前页面的修改，再安装更新。' : null)} />}
+      {canReadDevices && !(page === 'acquisition' && target.view === 'device') && (
+        <ConfirmationContext value={confirm}>
+          <ConnectionTestRecovery token={token} request={recoveryRequest}
+            canExecute={user.permissions.includes('devices.execute')} onToast={showToast} onLogout={handleLogout} />
+        </ConfirmationContext>
+      )}
       {confirmation && <ActionConfirmation options={confirmation} onAnswer={answer} />}
       {toast && (
         <div

@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import __version__
+
 
 def _default_data_dir() -> Path:
     configured = os.environ.get("SPECTRUM_DATA_DIR")
@@ -18,7 +20,7 @@ def _default_data_dir() -> Path:
 @dataclass(frozen=True)
 class AppConfig:
     app_name: str = "GeoSpectrum"
-    version: str = "0.1.0"
+    version: str = __version__
     api_version: str = "v1"
     data_dir: Path = _default_data_dir()
     activation_public_key: str = field(default_factory=lambda: os.environ.get("GEOSPECTRUM_ACTIVATION_PUBLIC_KEY", ""))

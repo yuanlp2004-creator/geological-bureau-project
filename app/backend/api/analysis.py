@@ -165,7 +165,8 @@ def list_analysis_runs(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict[str, Any]]:
-    return runtime.analysis_service().list_runs(limit)
+    with translate_errors(AnalysisError, analysis_error):
+        return runtime.analysis_service().list_runs(limit)
 
 
 @router.post("/api/v1/analyses/runs", status_code=201, tags=["analysis"],

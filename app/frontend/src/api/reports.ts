@@ -1,5 +1,6 @@
 /** reports requests and models; moved without changing payloads or responses. */
 import { request, requestRaw } from './client'
+import type { AnalysisValueRange } from './analysis'
 import type { PrinterOption } from './methods'
 export type LegacyReportSource = { id: number; sample_names: string[]; source_sha256: string; measure_time: string }
 
@@ -12,12 +13,13 @@ export type ReportTemplate = {
   enabled: boolean
 }
 
-export type ReportRow = {
+export type ReportRow = AnalysisValueRange & {
   report_number: string
   sample_name: string
   element: string
   wavelength_nm: number
   calculated_value: number
+  display_value?: string
   unit: string
   curve_snapshot_id: number
   calculation_profile: string

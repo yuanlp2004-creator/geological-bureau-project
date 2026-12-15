@@ -1,6 +1,7 @@
-import { activeCaptureTask, captureActivity, checkCaptureShutdown, ensureCaptureConnection } from '../acquisition/captureConnection'
+import { activeCaptureTask, captureActivity, checkCaptureShutdown, ensureCaptureConnection, useCaptureFormFeedback, useRunningCapture } from '../acquisition/captureConnection'
 import { PageFileActions } from '../../components/PageFileActions'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
+import { formatSpectrumTime } from '../../components/dateFormat'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { useConfirmation } from '../../components/ActionConfirmation'
 import {
@@ -15,11 +16,11 @@ import {
   type MethodRecord
 } from '../../api'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
-import { useFormFeedback } from '../../components/FormFeedback'
 import { ExposureIntervalInput } from '../../components/ExposureIntervalInput'
 import { TaskLayout } from '../../layout/TaskLayout'
 import { DispersionCurveDialog } from './DispersionCurveDialog'
 import { DispersionMonitor } from './DispersionMonitor'
+import { bandSeries, completedBand, prepareBandTurn, PreliminaryBandInput, sameCaptureSetup, useCompletedBandTurns, useContinuousBandOverride, useNextBandName } from '../acquisition/PreliminaryBand'
 import { DispersionSetup } from './DispersionSetup'
 import { minDispersionFitLines, Props, runningStates, statusLabels } from './dispersionView'
 import { useSpectroscopySession, type SpectroscopyMode } from '../acquisition/spectroscopySession'
@@ -34,11 +35,14 @@ import { parseCcdCoordinate } from '../../components/legacyObservation'
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { spectralLineMenuGroups } from '../../components/spectrumMenu'
-import { acquireHardwareOperation, hardwareLockStore, useHardwareOwner } from '../../stores/hardwareLockStore'
+import { acquireHardwareOperation, hardwareLockStore, useHardwareOwner, useHardwareStopRetry } from '../../stores/hardwareLockStore'
 import type { HardwareOperation, OperationToken } from '../../stores/hardwareLockStoreCore'
 import '../../components/legacy-viewing.css'
 
 const owner = 'dispersion'
+
+const interrupted = (status: string) => status === 'stopped' || status === 'failed'
+const interruptedTurn = (task: DispersionTask) => task.capture_turns?.find(turn => interrupted(turn.status))
 
 export function DispersionPage({ token, canWrite, canExecute, canReadMethods = true, canExport = false, onToast, actionsTarget, onCaptureChange, onCloseCurve, onViewSpectra, view = 'capture', visible = true }: Props & {
   canExport?: boolean
@@ -62,7 +66,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const [options, setOptions] = useState<DispersionOptions | null>(null)
   const [tasks, setTasks] = useState<DispersionTask[]>([])
   const [methods, setMethods] = useState<MethodRecord[]>([])
-  const [active, setActive] = useState<DispersionTask | null>(null)
+  const [capture, setActive] = useState<DispersionTask | null>(null)
+  const [review, setReview] = useState<{ source: number; id: number }>()
+  const active = view === 'capture' && review && capture?.id === review.source && completedBand(capture)
+    ? tasks.find(item => item.id === review.id && bandSeries(item) === bandSeries(capture)) ?? capture : capture
   const [screen, setScreen] = useState<'tasks' | 'capture'>('tasks')
   const [createOpen, setCreateOpen] = useState(false)
   const [bandDrafts, setBandDrafts] = useState<Record<number, string>>({})
@@ -76,7 +83,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const fileMenu = useContextMenu<null>()
   const lineMenu = useContextMenu<{ taskId: number; lineId: number }>()
   const [prioritizeLine,setPrioritizeLine] = useState(true)
-  const createFeedback = useFormFeedback()
+  const createFeedback = useCaptureFormFeedback()
   useLayoutEffect(() => {
     onCaptureChange?.('dispersion', view === 'capture' && screen === 'capture')
   }, [view, screen, onCaptureChange])
@@ -92,6 +99,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const [saveExcitation, setSaveExcitation] = useState(false)
   const [selectedCcd, setSelectedCcd] = useState(0)
   const [targetPoint,setTargetPoint]=useState<{ccd:number;point:number}|null>(null)
+  const [focusRevision, setFocusRevision] = useState(0)
   useEffect(()=>setTargetPoint(null),[active?.id])
   const [selectedExposure, setSelectedExposure] = useState<{ taskId: number; start: number; end: number } | null>(null)
   const [showCurveLines,setShowCurveLines]=useState(true)
@@ -105,7 +113,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const [bindMethodId, setBindMethodId] = useState<number | null>(null)
   const [autoRun, setAutoRun] = useState(false)
   const [busy, setBusy] = useState(false)
-  const runningTask = activeCaptureTask(tasks)
+  const runningTask = useRunningCapture(owner, tasks)
   const embedded = useSpectroscopySession('dispersion', runningTask
     ? `色散摄谱任务“${runningTask.name}”尚未结束，请完成或停止后切换摄谱方式。`
     : busy ? '色散摄谱操作尚未完成，请稍后切换摄谱方式。' : null)
@@ -174,6 +182,11 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
         setAutoRun(false)
         if (reportError) reportError(error)
         else onToast(error instanceof Error ? error.message : '色散操作失败')
+        // A failed start may already have been recorded. Read the task without testing the port again.
+        if (command?.kind === 'capture_start' && command.taskId !== undefined) {
+          const fresh = await api.dispersionTask(token, command.taskId).catch(() => undefined)
+          if (valid() && fresh) applyTask(fresh)
+        }
       }
     } finally {
       if (operation.current === pending) operation.current = null
@@ -184,7 +197,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     if (operation.current) return
     const known = tasks.find(task => task.id === id)
     const hardware = acquireHardwareOperation({ owner, kind: 'capture_choose', taskId: id,
-      profileId: checkConnection && view !== 'curve' && known?.status === 'draft' && !known.position_controlled
+      profileId: canExecute && checkConnection && view !== 'curve' && known?.status === 'draft' && !known.position_controlled
         ? known.device_profile_id : undefined }, onToast)
     if (!hardware) return
     generation.current++
@@ -194,7 +207,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     const valid = ticket()
     try {
       const fresh = await api.dispersionTask(token, id)
-      if (hardwareLockStore.owns(hardware) && checkConnection && view !== 'curve'
+      if (hardwareLockStore.owns(hardware) && canExecute && checkConnection && view !== 'curve'
         && !fresh.position_controlled && ['draft','ready'].includes(fresh.status))
         await ensureCaptureConnection(token, fresh.device_profile_id, fresh.profile.transport, 'dispersion', hardware)
       if (!hardwareLockStore.completeOperation(hardware, { capture: captureActivity(fresh) ?? undefined })) return
@@ -292,7 +305,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const latestCalibration = active?.calibrations.find(item => item.state === 'published' && !item.archived) ?? null
 
   const openCreate = async () => {
-    if (!defaultsLoaded.current) {
+    if (screen === 'capture' && formalTask?.capture_turn) {
+      setPreSeconds(formalTask.pre_excitation_seconds); setSamplingPeriod(formalTask.sampling_period_seconds)
+      setFrameCount(formalTask.frame_count); setDarkFrameCount(formalTask.dark_frame_count)
+    } else if (!defaultsLoaded.current) {
       setBusy(true)
       try {
         const fresh = await api.dispersionOptions(token)
@@ -320,30 +336,69 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       '色散任务已创建', { kind: 'capture_create' }, error => createFeedback.report(error, '创建色散摄谱失败'))
     if (created) { defaultsLoaded.current = false; setSaveExcitation(false); setCurveName(''); setCreateOpen(false); setScreen('capture') }
   }
-  const formalTask = active?.condition.preheat
-    ? tasks.find((task) => task.id === active.condition.preheat_source_task_id) : active
+  const formalTask = capture?.condition.preheat
+    ? tasks.find((task) => task.id === capture.condition.preheat_source_task_id) : capture
+  const retryStop = useHardwareStopRetry(owner, capture?.active_capture_id ?? capture?.id)
+  const series = bandSeries(formalTask)
+  const nextBand = useNextBandName(formalTask)
+  const continuousBandOverride = useContinuousBandOverride()
+  const canContinue = canWrite && canExecute && !runningTask && !retryStop && completedBand(formalTask)
+    && !formalTask?.condition.source_record_id && !formalTask?.condition.source_sha256
+  useCompletedBandTurns(token, screen === 'capture' && view === 'capture' ? formalTask : null, api.dispersionTask, setTasks, onToast)
+  const canRetest = Boolean(canWrite && active && !active.condition.preheat && !active.condition.source_record_id
+    && !active.condition.source_sha256 && (interrupted(active.status) || interruptedTurn(active)))
+  const retest = async () => {
+    if (!active || !canRetest || busy || operation.current || runningTask || retryStop) return
+    stopIntent.current = true
+    setAutoRun(false)
+    await perform(() => api.retestDispersionTask(token, active.id),
+      '已创建独立重测任务，请核对后点击试样摄谱', { kind: 'capture_create' })
+  }
+  const draftBandName = (task: DispersionTask) => bandDrafts[task.id]
+    ?? (typeof task.condition.band_name === 'string' ? task.condition.band_name : '')
   const sourceKey = (task: DispersionTask | null) => String(task?.condition.source_sha256 ?? 'native')
   const bandName = (task: DispersionTask) => options?.legacy_sources
     ?.find(source => source.id === Number(task.condition.source_record_id))?.band_name
     ?? (typeof task.condition.band_name === 'string' ? task.condition.band_name : captureAngleName(task))
   const savedBands = tasks.filter(task => task.status === 'completed' && !task.condition.preheat
-    && sourceKey(task) === (formalTask ? sourceKey(formalTask) : 'native'))
+    && sourceKey(task) === (formalTask ? sourceKey(formalTask) : 'native')
+    && bandSeries(task) === series && (!series || task.capture_turn?.turn_index === formalTask?.capture_turn?.turn_index))
     .sort((a, b) => Number(a.condition.source_record_id ?? a.id) - Number(b.condition.source_record_id ?? b.id))
     .map(task => ({ id: task.id, name: bandName(task) || '未命名',
       detail: typeof task.condition.band_name === 'string' && task.capture_turn?.multiple ? `${task.capture_turn.angle_deg}°` : undefined }))
-  const turnPages = active?.capture_turn && <CaptureTurnPages current={active.capture_turn.turn_index}
-    pages={(active.capture_turns ?? []).map(item => ({ ...item, state: statusLabels[item.status as DispersionTask['status']] ?? item.status }))}
+  const turnPages = capture?.capture_turn && <CaptureTurnPages current={capture.capture_turn.turn_index}
+    pages={(capture.capture_turns ?? []).map(item => ({ ...item, state: statusLabels[item.status as DispersionTask['status']] ?? item.status }))}
     disabled={busy || Boolean(runningTask)} choose={index => {
-      const page = active.capture_turns?.find(item => item.turn_index === index)
+      const page = capture.capture_turns?.find(item => item.turn_index === index)
       if (page && !busy && !runningTask) void choose(page.id, false)
     }} />
   const start = async (singleTurn = false) => {
-    if (!formalTask || formalTask.condition.preheat || formalTask.status !== 'draft' || !canExecute || busy || runningTask) return
+    if (!formalTask || formalTask.condition.preheat || !canExecute || busy || operation.current || runningTask || retryStop) return
+    let target = formalTask
+    if (canRetest || canContinue) {
+      const name = nextBand.name.trim()
+      const valid = ticket()
+      const prepared = await perform(async () => {
+        const first = canRetest ? await api.retestDispersionTask(token, formalTask.id)
+          : await api.nextDispersionBand(token, formalTask.id, name)
+        return prepareBandTurn(formalTask, first, singleTurn, id => api.dispersionTask(token, id))
+      }, '', { kind: 'capture_create', profileId: formalTask.device_profile_id })
+      if (!prepared || !valid()) return
+      if (!sameCaptureSetup(formalTask, prepared) || !canRetest && (bandSeries(prepared) !== series || prepared.condition.band_name !== name))
+        return onToast('色散条件已变化，未启动摄谱，请核对当前任务')
+      nextBand.clear()
+      target = prepared
+    }
+    if (target.status !== 'draft') return
     stopIntent.current = false
-    const next = await perform(() => api.startDispersionTask(token, formalTask.id, !singleTurn && formalTask.capture_turn?.multiple,
-      canWrite ? bandDrafts[formalTask.id] ?? '' : undefined),
+    // Passing an override applies it to all remaining turns. Keep their individual names unless edited.
+    const continuous = !singleTurn && Boolean(target.capture_turn?.multiple)
+    const override = continuousBandOverride(target, continuous,
+      canWrite && draftBandName(target) !== target.condition.band_name ? draftBandName(target) : undefined,
+      canRetest ? formalTask : null)
+    const next = await perform(() => api.startDispersionTask(token, target.id, continuous, override),
       singleTurn ? '本转角摄谱已开始' : '试样摄谱已开始',
-      { kind: 'capture_start', taskId: formalTask.id, profileId: formalTask.device_profile_id })
+      { kind: 'capture_start', taskId: target.id, profileId: target.device_profile_id })
     if (next && !stopIntent.current) setAutoRun(true)
   }
   const preheat = async () => {
@@ -420,6 +475,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
           : '请输入有效波长或 CCD,点位（均从1起），且应在当前谱带范围内')
       setManualLine(null);setSelectedCcd(coordinate.ccd_index)
       setTargetPoint({ccd:coordinate.ccd_index,point:coordinate.point_index})
+      setFocusRevision(value => value + 1)
     } catch(error) {if(valid())onToast(error instanceof Error?error.message:'谱线定位失败')}
   }
   const updateLine = (line: DispersionLine, action: 'locate' | 'short' | 'long' | 'save' | 'restore') =>
@@ -485,23 +541,33 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const currentSource = sourceKey(active)
   const curveBands = view === 'curve' ? tasks.filter(task => !task.condition.preheat && sourceKey(task) === currentSource)
     .sort((a,b) => Number(a.condition.source_record_id ?? a.id) - Number(b.condition.source_record_id ?? b.id)) : []
-  const bandInput = <label><span>色散谱带名</span><input aria-label="色散谱带名" maxLength={100} title="本次摄谱的谱带名称，可留空"
-    readOnly={!formalTask || formalTask.status !== 'draft' || !canWrite || !canExecute || busy || Boolean(runningTask)}
-    value={formalTask?.status === 'draft' && canWrite ? bandDrafts[formalTask.id] ?? '' : formalTask ? bandName(formalTask) : ''}
-    onChange={event => { if (formalTask) setBandDrafts({ ...bandDrafts, [formalTask.id]: event.currentTarget.value }) }} /></label>
+  const bandInput = <label><span>色散谱带名</span><PreliminaryBandInput label="色散谱带名" ready={canContinue && !busy}
+    editable={canWrite && canExecute && !busy && !runningTask && (canContinue || formalTask?.status === 'draft')}
+    value={canContinue ? nextBand.name : formalTask?.status === 'draft' && canWrite
+      ? draftBandName(formalTask) : formalTask ? bandName(formalTask) : ''}
+    onChange={name => {
+      if (canContinue) nextBand.change(name)
+      else if (formalTask) setBandDrafts({ ...bandDrafts, [formalTask.id]: name })
+    }} /></label>
   const monitor = <DispersionMonitor detailDock={view === 'curve' ? detailDock : null} focusPoint={focusPoint} lineBar={lineBar}
+    focusRevision={focusRevision}
             bandInput={bandInput} onToast={onToast} recordNumber={options?.legacy_sources?.find(source=>source.id===Number(active?.condition.source_record_id))?.band_id??active?.id}
             displayName={active ? bandName(active) || '未命名' : undefined} view={view} exposure={exposure} showSavedSpectrum={canInspectSaved} active={active} start={start} preheat={preheat}
             activeWorkspace={visible && view === 'capture' && screen === 'capture'} formalTask={formalTask} turnPages={turnPages} savedBands={savedBands}
             onShowFormalTask={() => { if (formalTask && !busy && !runningTask) void choose(formalTask.id, false) }}
             recordChoices={(view === 'curve' ? curveBands : tasks.filter(task => !task.condition.preheat)).map(task => ({ value: String(task.id), name: bandName(task) }))}
-            recordDisabled={busy || Boolean(runningTask)} onRecordChoose={value => {
-              if (!busy && !runningTask) { const task = tasks.find(task => String(task.id) === value); if (task) void choose(task.id) }
+            recordDisabled={busy || Boolean(runningTask) || Boolean(series && !completedBand(capture))} onRecordChoose={value => {
+              if (busy || runningTask) return
+              const task = tasks.find(task => String(task.id) === value)
+              if (!task) return
+              if (series && capture && view === 'capture') setReview({ source: capture.id, id: task.id })
+              else void choose(task.id)
             }}
             finish={() => setScreen('tasks')} canFinish={!busy && !runningTask}
             lineEditToolbar={lineActions}
             workflowToolbar={curveActions}
-            canStart={!runningTask && Boolean(formalTask && !formalTask.condition.preheat && formalTask.status === 'draft')}
+            canStart={!runningTask && !retryStop && Boolean(formalTask && !formalTask.condition.preheat
+              && (formalTask.status === 'draft' || canContinue || canRetest))}
             canPreheat={canWrite && !runningTask && Boolean(formalTask && ['draft', 'completed', 'failed', 'stopped'].includes(formalTask.status))}
             canExecute={canExecute && (!runningTask || active?.id === runningTask.id)} pause={pause} resume={resume}
             busy={busy} stop={stop} selectedCcd={selectedCcd} setSelectedCcd={setSelectedCcd}
@@ -551,7 +617,9 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     data-testid="dispersion-page" data-view={view} data-stage={screen} onContextMenuCapture={openLineMenu} onKeyDown={moveKey}>
     {positionMenu}
     <PageFileActions target={actionsTarget}>
-      {screen === 'capture' && formalTask?.status === 'completed' && canWrite && <button type="button" className="secondary-button"
+      {screen === 'capture' && canRetest && <button type="button" className="secondary-button" title="按原条件建立独立草稿，保留原记录，不自动激发"
+        disabled={busy || Boolean(runningTask) || retryStop} onClick={retest}>同条件重测</button>}
+      {screen === 'capture' && !canRetest && formalTask?.status === 'completed' && canWrite && <button type="button" className="secondary-button"
         disabled={busy || Boolean(runningTask)} onClick={openCreate}>新一轮摄谱</button>}
       {screen === 'tasks' && <>
         <button type="button" className="secondary-button" disabled={busy} onClick={() => void load()}><RefreshCw size={15} />刷新</button>
@@ -585,7 +653,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       onDelete={canWrite ? deleteTask : undefined}
       onChoose={id => {
         const task = tasks.find(item => item.id === id)
-        if (task && !busy && (!runningTask || runningTask.id === id)) { void choose(task.id) }
+        if (task && !busy && (!runningTask || runningTask.id === id)) {
+          // The first angle may still be a draft. Open the interrupted angle without probing that draft.
+          void choose(runningTask?.id ?? interruptedTurn(task)?.id ?? task.id)
+        }
       }} />}
     <main className="dispersion-main spectroscopy-capture-page" data-capture-screen hidden={screen !== 'capture'}>{monitor}</main>
   </div>
@@ -615,7 +686,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
             <div className="legacy-view-table-wrap dispersion-task-list"><table className="legacy-view-table"><thead><tr><th className="row-indicator"/><th>谱带名称</th></tr></thead><tbody>
               {curveBands.map(task=><tr key={task.id} aria-selected={active?.id===task.id}><td className="row-indicator">{active?.id===task.id&&<RowSelectionArrow />}</td><td>
                 <button disabled={busy || Boolean(runningTask && runningTask.id!==task.id)} onClick={()=>void choose(task.id)} title={bandName(task)}>{bandName(task)}</button></td></tr>)}
-            </tbody></table></div><div className="legacy-view-footer">{(options?.legacy_sources?.find(source=>source.id===Number(active?.condition.source_record_id))?.measure_time||active?.updated_at)?.replace('T',' ').slice(0,19)??'尚未选择谱带'}</div>
+            </tbody></table></div><div className="legacy-view-footer">{formatSpectrumTime(
+              options?.legacy_sources?.find(source => source.id === Number(active?.condition.source_record_id))?.measure_time
+                || active?.updated_at
+            ) || '尚未选择谱带'}</div>
           </aside>
           {monitor}
           {showCurveLines && <aside className="legacy-view-rail right spectrum-point-rail" ref={setDetailDock}><header><h2>色散谱线列表</h2><button aria-label="隐藏色散谱线列表" onClick={()=>setShowCurveLines(false)}>×</button></header>

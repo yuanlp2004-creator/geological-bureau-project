@@ -18,6 +18,9 @@ from ..schemas.dispersion import (
 from ..auth import Session
 from ..schemas.system import PreliminaryConditions
 from ..modules.dispersion import DispersionError
+from ..modules.spectrum_viewer import SpectrumViewerError
+from ..printing import output_spectrum
+from .spectrum_viewer import spectrum_print_response, spectrum_viewer_error
 from ..modules.devices import DeviceError
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
@@ -151,24 +154,50 @@ def dispersion_observation_spectrum(task_id: int, ccd: int = Query(ge=0, le=255)
 def print_dispersion_observation(task_id: int, payload: DispersionSpectrumPrintRequest,
     _: Session = Depends(require_permission('dispersion.read')),
     session: Session = Depends(require_permission('spectra.export')), *, runtime: Runtime = Depends(get_runtime)) -> Response:
-    from ..modules.spectrum_pdf import render_spectrum_pdf
-
     if payload.x_min >= payload.x_max or payload.y_min >= payload.y_max:
         raise HTTPException(status_code=422, detail='请选择有效的谱图打印范围')
     service = runtime.dispersion_service()
-    with translate_errors(DispersionError, dispersion_error):
+    with translate_errors(DispersionError, dispersion_error), translate_errors(SpectrumViewerError, spectrum_viewer_error):
         data = service.observation_spectrum(task_id, payload.ccd, payload.exposure_start, payload.exposure_end)
         record = f'dispersion:{task_id}'
         curve = {'id': record, 'label': data['label'], 'color': '#f12222', 'priority': True,
-                 'points': list(enumerate(data['points']))}
-        if not any(payload.x_min <= x <= payload.x_max for x, _ in curve['points']):
-            raise DispersionError('dispersion_print_empty', '打印范围内没有谱图点')
-        content, metadata = render_spectrum_pdf([curve], record, f'曝光 {payload.exposure_start}–{payload.exposure_end} 帧',
-            payload.ccd, 0, 0, payload.x_min, payload.x_max, payload.y_min, payload.y_max, layers=['grayscale', 'curve'])
-        service.record_observation_print(task_id, payload.model_dump() | {'frame_sha256': data['frame_sha256']} | metadata, session.user_id)
-        return Response(content, media_type='application/pdf', headers={
+                 'points': list(enumerate(data['points'])), 'point_indices': range(len(data['points'])),
+                 'raw': True, 'point_width_um': data['point_width_um']}
+        content, metadata = runtime.spectrum_viewer_service().render_curves_pdf(
+            [curve], record, f'曝光 {payload.exposure_start}–{payload.exposure_end} 帧',
+            payload.ccd, 0, 0, payload.x_min, payload.x_max, payload.y_min, payload.y_max, visible_x_axis='point_index',
+            print_scale=payload.print_scale, print_layers=payload.print_layers, print_scope=payload.print_scope, paper=payload.paper)
+        output = output_spectrum(content, payload.printer_name)
+        service.record_observation_print(task_id, payload.model_dump() | metadata | {
+            'frame_sha256': data['frame_sha256'], 'output': output}, session.user_id)
+        return spectrum_print_response(output, content, headers={
             'Content-Disposition': f'attachment; filename="dispersion-{task_id}-ccd{payload.ccd + 1}.pdf"',
             'X-Visible-Point-Count': str(metadata['visible_point_count'])})
+
+
+@router.post("/api/v1/dispersion/tasks/{task_id}/retest", status_code=201, tags=["dispersion"])
+def retest_dispersion_task(
+    task_id: int, session: Session = Depends(require_permission("dispersion.write")),
+    *, runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    require_activation(runtime)
+    with translate_errors(DispersionError, dispersion_error):
+        task = runtime.dispersion_service().retest(task_id, session.user_id)
+        return runtime.messages.task(task, source='dispersion', category='acquisition')
+
+
+@router.post("/api/v1/dispersion/tasks/{task_id}/next-band", status_code=201, tags=["dispersion"])
+def prepare_dispersion_band(
+    task_id: int, session: Session = Depends(require_permission("dispersion.write")),
+    *, runtime: Runtime = Depends(get_runtime), band_name: str = Query(default='', max_length=100),
+) -> dict[str, Any]:
+    from .preliminary import capture_band_name
+
+    require_activation(runtime)
+    name = capture_band_name(band_name, 'dispersion.write', session)
+    with translate_errors(DispersionError, dispersion_error):
+        task = runtime.dispersion_service().next_band(task_id, name, session.user_id)
+        return runtime.messages.task(task, source='dispersion', category='acquisition')
 
 
 @router.post("/api/v1/dispersion/tasks/{task_id}/start", tags=["dispersion"])

@@ -64,7 +64,8 @@ def test_report_inputs_use_callers_transaction_and_detach(tmp_path, monkeypatch)
 
 
 def _seed(
-    tmp_path: Path, result_count: int = 1, *, decimal_places: int = 2, unit: str = "ug/g", base_value: float = 42.75
+    tmp_path: Path, result_count: int = 1, *, decimal_places: int = 2, unit: str = "ug/g", base_value: float = 42.75,
+    ranges: dict[int, dict] | None = None,
 ) -> tuple[Database, int]:
     database = Database(tmp_path / "reports.sqlite3")
     database.initialize()
@@ -190,6 +191,7 @@ def _seed(
                         "value": base_value + index,
                         "intensity": 12.5,
                         "candidate_count": 1,
+                        **(ranges or {}).get(index, {}),
                     }
                 ],
             }
@@ -203,6 +205,45 @@ def _seed(
             (run_id, json.dumps(merged), now),
         )
     return database, int(run_id)
+
+
+@pytest.mark.parametrize("layout,arrangement", [
+    ("detail", "standard"), ("legacy_matrix", "standard"), ("legacy_matrix", "exchange"),
+])
+def test_range_warnings_travel_with_result_without_changing_raw_values(tmp_path, layout, arrangement):
+    database, run_id = _seed(tmp_path, result_count=16, ranges={
+        0: {"range_label": "超上限·封顶", "range_limited": True, "range_status": "above", "range_max": 10},
+        1: {"range_label": "", "range_status": "within", "content_status": "within"},
+        14: {"range_label": "高于上限", "range_status": "above", "value": 1e38},
+        15: {"range_label": "含量低于下限", "range_limited": False, "range_status": "within", "content_status": "below"},
+    })
+    service = Runtime(AppConfig(data_dir=tmp_path), database=database).reports_service()
+    payload = {"analysis_run_ids": [run_id], "table_layout": layout, "arrangement": arrangement}
+    report = service.create(payload)
+    rows = report["model"]["rows"]
+    assert rows[0]["calculated_value"] == 42.75 and rows[0]["range_max"] == 10
+    assert rows[0]["display_value"] == "超上限·封顶（兼容值 42.75）"
+    assert rows[1]["display_value"] == "43.75" and rows[2]["display_value"] == "44.75"
+    assert rows[-2]["calculated_value"] == 1e38 and rows[-2]["display_value"] == "高于上限（估计值 1.00000E+38）"
+    assert rows[-1]["display_value"] == "含量低于下限（估计值 57.75）"
+    assert "3 项结果" in report["model"]["provenance_note"]
+    ordinary = service.create({**payload, "filters": {"sample_name": "sample 03"}})
+    assert "provenance_note" not in ordinary["model"]
+    assert "range_label" not in ordinary["model"]["rows"][0]
+
+    outputs = [service.preview(report["id"])]
+    service.confirm(report["id"])
+    for fmt in ("txt", "csv", "excel", "pdf"):
+        result = service.export(report["id"], {"format": fmt, "output_directory": str(tmp_path), "filename": fmt})
+        if fmt == "pdf":
+            document = PdfReader(result["path"])
+            outputs.append("".join(page.extract_text() for page in document.pages))
+        else:
+            outputs.append(Path(result["path"]).read_text(encoding="utf-8-sig"))
+    for output in outputs:
+        for row in (rows[0], rows[1], rows[-2], rows[-1]):
+            assert "".join(row["display_value"].split()) in "".join(output.split())
+    assert service.get(report["id"])["model"] == report["model"]
 
 
 def test_report_model_and_outputs_are_consistent(tmp_path: Path) -> None:

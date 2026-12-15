@@ -1,5 +1,7 @@
 import { useEffect, useState, type ComponentProps } from 'react'
 import { api, saveFile, type DispersionTask } from '../../api'
+import type { SpectrumPrintOptions } from '../../api/spectrumViewer'
+import { CaptureSpectrumPrint } from '../acquisition/CaptureSpectrumPrint'
 import { SpectrumInspector, type SpectrumViewRange } from '../../components/SpectrumInspector'
 import { positionMarkers } from './dispersionView'
 
@@ -14,6 +16,7 @@ type Props = {
   view: 'capture' | 'curve'
   showSavedSpectrum: boolean
   focusPoint?: number | null
+  focusRevision?: number
   selectLine: (id: number) => void
   selectedLine: number | null
   chooseCcd: (ccd: number) => void
@@ -34,9 +37,10 @@ function nativeCoordinate(coordinates: number[], point: number) {
 
 export function DispersionSpectrum({
   token, active, ccd, onPick, view, showSavedSpectrum, onToast, displayName, recordNumber, chooseCcd,
-  bandNavigation, exposure: { start, end }, focusPoint, selectLine, selectedLine, context, canPrint
+  bandNavigation, exposure: { start, end }, focusPoint, focusRevision, selectLine, selectedLine, context, canPrint
 }: Props) {
   const [printing, setPrinting] = useState(false)
+  const [printView, setPrintView] = useState<SpectrumViewRange>()
   const [observation, setObservation] = useState<Observation | null>(null)
   const curveView = view === 'curve'
   const showRecordBanner = curveView || (showSavedSpectrum && active.status === 'completed')
@@ -48,6 +52,7 @@ export function DispersionSpectrum({
   const snapshot = showSavedSpectrum && observation?.key === key ? observation : null
   const { id } = active
   useEffect(() => {
+    setPrintView(undefined)
     if (!showSavedSpectrum || slot < 0) return
     let cancelled = false
     const read = rawRecord
@@ -71,24 +76,28 @@ export function DispersionSpectrum({
     return () => { cancelled = true }
   }, [token, showSavedSpectrum, key, rawRecord, slot, id, ccd, start, end])
 
-  const print = async (range: SpectrumViewRange) => {
-    if (!canPrint || printing || !snapshot?.points.length) return
-    setPrinting(true)
-    try {
-      const nativeX = snapshot.nativeX
-      const blob = rawRecord && nativeX?.length
+  const render = async (range: SpectrumViewRange, options?: SpectrumPrintOptions) => {
+      const nativeX = snapshot?.nativeX
+      return rawRecord && nativeX?.length
         ? (await api.printSpectrumPdf(token, rawRecord, {
           ccd: slot, line: 0, mode: 'mean', reference_shift: 0,
           visible_x_min: nativeCoordinate(nativeX, range.xMin - pointOrigin), visible_x_max: nativeCoordinate(nativeX, range.xMax - pointOrigin),
           visible_y_min: range.yMin, visible_y_max: range.yMax, intensity_mode: 'legacy_2_0_2',
           selected_record_ids: [rawRecord], priority_record_id: rawRecord, frame_phase: 'burn', frame_index: 0,
           exposure_start: start, exposure_end: end, print_scope: 'visible', print_layers: ['grayscale', 'curve'],
-          print_scale: 'fit_long', paper: 'A4'
+          print_scale: 'fit_long', paper: 'A4', ...options
         })).blob
         : await api.printDispersionObservation(token, id, {
-          ccd, exposure_start: start, exposure_end: end,
+          ...options, ccd, exposure_start: start, exposure_end: end,
           x_min: range.xMin - pointOrigin, x_max: range.xMax - pointOrigin, y_min: range.yMin, y_max: range.yMax
         })
+  }
+  const print = async (range: SpectrumViewRange) => {
+    if (!canPrint || printing || !snapshot?.points.length) return
+    if (!curveView) return setPrintView(range)
+    setPrinting(true)
+    try {
+      const blob = await render(range)
       const name = displayName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
       const path = await saveFile(blob, `色散-${name}-CCD${ccd + 1}.pdf`)
       onToast(path ? `谱图PDF已保存：${path}` : '已取消保存')
@@ -118,7 +127,7 @@ export function DispersionSpectrum({
   return <div className={`dispersion-spectrum-view${curveView ? ' legacy-view-center' : ''}`}>
     {snapshot?.error && <p role="alert">{snapshot.error}</p>}
     <SpectrumInspector fitPlot iconToolbar classic={!curveView} captureView={!curveView}
-      focusPoint={focusPoint}
+      focusPoint={focusPoint} focusRevision={focusRevision}
       yAxisLabel={showSavedSpectrum && (rawRecord || active.status === 'completed') ? '扣空白积分强度' : undefined} context={{ ...context, pointDetails }}
       onPrint={range => void print(range)}
       printDisabledReason={!canPrint ? '需要谱图导出权限' : printing ? '正在生成PDF'
@@ -129,5 +138,8 @@ export function DispersionSpectrum({
       ccdNavigation={{ current: ccd, indices: active.ccd_indices, choose: chooseCcd }} bandNavigation={bandNavigation}
       points={points} pointOrigin={pointOrigin} label={`CCD ${ccd + 1} · ${source}`} markers={markers} onPick={onPick}
       emptyText={emptyText} />
+    {printView && canPrint && snapshot?.points.length && <CaptureSpectrumPrint token={token}
+      name={`色散-${displayName}-CCD${ccd + 1}`} render={options => render(printView, options)}
+      onClose={() => setPrintView(undefined)} onToast={onToast} />}
   </div>
 }

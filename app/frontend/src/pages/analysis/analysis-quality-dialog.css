@@ -1,0 +1,86 @@
+:root .app-shell .viewer-operation-dialog:has(> .analysis-quality-dialog) {
+  width: min(510px, calc(100vw - 32px));
+  padding: 0;
+}
+:root .app-shell .viewer-operation-dialog:has(> .analysis-quality-dialog) > header {
+  top: 0;
+  margin: 0;
+  padding: 6px 10px 6px 14px;
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--line);
+}
+.analysis-quality-dialog {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  font-variant-numeric: tabular-nums;
+}
+.analysis-quality-dialog .quality-identifiers,
+.analysis-quality-dialog footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.analysis-quality-dialog .quality-identifiers {
+  justify-content: space-between;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.analysis-quality-dialog .quality-identifiers strong { margin-left: 4px; color: var(--ink); }
+.analysis-quality-dialog .quality-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.analysis-quality-dialog .quality-repeats,
+.analysis-quality-dialog dl {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  overflow: auto;
+}
+.analysis-quality-dialog .quality-repeats { max-height: 235px; scroll-padding-top: 28px; }
+.analysis-quality-dialog table { width: 100%; border-collapse: collapse; }
+.analysis-quality-dialog thead { position: sticky; top: 0; background: var(--surface-soft); }
+:root .app-shell .analysis-quality-dialog :is(th, td) {
+  padding: 3px 6px;
+  height: 28px;
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+  white-space: nowrap;
+}
+:root .app-shell .analysis-quality-dialog :is(th, td):nth-child(2) { text-align: right; }
+.analysis-quality-dialog tbody tr { cursor: pointer; user-select: none; }
+.analysis-quality-dialog tbody tr:hover { background: var(--surface-soft); }
+.analysis-quality-dialog tr[aria-selected="true"] td { background: var(--ui-selected); }
+.analysis-quality-dialog tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 var(--ui-accent); }
+.analysis-quality-dialog td:last-child { color: var(--ui-success); }
+.analysis-quality-dialog tr:is(.invalid, .excluded) td:last-child { color: var(--ui-danger); }
+.analysis-quality-dialog .excluded td:nth-child(2) { color: var(--muted); text-decoration: line-through; }
+.analysis-quality-dialog dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 8px;
+  align-items: center;
+  margin: 0;
+  padding: 8px 10px;
+}
+.analysis-quality-dialog dt { color: var(--muted); }
+.analysis-quality-dialog dd {
+  margin: 0;
+  padding: 1px 6px;
+  text-align: right;
+  background: var(--ui-selected);
+  border-radius: 3px;
+}
+.analysis-quality-dialog :is(.quality-warning, .quality-ready) { padding: 5px 8px; border-radius: 4px; }
+.analysis-quality-dialog .quality-warning { color: var(--ui-warning); background: var(--ui-warning-bg); }
+.analysis-quality-dialog .quality-ready { color: var(--ui-success); background: var(--ui-success-bg); }
+.analysis-quality-dialog p { margin: 0; color: var(--muted); }
+.analysis-quality-dialog [role="alert"] { color: var(--ui-danger); }
+.analysis-quality-dialog footer { justify-content: flex-end; }
+.analysis-quality-dialog footer button:first-child { margin-right: auto; }
+.analysis-quality-dialog footer .primary-button { min-width: 88px; }
+@media (max-width: 500px) {
+  .analysis-quality-dialog .quality-details { grid-template-columns: minmax(0, 1fr); }
+}

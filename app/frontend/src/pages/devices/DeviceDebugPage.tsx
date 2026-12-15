@@ -46,7 +46,10 @@ export function DeviceDebugPage({ token, permissions, settings, initialView, onS
   const choose = (next: Tab) => {
     if (next === tab) return
     const blocked = hardwareLockStore.blockedReason()
-    if (blocked) { onToast(blocked); return }
+    if (blocked && !(next === 'device' && hardwareLockStore.canHandOffDeviceRecovery())) {
+      onToast(blocked)
+      return
+    }
     setTab(next)
     setVisited(current => new Set([...current, next]))
     onViewChange(next)

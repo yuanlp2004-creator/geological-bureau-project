@@ -1,5 +1,13 @@
 /* Legacy operation grouping only; navigation, page chrome and theme stay modern. */
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] { max-width: 1640px; padding-top: 12px; padding-bottom: 8px; }
+/* Leave the right-hand command buttons accessible while a result is announced. */
+:root .app-shell:has(.spectroscopy-workbench[data-stage='capture']):has(.quick-access-bar) > .toast {
+  top: calc(var(--workspace-topbar-height) + 2px);
+  bottom: auto;
+  right: 24px;
+  padding-block: 3px;
+  max-width: min(560px, calc(100vw - 600px));
+}
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-header { margin-bottom: 12px; padding-bottom: 12px; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-heading h1 { font-size: 20px; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-icon { width: 36px; height: 36px; border-radius: 8px; }
@@ -182,6 +190,18 @@
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .capture-plot-frame .spectrum-plot-stage { flex: 1; height: 0; }
 :root .app-shell .legacy-capture-desk .capture-plot-frame .legacy-spectrum-visual { margin: 0; padding: 0; border: 0; background: transparent; }
 :root .app-shell .legacy-capture-desk:not(.dispersion-run-panel) .capture-plot-frame .legacy-grayscale { height: 60px; flex-basis: 60px; }
+/* The command buttons can scroll into view above an expanded message pane.
+   Keep the saved spectrum inside the page scrollport, independent of the side rails. */
+:root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk.dispersion-run-panel {
+  overflow: clip;
+}
+:root .app-shell .dispersion-run-panel .spectroscopy-view { background: var(--spec-board); }
+:root .app-shell .dispersion-run-panel .spectroscopy-spectrum:has(.legacy-grayscale) {
+  position: sticky;
+  top: 0;
+  /* Only the 32px toolbar and 24px readout may scroll away. Allow for the lower edge. */
+  max-height: calc(var(--workspace-available-height) + 32px + 24px - 6px);
+}
 :root .app-shell .dispersion-run-panel .legacy-spectrum-banner { margin-block-start: 8px; }
 :root .app-shell .legacy-capture-desk .capture-plot-frame .legacy-grayscale text { fill: var(--spec-label); }
 :root .app-shell .legacy-capture-desk .capture-plot-frame .legacy-peak-plot { min-height: 0; }
@@ -277,9 +297,8 @@
   :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk :is(.capture-context,.legacy-running-state) { font-size: 11px; line-height: 14px; }
   :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .capture-context { row-gap: 0; }
   :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .legacy-running-state { margin-bottom: 2px; }
-  :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-controls { gap: 4px; }
-  :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-controls button { height: 30px; min-height: 30px; }
-  :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-controls[data-single-turn='true'] {
+  /* Distribute the spare panel height with or without the optional single-angle button. */
+  :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-controls {
     flex: 1;
     min-height: min-content;
     align-content: space-evenly;
@@ -287,6 +306,7 @@
     padding: 2px 0;
     margin: 0;
   }
+  :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-controls button { height: 30px; min-height: 30px; }
   :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-controls[data-single-turn='true'] button { height: 28px; min-height: 28px; padding: 2px 8px; }
 }
 @container (max-width: 420px) {

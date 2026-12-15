@@ -176,25 +176,34 @@ def legacy_curve_chart(fit: dict[str, Any], intensities: list[float]) -> list[di
 
 
 def evaluate_legacy_curve(fit: dict[str, Any], intensity: float) -> float:
+    return legacy_result(fit, intensity)[0]
+
+
+def legacy_result(fit: dict[str, Any], intensity: float) -> tuple[float, bool]:
+    """Keep CalResult's exact branches and expose whether a limit replaced the result."""
     logarithmic = fit['legacy_coordinate'] == 'logarithmic'
     x = _transform_intensity(fit, intensity)
     raw_fit = {key: value for key, value in fit.items() if key != 'calculation_profile'}
     xs, ys = fit['x'], fit['y']
+    limited = False
     if x > xs[-1]:
         maximum = _float32(math.log(fit['legacy_maximum_content']) if logarithmic else fit['legacy_maximum_content'])
         try:
             result = _raw_evaluate(raw_fit, x)
         except (AnalysisError, ArithmeticError):
             result = maximum
+            limited = True
         if result > maximum or (fit['legacy_fit_mode'] != 'linear' and result < xs[-1]):
             result = maximum
+            limited = True
     elif x < xs[0] and fit['legacy_fit_mode'] != 'linear':
         result = _float32((x - xs[0]) * (ys[1] - ys[0]) / (xs[1] - xs[0]) + ys[0])
         lower = _float32(ys[0] - 1.10 if logarithmic else ys[0] / 3)
+        limited = not lower <= result <= ys[0]
         result = min(ys[0], max(lower, result))
     else:
         result = _raw_evaluate(raw_fit, x)
-    return _float32(math.exp(result) if logarithmic else result)
+    return _float32(math.exp(result) if logarithmic else result), limited
 
 
 def merge_legacy_lines(items: list[dict[str, Any]]) -> dict[str, Any]:

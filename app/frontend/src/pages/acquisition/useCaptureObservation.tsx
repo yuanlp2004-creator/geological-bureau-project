@@ -10,15 +10,16 @@ import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { CaptureLineBar } from './CaptureLineBar'
 
 type Interval = [number, number]
-type ReadScope = { key: string; source: CaptureObservationSource; canExpose: boolean }
+type ReadScope = { key: string; source: CaptureObservationSource; canExpose: boolean; manualExposureOnly?: boolean }
 type Options = {
+  fixedView: boolean
   token: string; task: AcquisitionTask | null; turnIndex: number; ccd: number; ccdIndices: number[]
   chooseCcd: (index: number) => void; canReadMethods: boolean; active: boolean; canInspect: boolean
   readScope: ReadScope | null; defaultInterval: Interval; onToast: (message: string) => void
 }
 
 export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices, chooseCcd,
-  canReadMethods, active, canInspect, readScope, defaultInterval, onToast }: Options) {
+  canReadMethods, active, canInspect, readScope, defaultInterval, fixedView, onToast }: Options) {
   const taskId = task?.id
   const methodKey = `${token}:${task?.task_kind}:${task?.method_id}:${task?.method_version}`
   const contextKey = `${methodKey}:${taskId}:${turnIndex}`
@@ -70,9 +71,9 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
   }, [geometry, ccd, referenceOffset])
   const bandKey = `${viewKey}:${ccd}:${lineId}`
   const followsLine = priorityLine || selection.viewKey === viewKey
-  const defaultForLine = (followsLine && selectedLine?.observation_interval) || defaultInterval
-  const appliedBand = loadedBand?.key === bandKey ? loadedBand : undefined
-  const activeOverride = override?.key === bandKey ? override.interval : undefined
+  const defaultForLine = (!readScope?.manualExposureOnly && followsLine && selectedLine?.observation_interval) || defaultInterval
+  const appliedBand = readScope?.canExpose && loadedBand?.key === bandKey ? loadedBand : undefined
+  const activeOverride = readScope?.canExpose && override?.key === bandKey ? override.interval : undefined
   const exposure = appliedBand?.interval ?? defaultInterval
   const canChoose = canInspect && !calibrating
 
@@ -83,10 +84,9 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
     return () => calibrationRequest.current?.abort()
   }, [active, viewKey])
 
-  // A selected line follows the next spectrum from the same published method.
-  // Moving across CCDs within a record still lets the operator inspect another CCD.
+  // Keep a fixed viewport on its CCD when the next record loads its method lines.
   useEffect(() => {
-    if (loaded && selectedLine && priorityLine) chooseCcd(selectedLine.ccd_index)
+    if (loaded && selectedLine && priorityLine && !fixedView) chooseCcd(selectedLine.ccd_index)
   }, [loaded, contextKey])
 
   useEffect(() => {
@@ -166,7 +166,8 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
       if (!found.length) return onToast(scope === 'reference' ? '当前谱图未找到参考峰' : '当前谱图未找到可校正的谱峰')
       setCalibration({ key: viewKey, positions: Object.fromEntries(result.positions.map(item => [item.id, item.point])) })
       const line = scope === 'reference' ? reference : methodLines.find(line => line.id === found[found.length - 1].id)
-      if (!selectedLine && line) {
+      if (selectedLine) setSelection(current => ({ ...current, viewKey }))
+      else if (line) {
         setSelection({ methodKey, id: line.id, viewKey })
         chooseCcd(line.ccd_index)
       }
@@ -196,7 +197,8 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
   return {
     markers, focusRevision, chooseMarker: choose, reading, appliedBand, wavelengths,
     focusPoint: manual?.key === viewKey && manual.ccd === ccd ? manual.point
-      : followsLine && selectedLine?.ccd_index === ccd ? positions?.[selectedLine.id] ?? selectedLine.point_index : null,
+      : (selection.viewKey === viewKey || !fixedView && followsLine) && selectedLine?.ccd_index === ccd
+        ? positions?.[selectedLine.id] ?? selectedLine.point_index : null,
     lineMenu: (id: string) => {
       const line = methodLines.find(item => item.id === id)
       if (!canChoose || !line) return undefined

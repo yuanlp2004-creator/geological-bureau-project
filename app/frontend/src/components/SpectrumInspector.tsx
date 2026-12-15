@@ -13,6 +13,7 @@ import type { PointDetailsTarget } from './SpectrumPointDetails'
 import { SpectrumPointPanel, useSpectrumPointFollow } from './SpectrumPointPanel'
 import { limitSpectrumRange, spectrumAxisZoomState, spectrumZoomLevels, stepSpectrumRange, ZOOM_IN, ZOOM_OUT, type SpectrumAxis, type SpectrumViewRange } from './spectrumZoom'
 import { physicalPointPixels, screenPixelWidth, ScreenWidthContext } from './screenCalibration'
+import { captureViewport, type CaptureZoom, type CaptureScale } from './captureZoom'
 import './spectrum-inspector.css'
 
 export type { SpectrumViewRange } from './spectrumZoom'
@@ -46,7 +47,7 @@ type Props = {
   focusRevision?: number
 }
 
-// 只维护观察视图。调用方用任务/CCD作为key，切换对象时清空锁定点和缩放。
+// 调用方用任务/CCD 作为 key。换谱带重置工具与锁定点，同一观察范围可沿用倍率。
 export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1, markers = [], fitPlot = false, iconToolbar = false, classic = false, captureView = false, grayscale = false,
   physicalScale, bandNavigation, ccdNavigation, onPrint, printDisabledReason, toolbar,
   emptyText = '暂无可显示的谱图', onPick, legacyTitle, yAxisLabel, focusPoint, focusRevision, panOnStripOnly = false, context }: Props) {
@@ -59,6 +60,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
     return context?.fixed.enabled && saved?.scope === context.scope ? saved : null
   })
   const [range, setRange] = useState<Range | null>(null)
+  const [captureZoom, setCaptureZoom] = useState<CaptureZoom | undefined>(initialRange?.capture)
   const menu = useContextMenu<{ point: SpectrumPlotCursor | null; marker?: string }>()
   const [tool, setTool] = useState<'crosshair' | 'pan' | 'box'>('crosshair')
   const [cursor, setCursor] = useState<SpectrumPlotCursor | null>(null)
@@ -67,35 +69,39 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
   useEffect(()=>()=>onPick?.(null),[onPick])
   const root = useRef<HTMLDivElement>(null)
   const observerDialog = useRef<HTMLDialogElement>(null)
-  const [plotPixels, setPlotPixels] = useState(872)
+  const [{ width, height, dpr }, setFrame] = useState({ width: 872, height: 0, dpr: 1 })
   const [screenPixels, setScreenPixels] = useState(screenPixelWidth)
   const currentScreenWidth = useContext(ScreenWidthContext)
-  const [scale, setScale] = useState<1 | 4 | 10 | null>(null)
+  const [manualScale, setScale] = useState<CaptureScale | null>(null)
   const hasPoints = points.length > 0
   const legacyPlot = Boolean(legacyTitle) && !captureView
   useLayoutEffect(() => {
     if (!iconToolbar || !root.current) return
     return observeSpectrumPlotFrame(root.current, (frame, dpr) => {
-      setPlotPixels(frame.width * dpr)
+      setFrame(previous => previous.width === frame.width && previous.height === frame.height && previous.dpr === dpr
+        ? previous : { width: frame.width, height: frame.height, dpr })
       setScreenPixels(screenPixelWidth())
     })
   }, [iconToolbar, hasPoints, legacyPlot, classic, captureView, grayscale])
   const physicalSpacing = 10 * physicalPointPixels(physicalScale?.pointWidthUm,
     currentScreenWidth ?? physicalScale?.screenWidthMm, screenPixels || physicalScale?.screenResolutionPx || 0)
+  const capture = useMemo(() => captureView ? captureViewport(full, width, physicalSpacing / dpr, captureZoom) : null,
+    [captureView, full, width, physicalSpacing, dpr, captureZoom])
+  const scale = capture ? capture.state.scale : manualScale
   const spacing = scale === 10 ? physicalSpacing : scale ?? 1
   const manualView = range ?? (initialRange ? { ...full, xMin: initialRange.xMin, xMax: initialRange.xMax } : full)
-  const view = limitSpectrumRange(scale && spacing > 0
-    ? { ...manualView, xMax: manualView.xMin + plotPixels / spacing }
+  const view = capture?.range ?? limitSpectrumRange(scale && spacing > 0
+    ? { ...manualView, xMax: manualView.xMin + width * dpr / spacing }
     : manualView, full)
   const zoomLevel = spectrumZoomLevels(view, full)
-  const xZoom = spectrumAxisZoomState(zoomLevel.x)
-  const yZoom = spectrumAxisZoomState(zoomLevel.y)
+  const xZoom = capture?.controls.x ?? spectrumAxisZoomState(zoomLevel.x)
+  const yZoom = capture?.controls.y ?? spectrumAxisZoomState(zoomLevel.y)
   const savedRange = context?.fixed.lastRange
   useLayoutEffect(() => {
     if (savedRange && hasPoints && context?.scope !== undefined && view.xMax > view.xMin) {
-      savedRange.current = { scope: context.scope, xMin: view.xMin, xMax: view.xMax }
+      savedRange.current = { scope: context.scope, xMin: view.xMin, xMax: view.xMax, capture: capture?.state }
     }
-  }, [savedRange, hasPoints, context?.scope, view.xMin, view.xMax])
+  }, [savedRange, hasPoints, context?.scope, view.xMin, view.xMax, capture])
   const following = Boolean(context?.fixed.showDetails && context.pointDetails)
   const target = context?.pointDetails
   const follow = useSpectrumPointFollow(following && hasPoints, `${target?.recordId}:${target?.ccd}`,
@@ -117,13 +123,30 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
     if (!hasPoints) { setCursor(null); setLocked(false); setRange(null); setScale(null); onPick?.(null) }
   }, [hasPoints, onPick])
   const reset = () => { setInitialRange(null); setScale(null); setRange(null); setCursor(null); setLocked(false); setPoint(pointOrigin); onPick?.(null) }
-  const fitWidth = () => {setScale(null);setRange({...view,xMin:full.xMin,xMax:full.xMax})}
-  const resetY = () => setRange({ ...view, yMin: full.yMin, yMax: full.yMax })
+  const chooseScale = (next: CaptureScale | null) => {
+    if (capture) return setCaptureZoom(capture.preset(next))
+    setScale(next)
+    setRange(next ? view : { ...view, xMin: full.xMin, xMax: full.xMax })
+  }
+  const fitWidth = () => chooseScale(null)
+  const resetY = () => capture ? setCaptureZoom({ ...capture.state, yZoom: 1, yOffset: 0 })
+    : setRange({ ...view, yMin: full.yMin, yMax: full.yMax })
   const zoom = (axis: SpectrumAxis, factor: number) => {
+    if (capture) return setCaptureZoom(capture.step(axis, factor))
     if (axis === 'x') setScale(null)
     setRange(stepSpectrumRange(view, full, axis, factor))
   }
-  const boxSelect = (next: Range) => { setScale(null); setRange(limitSpectrumRange(next, full)); setTool('crosshair') }
+  const boxSelect = (next: Range, strip = false) => {
+    if (capture) return setCaptureZoom(capture.select(next, strip, height))
+    setScale(null)
+    setRange(limitSpectrumRange(next, full))
+    setTool('crosshair')
+  }
+  const pan = (x: number, y: number) => {
+    if (capture) return setCaptureZoom(capture.pan(x, y))
+    const dx = x * (view.xMax - view.xMin), dy = y * (view.yMax - view.yMin)
+    setRange({ xMin: view.xMin - dx, xMax: view.xMax - dx, yMin: view.yMin + dy, yMax: view.yMax + dy })
+  }
   const toggleLock = (picked: SpectrumPlotCursor | null = liveCursor) => {
     if (!picked) return
     const next = !locked
@@ -151,17 +174,18 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
     const index = Math.round(focusPoint)
     if (index < 0 || index >= points.length) return
     readPoint(index + pointOrigin)
+    if (capture) return setCaptureZoom(capture.center(index + pointOrigin))
     const span = Math.min(full.xMax-full.xMin, view.xMax - view.xMin)
     const start = Math.max(full.xMin,Math.min(full.xMax-span,index+pointOrigin-span/2))
     setRange({ ...view, xMin: start, xMax: start + span })
   }, [focusPoint, focusRevision, hasPoints])
   const updateCursor = (next: SpectrumPlotCursor | null) => { setCursor(next); if (next) setPoint(next.datum.x) }
-  const plot = <SpectrumPlot fitContainer={fitPlot} stretch={legacyPlot} curves={curves} xStart={view.xMin} xEnd={view.xMax} yStart={view.yMin} yEnd={view.yMax}
+  const plot = <SpectrumPlot fitContainer={fitPlot} stretch={legacyPlot} captureView={captureView} curves={curves} xStart={view.xMin} xEnd={view.xMax} yStart={view.yMin} yEnd={view.yMax}
     tool={tool} cursor={liveCursor} locked={locked}
     onCursor={updateCursor} onToggleLock={toggleLock}
     onPointerPresence={target ? follow.plotPresence : undefined}
-    onPan={(x, y) => { if (panOnStripOnly) return; setRange({ xMin: view.xMin - x * (view.xMax - view.xMin), xMax: view.xMax - x * (view.xMax - view.xMin),
-      yMin: view.yMin + y * (view.yMax - view.yMin), yMax: view.yMax + y * (view.yMax - view.yMin) }) }}
+    onPan={(x, y) => { if (!panOnStripOnly) pan(x, y) }}
+    onRevealX={capture ? x => setCaptureZoom(capture.center(x)) : undefined}
     onBoxSelect={boxSelect} onZoomY={factor => zoom('y', factor)} markers={markers} onSpectrumContext={openSpectrumMenu}
     xAxisLabel={`CCD 点位 (${pointOrigin} 起)`} yAxisLabel={yAxisLabel??"强度 (ADC)"} />
   const readout = <div className="inspector-readout">
@@ -172,12 +196,11 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
       : '移动鼠标查看强度，单击曲线锁定点位'}</output>
     <small>视野 {view.xMin.toFixed(1)}–{view.xMax.toFixed(1)} · 强度 {view.yMin.toFixed(1)}–{view.yMax.toFixed(1)}</small>
   </div>
-  const surface = legacyTitle || grayscale ? <LegacySpectrumSurface title={legacyTitle} showReadout={!captureView}
+  const surface = legacyTitle || grayscale ? <LegacySpectrumSurface title={legacyTitle} showReadout={!captureView} captureView={captureView}
     curves={curves} xMin={view.xMin} xMax={view.xMax} yMin={view.yMin} yMax={view.yMax}
     cursor={liveCursor} locked={locked} tool={tool} onCursor={updateCursor} onToggleLock={toggleLock}
     onPointerPresence={target ? follow.plotPresence : undefined}
-    onPan={x => setRange({ ...view, xMin:view.xMin-x*(view.xMax-view.xMin), xMax:view.xMax-x*(view.xMax-view.xMin) })}
-    onBox={boxSelect} onSpectrumContext={openSpectrumMenu}>{plot}</LegacySpectrumSurface> : plot
+    onPan={pan} onBox={next => boxSelect(next, true)} onSpectrumContext={openSpectrumMenu}>{plot}</LegacySpectrumSurface> : plot
   const lineMenu = menu.target?.data.marker && context?.lineMenu?.(menu.target.data.marker)
   return <div ref={root} className="spectrum-inspector" aria-label={label}>
     {menu.target && context && hasPoints && <ContextMenu target={menu.target} close={menu.close} label={lineMenu ? '谱线位置菜单' : '谱图菜单'}
@@ -192,7 +215,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
             context.fixed.setShowDetails(!following)
           } }] : []),
           ...(context.extras?.(menu.target.data.point) ?? [])
-        ])} />}
+        ], capture?.controls)} />}
     {legacyPlot ? <ObservationToolbar disabled={!hasPoints} tool={tool} setTool={setTool} fit={fitWidth}
       navigation={<>
         <SpectroscopyToolButton icon="previous-band" label="上一谱带" disabled={!bandNavigation?.canPrevious} onClick={bandNavigation?.previous}/>
@@ -208,7 +231,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
       </>}
       scales={<>{([1,4,10] as const).map(value=><SpectroscopyToolButton key={value} icon={value===1?'scale-1':value===4?'scale-4':'scale-10'}
         label={value===1?'一线一点':value===4?'一线四点':'十倍 CCD'} disabled={!hasPoints||(value===10&&!(physicalSpacing>0))} aria-pressed={scale===value}
-        onClick={()=>{setRange(view);setScale(value)}}/>)}</>}
+        onClick={()=>chooseScale(value)}/>)}</>}
       zoom={zoom} zoomLevel={zoomLevel} resetY={resetY}
       print={()=>onPrint?.(view)} printDisabledReason={printDisabledReason??(!onPrint?'当前谱图不支持打印':undefined)} /> : <div className={`inspector-tools${iconToolbar ? ' inspector-icon-tools' : ''}`} role="group" aria-label="谱图观察工具">
       {iconToolbar && bandNavigation && <div className="inspector-tool-modes" role="group" aria-label="谱带切换">
@@ -247,7 +270,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
           label={value === 1 ? '一线一点' : value === 4 ? '一线四点' : '十倍 CCD'}
           aria-description={value === 10 && !(physicalSpacing > 0) ? '需要有效的屏幕宽度、分辨率和CCD点宽' : undefined}
           disabled={!hasPoints || (value === 10 && !(physicalSpacing > 0))} aria-pressed={scale === value}
-          onClick={() => { setRange(view); setScale(value) }} />)}
+          onClick={() => chooseScale(value)} />)}
       </div>}
       {([
         ['横向放大', 'zoom-x-in', () => zoom('x', ZOOM_IN), xZoom.canEnlarge],
@@ -267,7 +290,8 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
         {iconToolbar ? <SpectroscopyIcon name="lock" /> : locked ? '解除锁定' : '锁定点位'}
       </button>}
       {iconToolbar && (onPrint || classic) && <SpectroscopyToolButton icon="print" label="打印谱图" aria-description={printDisabledReason}
-        disabled={!hasPoints || !onPrint || Boolean(printDisabledReason)} onClick={() => onPrint?.(view)} />}
+        disabled={!hasPoints || !onPrint || Boolean(printDisabledReason)}
+        onClick={() => onPrint?.({ ...view, xMax: Math.min(view.xMax, full.xMax) })} />}
       {toolbar}
     </div>}
     {hasPoints ? <>

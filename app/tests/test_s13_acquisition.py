@@ -97,7 +97,8 @@ def test_s13_seeded_acquisition_is_replayable_and_varies_by_seed_repeat_and_phas
     assert len({frame["points_sha256"] for frame in frames}) == 4
     mean_points = service.band(first_sample["id"], include_points=True)[0]["mean_points"]
     assert max(mean_points) > 0.1
-    assert first["last_event"]["details"]["simulation_model"] == "seeded-acq-v1"
+    assert first["last_event"]["details"]["simulation_model"] == "field-ccd-v2"
+    assert first["last_event"]["details"]["signal_profile"] == "sample-0"
     assert first["last_event"]["details"]["source_sha256"]
     assert first["last_event"]["details"]["simulated_points_sha256"]
 

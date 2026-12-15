@@ -25,6 +25,8 @@ _ANALYSIS_SAMPLE_SELECT = """
            t.name AS task_name, t.method_version_id, t.method_id, t.method_version,
            s.status='completed' AND s.finalized=1 AS completed_and_finalized,
            s.sample_kind='preheat' AS preheat,
+           t.naming_mode='post' AND s.sample_name IS NOT s.sample_name_original AS post_named,
+           EXISTS(SELECT 1 FROM acquisition_management_tasks m WHERE m.task_id=t.id) AS management_sample,
            EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id) AS discarded
     FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id
 """
@@ -203,10 +205,18 @@ class AcquisitionRepository:
         return result
 
     def list_tasks(self, limit: int = 50, *, task_kind: str | None = None,
-                   include_discarded: bool = True) -> list[dict[str, Any]]:
+                   include_discarded: bool = True, offset: int = 0, search: str | None = None,
+                   sample_session_id: str | None = None) -> list[dict[str, Any]]:
         if task_kind is not None and task_kind not in _TASK_KINDS:
             raise AcquisitionError("acquisition_task_kind_invalid", "采集类型必须是 evaporation 或 sample")
         filters = ["task_kind=?"] if task_kind is not None else []
+        args = [task_kind] if task_kind is not None else []
+        if sample_session_id:
+            filters.append("t.task_kind='sample' AND json_extract(t.excitation_condition_json, '$.sample_session_id')=?")
+            args.append(sample_session_id)
+        if search and search.strip():
+            filters.append("(instr(lower(t.name), lower(?)) > 0 OR instr(lower(t.sample_name), lower(?)) > 0)")
+            args.extend([search.strip(), search.strip()])
         if not include_discarded:
             filters.append("""t.discarded_at IS NULL AND (
                 NOT EXISTS(SELECT 1 FROM acquisition_samples s
@@ -215,16 +225,15 @@ class AcquisitionRepository:
                     AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id))
             )""")
         clause = " WHERE " + " AND ".join(filters) if filters else ""
-        args = (task_kind,) if task_kind is not None else ()
         with self.database.read() as db:
             ids = [
                 row[0]
                 for row in db.execute(
-                    f"SELECT id FROM acquisition_tasks t{clause} ORDER BY updated_at DESC, id DESC LIMIT ?",
-                    (*args, max(1, min(int(limit), 200))),
+                    f"SELECT id FROM acquisition_tasks t{clause} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                    (*args, max(1, min(int(limit), 200)), max(0, int(offset))),
                 ).fetchall()
             ]
-        return [self._task_dict(task_id) for task_id in ids]
+            return [self._task_dict(task_id, db) for task_id in ids]
 
     @staticmethod
     def analysis_sample_options(db: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -299,10 +308,19 @@ class AcquisitionRepository:
             FROM acquisition_tasks WHERE json_extract(excitation_condition_json, '$.capture_turn.group')=?
             AND (? OR sample_kind != 'preheat') ORDER BY turn_index''', (capture_turn['group'], include_preheat))]
 
+    @staticmethod
+    def check_session_number(db, name, confirmed_existing_task_id=None):
+        existing = db.execute("SELECT id FROM acquisition_tasks WHERE task_kind='sample' AND sample_kind!='preheat' "
+            'AND discarded_at IS NULL AND name=? COLLATE NOCASE ORDER BY id DESC LIMIT 1', (name,)).fetchone()
+        if existing and existing['id'] != confirmed_existing_task_id:
+            raise AcquisitionError('sample_session_number_exists', '该摄谱编号已存在，请确认是否创建独立任务',
+                details={'task_id': existing['id'], 'field': 'name'}, status_code=409)
+
     def create_task(self, payload: dict[str, Any], actor_user_id: int | None = None, *,
                     source_task: dict[str, Any] | None = None, connection: sqlite3.Connection | None = None,
                     capture_turn: dict[str, Any] | None = None, check_session_number: bool = False,
-                    confirmed_existing_task_id: int | None = None) -> dict[str, Any]:
+                    confirmed_existing_task_id: int | None = None, retest_source_task_id: int | None = None,
+                    previous_band_task_id: int | None = None) -> dict[str, Any]:
         task_kind = str(payload.get("task_kind", "sample")).lower()
         if task_kind not in _TASK_KINDS:
             raise AcquisitionError("acquisition_task_kind_invalid", "采集类型必须是 evaporation 或 sample")
@@ -333,12 +351,14 @@ class AcquisitionRepository:
             sample_name = str(queue_item["post_name"] or queue_item["pre_name"] or "")
             naming_mode = "pre_recorded" if sample_name else "post"
             repeat_count = int(queue_item["repeats"] or 1)
-            sample_kind = _sample_kind(sample_name)
+            sample_kind = payload["sample_kind"] if retest_source_task_id is not None else _sample_kind(sample_name)
         elif task_kind == "evaporation":
             repeat_count = 1
             sample_kind = "preheat" if payload.get("sample_kind") == "preheat" else "evaporation"
             sample_name = str(payload.get("sample_name", "")).strip()
-            naming_mode = "post" if not sample_name else naming_mode
+            # A band may have been explicitly cleared at start without changing the original naming mode.
+            if not sample_name and retest_source_task_id is None and previous_band_task_id is None:
+                naming_mode = "post"
             storage_mode = "full_interval"
         else:
             repeat_count = int(payload.get("repeat_count") or 1)
@@ -357,11 +377,9 @@ class AcquisitionRepository:
         # 进入写事务后核对设备和 CCD 布局；通信由设备适配器负责。
         with (self.database.write() if connection is None else nullcontext(connection)) as db:
             if check_session_number:
-                existing = db.execute("SELECT id FROM acquisition_tasks WHERE task_kind='sample' AND sample_kind!='preheat' "
-                    'AND discarded_at IS NULL AND name=? COLLATE NOCASE ORDER BY id DESC LIMIT 1', (task_name,)).fetchone()
-                if existing and existing['id'] != confirmed_existing_task_id:
-                    raise AcquisitionError('sample_session_number_exists', '该摄谱编号已存在，请确认是否创建独立任务',
-                        details={'task_id': existing['id'], 'field': 'name'}, status_code=409)
+                if not db.in_transaction:
+                    db.execute('BEGIN IMMEDIATE')
+                self.check_session_number(db, task_name, confirmed_existing_task_id)
             # 样品沿用方法激发条件；蒸发只沿用方法布局（旧 DoAcqCdtCmt/DoAcqEdtWdt）。
             method_id = payload.get('method_id')
             method_version = payload.get('method_version')
@@ -418,7 +436,11 @@ class AcquisitionRepository:
                 if task_kind == 'sample' and sample_kind != 'preheat' and not queue_item_id and payload.get('repeat_count') is None:
                     key = 'control_repeats' if payload.get('management_sample') or sample_name.upper().startswith('D') else 'standard_repeats' if sample_kind == 'standard' else 'sample_repeats'
                     repeat_count = int(conditions.get(key, 1))
-                from ..spectral_lines import exposure_interval
+                from ..spectral_lines import exposure_interval, method_standard_names
+                if (queue_item is not None and retest_source_task_id is None and sample_kind == "normal"
+                        and not payload.get("management_sample")
+                        and sample_name.strip().casefold() in method_standard_names(snapshot.payload.get("lines", []))):
+                    sample_kind = "standard"
                 if any(exposure_interval(line, conditions) for line in snapshot.payload.get('lines', [])):
                     storage_mode = 'full_interval'
             burn_count = int(payload.get("burn_frame_count", payload.get("frame_count", 3)))
@@ -588,10 +610,113 @@ class AcquisitionRepository:
                     "queue_item_id": queue_item_id,
                     "repeat_count": repeat_count,
                     "storage_mode": storage_mode,
+                    **({'sample_session_id': excitation['sample_session_id'], 'naming_mode': naming_mode}
+                       if excitation.get('sample_session_id') else {}),
                     **({'confirmed_existing_task_id': confirmed_existing_task_id} if confirmed_existing_task_id else {}),
+                    **({'retest_source_task_id': retest_source_task_id} if retest_source_task_id else {}),
+                    **({'previous_band_task_id': previous_band_task_id} if previous_band_task_id else {}),
                 },
             )
         return self._task_dict(task_id, connection)
+
+    _condition_fields = (
+        'task_kind', 'device_profile_id', 'ccd_layout_id', 'ccd_indices', 'method_id', 'method_version',
+        'storage_mode', 'burn_frame_count', 'dark_frame_count', 'countdown_seconds', 'pre_excitation_seconds',
+        'sampling_period_seconds', 'burn_cycle_seconds', 'dark_cycle_seconds',
+    )
+
+    @staticmethod
+    def _monitoring_options(excitation):
+        monitoring = excitation.get('monitoring', {})
+        return {key: monitoring[key] for key in ('anomaly_policy', 'retry_limit', 'thresholds', 'search_radius_points')
+                if key in monitoring}
+
+    def prepare_queued_sample(self, db, source, selection, actor):
+        """Prepare only the visible queue row. No device operation is part of this transaction."""
+        item = self.sample_queues.get_item(selection['queue_id'], selection['queue_item_id'])
+        if (item['spectrum_hash'] or item['repeats'] != selection['repeat_count']
+                or (item['post_name'] or item['pre_name'] or '') != selection['sample_name']):
+            raise AcquisitionError('queue_selection_changed', '样号或重复次数已变化，请核对待测样品后再摄谱', status_code=409)
+
+        # A lost response or an older draft outside the page of tasks must not duplicate this row.
+        session_id = source['excitation_condition'].get('sample_session_id')
+        existing = db.execute(
+            "SELECT id FROM acquisition_tasks WHERE queue_id=? AND queue_item_id=? "
+            "AND json_extract(excitation_condition_json, '$.sample_session_id') IS ? AND (? IS NOT NULL OR name=?) "
+            "AND task_kind='sample' AND sample_kind!='preheat' AND discarded_at IS NULL AND status='draft' "
+            "ORDER BY id DESC LIMIT 1", (item['queue_id'], item['id'], session_id, session_id, source['name'])).fetchone()
+        return self._prepare_next_sample(db, source, selection, existing, actor)
+
+    def prepare_unnamed_sample(self, db, source, actor, cleared_after_task_id=None):
+        session_id = source['excitation_condition']['sample_session_id']
+        # A queue can have several prepared rows. Clear against the last row the
+        # operator actually saw, even when the selected sample is an earlier row.
+        after_id = cleared_after_task_id or source['id']
+        # Only a retry of this exact advance can reuse its draft. A stale request must
+        # not silently move on to another sample after that draft has been started.
+        rows = db.execute(
+            "SELECT id, status, discarded_at, queue_id FROM acquisition_tasks WHERE id>=? AND task_kind='sample' "
+            "AND sample_kind!='preheat' AND json_extract(excitation_condition_json, '$.sample_session_id')=? "
+            "ORDER BY id LIMIT 3", (after_id, session_id)).fetchall()
+        successor = rows[1] if len(rows) == 2 else None
+        if (after_id < source['id'] or not rows or rows[0]['id'] != after_id or rows[0]['discarded_at'] or len(rows) > 2
+                or successor and (successor['status'] != 'draft' or successor['discarded_at'] or successor['queue_id'] is not None)):
+            raise AcquisitionError('unnamed_sample_advanced', '本批已切换样品，请刷新后核对当前任务', status_code=409)
+        selection = {'sample_name': '', 'naming_mode': 'post', 'repeat_count': 1,
+                     'queue_id': None, 'queue_item_id': None, 'name_length': source['name_length']}
+        return self._prepare_next_sample(db, source, selection, successor, actor)
+
+    def _prepare_next_sample(self, db, source, selection, existing, actor):
+        from .turns import context
+        if existing:
+            draft = self._task_dict(existing['id'], db)
+        else:
+            excitation = source['excitation_condition']
+            payload = {key: source[key] for key in self._condition_fields}
+            payload.update(selection, name=source['name'], excitation_conditions=excitation,
+                           simulator_sample=source['simulator']['sample'], seed=source['simulator']['seed'],
+                           management_sample=selection['sample_name'].upper().startswith('D'),
+                           **self._monitoring_options(excitation))
+            draft = self.create_task(payload, actor, connection=db)
+        if (any(draft[key] != source[key] for key in (*self._condition_fields, 'method_version_id', 'excitation_condition'))
+                or any(draft[key] != value for key, value in selection.items())
+                or context(db, draft['id'])[0] != context(db, source['id'])[0]):
+            raise AcquisitionError('queue_conditions_changed', '待测样品的条件与本次摄谱不同，请打开对应任务核对', status_code=409)
+        return draft['id']
+
+    def create_retest(self, db, source_id, name, group, actor, *, band_name=None):
+        """Revalidate the frozen conditions through normal creation, without replaying any measurements."""
+        from .turns import context
+        source = self._task_dict(source_id, db)
+        fields = (*self._condition_fields, 'queue_id', 'queue_item_id', 'sample_name', 'sample_kind', 'naming_mode',
+                  'repeat_count')
+        payload = {key: source[key] for key in fields}
+        if db.execute('SELECT 1 FROM acquisition_task_options WHERE task_id=?', (source_id,)).fetchone():
+            payload['name_length'] = source['name_length']
+        excitation = dict(source['excitation_condition'])
+        if source['task_kind'] == 'evaporation':
+            # Unstarted or older angles use the stored sample name as their default band name.
+            excitation.setdefault('band_name', source['sample_name'])
+        turn = excitation.get('capture_turn')
+        if turn:
+            turn = excitation['capture_turn'] = {**turn, 'group': group}
+        if band_name is not None:
+            # One series can contain many independent groups of turns. Never reuse a sequence group.
+            turn.setdefault('band_series', source['capture_turn']['group'])
+            excitation['band_name'] = payload['sample_name'] = band_name
+        simulator = source['simulator']
+        payload.update(name=name, excitation_conditions=excitation, evaporation_conditions=source['evaporation_condition'],
+                       simulator_sample=simulator['sample'], seed=simulator['seed'], fault_frame=simulator.get('fault_frame'),
+                       management_sample=bool(db.execute('SELECT 1 FROM acquisition_management_tasks WHERE task_id=?',
+                                                        (source_id,)).fetchone()))
+        payload.update(self._monitoring_options(excitation))
+        origin = {'previous_band_task_id' if band_name is not None else 'retest_source_task_id': source_id}
+        draft = self.create_task(payload, actor, connection=db, capture_turn=turn, **origin)
+        if (any(draft[key] != payload[key] for key in fields)
+                or any(draft[key] != source[key] for key in ('name_length', 'method_version_id', 'simulator'))
+                or draft['excitation_condition'] != excitation or context(db, draft['id'])[0] != context(db, source_id)[0]):
+            raise AcquisitionError('acquisition_retest_changed', '原采集条件、样号或转角计划已变化，请核对后新建任务', status_code=409)
+        return draft['id']
 
     @staticmethod
     def _create_sample(db: sqlite3.Connection, task: sqlite3.Row, *, sample_name: str | None = None) -> int:
@@ -1305,17 +1430,56 @@ class AcquisitionRepository:
             )
         return self._task_dict(task_id)
 
+    def completed_exposure_frames(self, db, task, sample, band):
+        """Only the published attempt may supply a temporary interval for a saved mean."""
+        if not sample['finalized'] or sample['status'] != 'completed' or sample['sample_kind'] == 'preheat':
+            raise AcquisitionError('acquisition_observation_unavailable', '当前记录没有已完成的样品谱带')
+        rows = self.frames(task['id'], connection=db, repeat_index=sample['repeat_index'],
+                           turn_index=band.get('turn_index'), ccd_index=band['ccd_index'],
+                           include_points=True, verify_points=True)
+        burns = [row for row in rows if row['phase'] == 'burn']
+        darks = [row for row in rows if row['phase'] == 'dark']
+        if (len({row.get('attempt') for row in rows}) != 1
+                or any(row['sample_id'] != sample['id'] or row['damaged']
+                       or len(row.get('points', ())) != band['points_count'] for row in rows)
+                or [row['frame_index'] for row in burns] != list(range(task['burn_frame_count']))
+                or [row['frame_index'] for row in darks] != list(range(task['dark_frame_count']))):
+            raise AcquisitionError('acquisition_observation_interval_unavailable', '原始燃烧帧或空白帧不完整，无法调整曝光区间')
+        return [row['points'] for row in burns], [row['points'] for row in darks]
+
     def band(self, sample_id: int, ccd_index: int | None = None, include_points: bool = False) -> list[dict[str, Any]]:
         with self.database.read() as db:
             from .turns import decoded_bands
-            return [row for row in decoded_bands(db, sample_id, include_points) if ccd_index is None or row['ccd_index'] == ccd_index]
+            db.execute('BEGIN')
+            bands = [row for row in decoded_bands(db, sample_id, include_points) if ccd_index is None or row['ccd_index'] == ccd_index]
+            if include_points and any(band['storage_mode'] == 'averaged' for band in bands):
+                sample = db.execute('SELECT * FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone()
+                task, _, _ = self._context(sample['task_id'], db)
+                for band in bands:
+                    if band['storage_mode'] != 'averaged':
+                        continue
+                    # A saved mean remains viewable even when the raw capture is unavailable.
+                    try:
+                        self.completed_exposure_frames(db, task, sample, band)
+                    except AcquisitionError:
+                        band['can_adjust_exposure'] = False
+                    else:
+                        band['can_adjust_exposure'] = True
+            return bands
 
     @staticmethod
-    def spectrum_index_sql() -> str:
+    def spectrum_index_sql(*, sample_session: bool = False) -> str:
         """Composable metadata for completed, published samples."""
-        return """SELECT s.id, s.task_id, s.repeat_index, s.sample_name, s.result_sha256, s.completed_at, s.storage_mode,
+        session_column = 's.queue_item_id,' if sample_session else ''
+        session_filter = """ AND t.task_kind='sample' AND t.discarded_at IS NULL
+            AND json_extract(t.excitation_condition_json, '$.sample_session_id')=:sample_session_id""" if sample_session else ''
+        return f"""SELECT s.id, s.task_id, {session_column} s.repeat_index, s.sample_name, s.result_sha256, s.completed_at, s.storage_mode,
             t.name AS task_name, t.task_kind, t.method_id, t.method_version,
             json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name,
+            (SELECT json_group_array(json_object('turn_index', b.turn_index, 'angle_deg', b.angle_deg,
+                'ccd_index', b.ccd_index, 'storage_mode', b.storage_mode))
+                FROM (SELECT turn_index, angle_deg, ccd_index, storage_mode FROM acquisition_turn_bands
+                      WHERE sample_id=s.id ORDER BY turn_index, ccd_index) b) AS turn_bands_json,
             t.burn_frame_count, t.dark_frame_count, t.ccd_indices_json, t.simulator_json, l.points_per_ccd,
             CASE WHEN json_type(t.simulator_json, '$.source_frame_count') IS NULL THEN t.burn_frame_count
                 ELSE json_extract(t.simulator_json, '$.source_frame_count') END AS frame_count,
@@ -1325,7 +1489,8 @@ class AcquisitionRepository:
             FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id
             JOIN ccd_layouts l ON l.id=t.ccd_layout_id
             WHERE s.finalized=1 AND s.status='completed'
-                AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id)"""
+                AND t.sample_kind!='preheat' AND s.sample_kind!='preheat'
+                AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id){session_filter}"""
 
     def spectrum_records(self) -> list[dict[str, Any]]:
         with self.database.read() as db:
@@ -1339,7 +1504,8 @@ class AcquisitionRepository:
             row = db.execute(
                 (
                     "SELECT s.*, t.name AS task_name, t.task_kind, t.method_id, t.method_version, t.ccd_indices_json, t.burn_frame_count, t.dark_frame_count, t.simulator_json, t.burn_cycle_seconds, t.dark_cycle_seconds, t.method_version_id, t.pre_excitation_seconds, t.device_profile_id, "
-                    "json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name "
+                    "json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name, "
+                    "json_extract(t.excitation_condition_json, '$.capture_turn') AS capture_turn_json "
                     "FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id "
                     "WHERE s.id=? AND s.finalized=1 AND s.status='completed' "
                     "AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id)"

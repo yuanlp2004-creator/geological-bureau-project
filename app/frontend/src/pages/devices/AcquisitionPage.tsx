@@ -163,7 +163,8 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
   const activeTurn = turn?.profile_id === profile?.id ? turn : null
   const turning = switching || hardware.status === 'turning' || Boolean(activeTurn?.moving || diagnostics?.adapter.turning)
   const selectedAngle = targetAngle != null && activeTurn?.angles.includes(targetAngle) ? targetAngle : null
-  const canChooseAngle = Boolean(canExecute && profile && diagnostics?.adapter.connected
+  const canStopAlignment = canExecute && !controlling && (hardware.status !== 'stop_unconfirmed' || stopUnconfirmed)
+  const canChooseAngle = Boolean(canExecute && hardware.status !== 'stop_unconfirmed' && profile && diagnostics?.adapter.connected
     && ['connected', 'debugging'].includes(diagnostics.adapter.state) && activeTurn?.angles.length && !loading && !controlling && !turning)
   const switchTurn = async () => {
     if (!canChooseAngle || !profile || selectedAngle === null || selectedAngle === activeTurn?.current_angle_deg
@@ -226,9 +227,10 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
       onToast(profile.transport === 'serial' ? '串口已打开，开始调试后确认仪器响应' : '模拟设备已连接')
     } catch (error) {
       hardwareLockStore.failOperation(operation, error)
-      void confirm({ title: '设备连接失败', message: error instanceof Error ? error.message : '未能连接设备',
-        confirmLabel: '确定', cancelLabel: null })
       await load()
+      if (!hardwareLockStore.getSnapshot().connectionTestRecovery)
+        void confirm({ title: '设备连接失败', message: error instanceof Error ? error.message : '未能连接设备',
+          confirmLabel: '确定', cancelLabel: null })
     } finally {
       commandInFlight.current = false; setControlling(false)
     }
@@ -257,7 +259,7 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
     }
   }
   const shutdown = async (kind: 'debug_stop' | 'disconnect' | 'finish') => {
-    if (!canExecute || commandInFlight.current) return
+    if (!canStopAlignment || commandInFlight.current || hardwareLockStore.getSnapshot().connectionTestRecovery) return
     const operation = acquireHardwareOperation({ owner, kind, profileId: profileRef.current }, onToast)
     if (!operation) return
     commandInFlight.current = true; setControlling(true)
@@ -296,6 +298,7 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
     finally { commandInFlight.current = false; setControlling(false) }
   }
   const indices = profile?.ccd_indices ?? lastCcds.map(item => item.ccd_index)
+  const frameHash = lastFrame?.details.simulated_points_sha256 ?? lastFrame?.details.sha256
   return <div className="page-content acquisition-page refined-page remaining-page" data-testid="acquisition-page">
     <PageFileActions target={actionsTarget} hidden={!active}>
       <button className="secondary-button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''}/>刷新诊断</button>
@@ -312,19 +315,19 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
         <span className="alignment-turn-status" aria-live="polite">{diagnostics?.adapter.connected && turning ? '正在切换转角' :
           diagnostics?.adapter.connected && activeTurn?.current_angle_deg != null ? `当前转角 ${activeTurn.current_angle_deg}°` : '当前转角 --'}</span>
       </div>}
-      canFinish={canExecute && !controlling && Boolean(running || diagnostics?.adapter.connected || stopUnconfirmed)} finish={() => shutdown('finish')}
+      canFinish={canStopAlignment && Boolean(running || diagnostics?.adapter.connected || stopUnconfirmed)} finish={() => shutdown('finish')}
       connection={<>
-        <button className="secondary-button" onClick={() => void connect()} disabled={!canExecute || !profile || controlling || turning || Boolean(diagnostics?.adapter.connected)}><Cable size={15}/>连接诊断</button>
-        <button className="secondary-button" onClick={() => void start()} disabled={!canExecute || controlling || turning || running || !diagnostics?.adapter.connected || diagnostics.adapter.state !== 'connected'}><PlayCircle size={15}/>开始</button>
-        <button className="secondary-button" onClick={() => void shutdown('debug_stop')} disabled={!canExecute || controlling || !(running || turning || stopUnconfirmed)}><Square size={15}/>停止</button>
-        <button className="secondary-button" onClick={() => void shutdown('disconnect')} disabled={!canExecute || controlling || !(diagnostics?.adapter.connected || stopUnconfirmed)}><XCircle size={15}/>断开</button>
+        <button className="secondary-button" onClick={() => void connect()} disabled={!canExecute || !profile || controlling || turning || hardware.status === 'stop_unconfirmed' || Boolean(diagnostics?.adapter.connected)}><Cable size={15}/>连接诊断</button>
+        <button className="secondary-button" onClick={() => void start()} disabled={!canExecute || controlling || turning || running || hardware.status === 'stop_unconfirmed' || !diagnostics?.adapter.connected || diagnostics.adapter.state !== 'connected'}><PlayCircle size={15}/>开始</button>
+        <button className="secondary-button" onClick={() => void shutdown('debug_stop')} disabled={!canStopAlignment || !(running || turning || stopUnconfirmed)}><Square size={15}/>停止</button>
+        <button className="secondary-button" onClick={() => void shutdown('disconnect')} disabled={!canStopAlignment || !(diagnostics?.adapter.connected || stopUnconfirmed)}><XCircle size={15}/>断开</button>
         {profile?.transport === 'simulator' && <span className="alignment-device-mode">模拟设备</span>}
       </>}
       footer={<>
         <span>状态：{diagnostics?.adapter.state ?? event?.state ?? '未连接'}</span>
         {event?.event_type === 'fault' && <span role="alert" className="alignment-error">{event.message} · {String(event.details.code ?? 'unknown')}</span>}
         <span>帧序：{lastFrame?.frame_index == null ? '--' : lastFrame.frame_index + 1}</span>
-        <span title={lastFrame?.details.sha256}>帧哈希：{lastFrame?.details.sha256?.slice(0, 16) ?? '--'}</span>
+        <span title={frameHash}>帧哈希：{frameHash?.slice(0, 16) ?? '--'}</span>
         <span>0 样品 · 0 谱图</span>
       </>}/>
   </div>

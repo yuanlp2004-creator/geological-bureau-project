@@ -1,10 +1,11 @@
 import { useRef, useState, type ReactNode } from 'react'
 import type { AnalysisCurveSnapshot, AnalysisRun } from '../../api'
-import type { AnalysisCurveLine } from '../../api/analysis'
+import type { AnalysisCurveLine, AnalysisValueRange } from '../../api/analysis'
 import { nudgeStandardIntensity } from '../../components/legacyObservation'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { CurveChart, curveChartLimits } from './CurveChart'
 import { CurveResiduals } from './CurveResiduals'
+import { SampleAnalysisValue } from './SampleAnalysisValue'
 import { canToggleCurvePoint, computeCurveKpis, formatCurveNumber as displayNumber, relativeErrorTier } from './standardCurveModel'
 import './standard-curve.css'
 
@@ -26,7 +27,7 @@ export type StandardCurveAdjustment =
   | { action: 'restore'; point_index: number; reason: string }
   | { action: 'restore_all'; restore_activation: false; reason: string }
 
-export type CurveSamplePreview = {
+export type CurveSamplePreview = AnalysisValueRange & {
   sample_name: string
   intensity: number | null
   calculated_value: number | null
@@ -177,7 +178,7 @@ export function StandardCurveWorkspace({
             </> : <>
               <table><thead><tr><th>样品号</th><th>分析值 ({line.unit})</th><th>强度值</th></tr></thead>
                 <tbody>{samplePreview.map((item, index) => <tr key={index}>
-                  <td>{item.sample_name}</td><td>{displayNumber(item.calculated_value, line.decimal_places ?? 3)}</td>
+                  <td>{item.sample_name}</td><td><SampleAnalysisValue result={item} digits={line.decimal_places ?? 3} /></td>
                   <td>{displayNumber(item.intensity, 3)}</td></tr>)}</tbody>
               </table>
               {!samplePreview.length && <p>{currentFit ? '当前快照没有试样预览数据' : '拟合后显示试样分析值'}</p>}
@@ -200,7 +201,7 @@ export function StandardCurveWorkspace({
             {tab === 'standards' && <>
               <p>标准样品分析结果</p>
               {samplePreview.filter((item) => item.management_sample).map((item, index) =>
-                <p key={index}>{item.sample_name}　{displayNumber(item.calculated_value, 6)}</p>)}
+                <p key={index}>{item.sample_name}　<SampleAnalysisValue result={item} digits={6} /></p>)}
             </>}
           </div>
         </section>

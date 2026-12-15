@@ -14,6 +14,7 @@ class AcquisitionMonitoringOptions(BaseModel):
 class SampleSessionCreate(AcquisitionMonitoringOptions):
     model_config = ConfigDict(extra='forbid')
     name: str = Field(min_length=1, max_length=120)
+    naming_mode: Literal['pre_recorded', 'post'] = 'pre_recorded'
     confirmed_existing_task_id: int | None = Field(default=None, ge=1, strict=True)
 
     @field_validator('name')
@@ -23,6 +24,15 @@ class SampleSessionCreate(AcquisitionMonitoringOptions):
         if not value or any(char in '\\/:*?<>|"' or ord(char) < 32 for char in value):
             raise ValueError('摄谱编号不能为空或包含文件名非法字符')
         return value
+
+
+class QueuedSampleSelection(BaseModel):
+    """The row and values shown to the operator before choosing a sample."""
+    model_config = ConfigDict(extra='forbid')
+    queue_id: int = Field(ge=1, strict=True)
+    queue_item_id: int = Field(ge=1, strict=True)
+    sample_name: str = Field(max_length=100)
+    repeat_count: int = Field(ge=1, le=10, strict=True)
 
 
 class AcquisitionTaskCreate(AcquisitionMonitoringOptions):

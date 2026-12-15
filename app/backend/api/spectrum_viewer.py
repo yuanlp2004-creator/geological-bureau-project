@@ -15,6 +15,7 @@ from ..schemas.spectrum_viewer import (
 )
 from ..auth import Session
 from ..modules.spectrum_viewer import SpectrumViewerError
+from ..printing import output_spectrum
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
 from .errors import translate_errors
@@ -344,6 +345,18 @@ def audit_spectrum_print(
     }
 
 
+def spectrum_print_response(output: str, content: bytes, headers: dict[str, str]) -> Response:
+    if output == 'pdf':
+        return Response(content, media_type='application/pdf', headers=headers)
+    if output == 'queued':
+        return Response(status_code=204)
+    if output == 'cancelled':
+        raise HTTPException(409, '已取消 Windows 打印')
+    if output == 'printer_not_found':
+        raise HTTPException(422, '选择的打印机已不可用，请重新选择')
+    raise HTTPException(500, '未能提交打印，请检查打印机、纸型和打印队列')
+
+
 @router.post("/api/v1/spectra/{record_id}/print-pdf", tags=["spectra"])
 def print_spectrum_pdf(
     record_id: str,
@@ -352,6 +365,8 @@ def print_spectrum_pdf(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Response:
+    if payload.capture_turn_index is not None and 'acquisition.read' not in session.permissions:
+        raise HTTPException(403, '没有读取摄谱记录的权限')
     with translate_errors(SpectrumViewerError, spectrum_viewer_error):
         content, result = runtime.spectrum_viewer_service().render_visible_pdf(
             record_id,
@@ -366,6 +381,7 @@ def print_spectrum_pdf(
             visible_y_min=payload.visible_y_min,
             visible_y_max=payload.visible_y_max,
             visible_x_axis=payload.visible_x_axis,
+            capture_turn_index=payload.capture_turn_index,
             frame_phase=payload.frame_phase,
             frame_index=payload.frame_index,
             exposure_start=payload.exposure_start,
@@ -377,12 +393,13 @@ def print_spectrum_pdf(
             paper=payload.paper,
             intensity_mode=payload.intensity_mode,
         )
+    output = output_spectrum(content, payload.printer_name)
     details = {
         "record_id": record_id,
         **payload.model_dump(mode="json"),
         **result,
         "bytes": len(content),
-        "output": "pdf",
+        "output": output,
     }
     with runtime.database.write() as db:
         db.execute(
@@ -393,9 +410,8 @@ def print_spectrum_pdf(
             (session.user_id, json.dumps(details, ensure_ascii=False), utc_now()),
         )
     filename = f"spectrum-{record_id.replace(':', '-')}.pdf"
-    return Response(
-        content=content,
-        media_type="application/pdf",
+    return spectrum_print_response(
+        output, content,
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Content-SHA256": result["sha256"],

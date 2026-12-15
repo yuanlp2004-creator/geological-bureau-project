@@ -51,6 +51,9 @@ export type MethodValidationIssue = {
 }
 
 export type AngleExposure = {
+  ccd_indices?: number[]
+  dispersion_calibration_id?: number | string
+  line_ids?: string[]
   angle_deg: number
   storage_mode: 'averaged' | 'full_interval'
   start_frame: number
@@ -117,6 +120,7 @@ export type LineDetectability = {
 }
 
 export type SpectralLineInput = {
+  new_line_angle_deg?: number
   exposure_start_frame?: number | null
   exposure_end_frame?: number | null
   line_type: 'baseline' | 'analysis' | 'internal_standard' | 'positioning'
@@ -152,6 +156,13 @@ export type SpectralLine = SpectralLineInput & {
   order: number
   reference_baseline: boolean
   detectability?: LineDetectability
+}
+
+export type MethodLineEdit = { line_id: string | null; input: SpectralLineInput }
+export type MethodEdits = {
+  expected_latest_version?: number
+  conditions?: Partial<MethodConditions>
+  line_edit?: MethodLineEdit
 }
 
 export type SpectralLineOptions = {
@@ -276,15 +287,15 @@ export const methodsApi = {
   saveMethod: (
     token: string,
     methodId: number,
-    payload: { name?: string; description?: string; work_type?: string; conditions?: Partial<MethodConditions>; expected_latest_version?: number }
+    payload: MethodEdits & { name?: string; description?: string; work_type?: string }
   ) => request<MethodRecord>(`/api/v1/methods/${methodId}/save`, {
     method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload)
   }),
-  copyMethod: (token: string, methodId: number, name: string) =>
+  copyMethod: (token: string, methodId: number, name: string, edits: MethodEdits = {}) =>
     request<MethodRecord>(`/api/v1/methods/${methodId}/copy`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ name })
+      body: JSON.stringify({ name, ...edits })
     }),
   openMethod: (token: string, methodId: number, resumePaused = false) =>
     request<MethodRecord>(`/api/v1/methods/${methodId}/open${resumePaused ? '?resume_paused=true' : ''}`, {
@@ -315,7 +326,7 @@ export const methodsApi = {
   detectLine: (
     token: string,
     methodId: number,
-    payload: { line_id?: string; wavelength_nm: number; actual_wavelength_nm?: number | null; scan_width_points?: number }
+    payload: { line_id?: string; new_line_angle_deg?: number; wavelength_nm: number; actual_wavelength_nm?: number | null; scan_width_points?: number }
   ) =>
     request<LineDetectability>(`/api/v1/methods/${methodId}/lines/detect`, {
       method: 'POST',

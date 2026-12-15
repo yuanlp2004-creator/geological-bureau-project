@@ -50,6 +50,12 @@ def test_native_dispersion_pdf_uses_selected_ccd_frames_and_visible_range(disper
     assert pdf.is_success, pdf.text
     assert pdf.content.startswith(b'%PDF-')
     assert pdf.headers['X-Visible-Point-Count'] == '21'
+    whole = client.post(url + '/print-pdf', headers=headers, json=interval | bounds | {
+        'print_scope': 'ccd', 'print_layers': ['curve'], 'print_scale': 'fit_short'})
+    assert whole.is_success and int(whole.headers['X-Visible-Point-Count']) == len(frame['points'])
+    physical = client.post(url + '/print-pdf', headers=headers, json=interval | bounds | {
+        'print_scale': 'ccd_10x', 'print_layers': ['grayscale']})
+    assert physical.is_success and physical.content.startswith(b'%PDF-')
     assert client.post(url + '/print-pdf', headers=headers, json=interval | bounds | {'ccd': 3}).is_client_error
     assert client.get(url, headers=headers, params=interval | {'exposure_end': 3}).is_client_error
     assert client.post(url + '/print-pdf', json=interval | bounds).status_code == 401
@@ -271,15 +277,32 @@ def test_s12_api_state_frames_calibration_binding_and_audit(dispersion_client) -
         with runtime.database.write() as db:
             db.execute("DELETE FROM dispersion_task_frames WHERE task_id=?", (task_id,))
 
+    # Two field-derived WDT frames contain a strong CCD 1 peak at pixel 1052.
+    # The wavelengths here are test anchors on the default geometry, not identification.
+    ccd = [row for row in frames.json() if row["ccd_index"] == 0]
+    burns = [row["points"] for row in ccd if row["phase"] == "burn"]
+    dark = next(row["points"] for row in ccd if row["phase"] == "dark")
+    assert burns[0] != burns[1] and max(dark) < 1000
+    net = [(a + b) / 2 - d for a, b, d in zip(*burns, dark)]
+    assert max(net) > 12000 and net.index(max(net)) == 1052
+    lines_url = f"/api/v1/dispersion/tasks/{task_id}/lines"
+    centered = client.post(lines_url, headers=headers, json={"element": "X", "wavelength_nm": 255.17, "ccd_index": 0})
+    assert centered.status_code == 201
+    centered_url = f"{lines_url}/{centered.json()['id']}"
+    assert client.post(centered_url + "/locate", headers=headers).json()["located_position"] == 1052
+    assert client.delete(centered_url, headers=headers).status_code == 200
+
     added_line = client.post(
         f"/api/v1/dispersion/tasks/{task_id}/lines",
         headers=headers,
-        json={"element": "Hg", "wavelength_nm": 253.65, "ccd_index": 0},
+        json={"element": "X", "wavelength_nm": 255.03, "ccd_index": 0},
     )
     assert added_line.status_code == 201, added_line.text
     line_id = added_line.json()["id"]
     located = client.post(f"/api/v1/dispersion/tasks/{task_id}/lines/{line_id}/locate", headers=headers)
-    # Simulator burn/dark replays cancel here; flat data must not manufacture a peak.
+    # This window stops on the rising edge, before the actual maximum.
+    assert round(added_line.json()["expected_position"]) == 1025
+    assert max(net[1001:1050]) == net[1049] < net[1052]
     assert located.status_code == 409, located.text
     assert located.json()['detail']['code'] == 'dispersion_peak_not_found'
     unchanged = next(line for line in runtime.dispersion_service().get_task(task_id)['lines'] if line['id'] == line_id)

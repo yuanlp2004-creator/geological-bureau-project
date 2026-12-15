@@ -1,7 +1,9 @@
-import { useLayoutEffect, useSyncExternalStore } from 'react'
+import { createContext, useLayoutEffect, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { deviceStatusStore } from './deviceStatusStore'
 import { createHardwareLockStore, type CaptureRecovery, type HardwareOperation } from './hardwareLockStoreCore'
+
+export const OpenDeviceRecoveryContext = createContext<(() => void) | null>(null)
 
 export const hardwareLockStore = createHardwareLockStore({
   fetchDiagnostics: api.deviceDiagnostics,

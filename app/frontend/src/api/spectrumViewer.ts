@@ -1,8 +1,17 @@
 /** spectrumViewer requests and models; moved without changing payloads or responses. */
 import { request, requestRaw } from './client'
-import type { AnalysisSampleNumber } from './analysis'
+import type { AnalysisSampleNumber, AnalysisValueRange } from './analysis'
+
+export type SpectrumPrintOptions = {
+  print_scope: 'visible' | 'ccd'
+  print_layers: Array<'curve' | 'grayscale'>
+  print_scale: 'fit_long' | 'fit_short' | 'ccd_10x'
+  paper: 'A4' | 'A3' | 'Letter'
+  printer_name?: string
+}
 
 export type SpectrumRecordSummary = {
+  turn_bands?: Array<{ angle_deg: number; turn_index: number; ccd_index: number; storage_mode: string }>
   file_group_key?: string
   file_group_name?: string
   id: string
@@ -126,7 +135,7 @@ export type SpectrumConcentrationPreview = {
   method_name: string
   method_version: number
   method_notice?: string
-  rows: Array<{
+  rows: Array<AnalysisValueRange & {
     line_id: string
     element: string
     wavelength_nm: number
@@ -137,6 +146,7 @@ export type SpectrumConcentrationPreview = {
     point_index: number | null
     expected_point_index: number | null
     raw_intensity: number | null
+    quantitative_signal?: number | null
     peak_found: boolean | null
     code: string | null
     curve_source: 'published' | 'method_standards' | null
@@ -299,12 +309,9 @@ export const spectrumViewerApi = {
   printSpectrumPdf: async (
     token: string,
     recordId: string,
-    payload: {
+    payload: Partial<SpectrumPrintOptions> & {
       reference_offset_points?: number
-      print_scope?: 'visible' | 'ccd'
-      print_layers?: Array<'curve' | 'grayscale'>
-      print_scale?: 'fit_long' | 'fit_short' | 'ccd_10x'
-      paper?: 'A4' | 'A3' | 'Letter'
+      capture_turn_index?: number
       visible_x_axis?: 'native' | 'point_index'
       intensity_mode?: 'stored'|'legacy_2_0_2'
       visible_x_min: number
@@ -325,6 +332,7 @@ export const spectrumViewerApi = {
   ) => {
     const response = await requestRaw(`/api/v1/spectra/${encodeURIComponent(recordId)}/print-pdf`, {
       method: 'POST',
+      timeoutMs: payload.printer_name ? 300_000 : 30_000,
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload)
     })

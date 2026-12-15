@@ -217,6 +217,12 @@ def main() -> int:
                 raise RuntimeError("sidecar simulator did not return CCD frame data")
             if source_sha256 != EXPECTED_SAMPLE_SHA256:
                 raise RuntimeError("sidecar simulator sample hash does not match the packaged ACQ file")
+            first, second = started["event"]["details"], stepped["event"]["details"]
+            if (first.get("simulation_model") != "field-ccd-v2" or first.get("signal_profile") != "alignment-0"
+                    or not first.get("simulated_points_sha256")
+                    or first["simulated_points_sha256"] == second.get("simulated_points_sha256")):
+                raise RuntimeError("sidecar did not return changing field-based simulator signals")
+            business["simulation_model"] = first["simulation_model"]
             if "windows-powershell-x86" not in legacy_readers:
                 raise RuntimeError("sidecar legacy migration diagnostics cannot see the packaged PowerShell reader")
             running_before_stop = process.poll() is None

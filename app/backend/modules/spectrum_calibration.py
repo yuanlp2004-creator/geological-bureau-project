@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 import math
+from typing import NamedTuple
 
 from .spectrum_observation import single
 
@@ -55,6 +56,43 @@ def legacy_reference_offset(layout, theoretical_wave, actual_wave) -> int:
     if theoretical is None or actual is None or theoretical[0] != actual[0]:
         return 0
     return theoretical[1] - actual[1]
+
+
+class _DetectorPoint(NamedTuple):
+    ccd_index: int
+    point: int
+
+
+class LegacyLineLocator:
+    """Saved method positions on one legacy spectrum, before measured drift."""
+
+    def __init__(self, layout, conditions):
+        self.layout = layout
+        self.indices = layout.get('ccd_indices') or range(layout['ccd_count'])
+        self.offset = legacy_reference_offset(
+            layout, conditions.get('reference_wavelength_nm'), conditions.get('actual_reference_wavelength_nm'))
+
+    def slot(self, line):
+        wave = line.get('actual_wavelength_nm') or line['wavelength_nm']
+        # The reference itself already uses the saved actual wavelength.
+        return legacy_detector_location(self.layout, wave, 0 if line.get('reference_baseline') else -self.offset)
+
+    def detector(self, line):
+        target = self.slot(line)
+        return _DetectorPoint(self.indices[target[0]], target[1]) if target else None
+
+    @classmethod
+    def for_sample(cls, source, conditions, geometry):
+        from .analysis import calculation_profile
+
+        # Converted EDT records retain raw:<id> without source_format. Native
+        # evaporation output can also have a layout, but has a sample:<id>.
+        imported = source.get('source_format') in {'cdt', 'cmt', 'edt'} or str(source.get('source_record_id')).startswith('raw:')
+        if imported and calculation_profile(conditions) == 'legacy_2_0_2':
+            # Older EDT conversions predate the frozen source layout. Only
+            # those records fall back to the bound method's geometry.
+            return cls(source.get('source_layout') or geometry.prepared_layout(), conditions)
+        return None
 
 
 def find_peak(values, center, line):

@@ -1,6 +1,7 @@
 /** dispersion requests and models; moved without changing payloads or responses. */
 import { request, requestRaw } from './client'
-import type { DeviceEvent } from './devices'
+import { connectionTestTimeoutMs, type DeviceEvent } from './devices'
+import type { SpectrumPrintOptions } from './spectrumViewer'
 
 export type DispersionState =
   | 'draft'
@@ -162,7 +163,7 @@ export const dispersionApi = {
       headers: { Authorization: `Bearer ${token}` }
     }),
   createDispersionSession: (token: string, payload: import('./acquisition').PreliminaryCaptureCreate) => request<DispersionTask>('/api/v1/dispersion/capture-sessions', {
-    method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
+    method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
   dispersionCoordinate: (token: string, taskId: number, wavelength: number) =>
     request<{ccd_index:number;point_index:number}>(`/api/v1/dispersion/tasks/${taskId}/coordinate?wavelength_nm=${wavelength}`, {
       headers: { Authorization: `Bearer ${token}` }
@@ -213,6 +214,14 @@ export const dispersionApi = {
     }),
   dispersionTask: (token: string, taskId: number) =>
     request<DispersionTask>(`/api/v1/dispersion/tasks/${taskId}`, { headers: { Authorization: `Bearer ${token}` } }),
+  retestDispersionTask: (token: string, taskId: number) =>
+    request<DispersionTask>(`/api/v1/dispersion/tasks/${taskId}/retest`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }
+    }),
+  nextDispersionBand: (token: string, taskId: number, bandName: string) =>
+    request<DispersionTask>(`/api/v1/dispersion/tasks/${taskId}/next-band?${new URLSearchParams({ band_name: bandName })}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }
+    }),
   startDispersionTask: (token: string, taskId: number, continuous = false, bandName?: string) => {
     const query = new URLSearchParams()
     if (continuous) query.set('continuous', 'true')
@@ -255,9 +264,10 @@ export const dispersionApi = {
   dispersionObservationSpectrum: (token: string, taskId: number, ccd: number, start: number, end: number) =>
     request<{ points: number[] }>(`/api/v1/dispersion/tasks/${taskId}/observation-spectrum?ccd=${ccd}&exposure_start=${start}&exposure_end=${end}`,
       { headers: { Authorization: `Bearer ${token}` } }),
-  printDispersionObservation: async (token: string, taskId: number, payload: {
+  printDispersionObservation: async (token: string, taskId: number, payload: Partial<SpectrumPrintOptions> & {
     ccd: number; exposure_start: number; exposure_end: number; x_min: number; x_max: number; y_min: number; y_max: number
   }) => (await requestRaw(`/api/v1/dispersion/tasks/${taskId}/observation-spectrum/print-pdf`, {
+    timeoutMs: payload.printer_name ? 300_000 : 30_000,
     method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload)
   })).blob(),
   addDispersionLine: (

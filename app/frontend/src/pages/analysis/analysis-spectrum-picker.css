@@ -1,0 +1,131 @@
+.analysis-spectrum-picker {
+  display: grid;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--ink);
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.analysis-picker-toolbar,
+.analysis-picker-fields,
+.analysis-picker-footer,
+.analysis-task-check,
+.analysis-sample-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.analysis-spectrum-picker :is(input:not([type="checkbox"]), select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+:root .app-shell .viewer-operation-dialog .analysis-spectrum-picker select[multiple] {
+  max-height: min(280px, 34dvh);
+  height: auto;
+  padding: 4px;
+}
+
+.analysis-spectrum-picker option {
+  padding: 4px;
+}
+
+.analysis-spectrum-picker input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--ui-accent);
+  flex: none;
+}
+
+.analysis-spectrum-picker button { white-space: nowrap; }
+.analysis-picker-toolbar button { flex: none; }
+
+.analysis-picker-list {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: min(392px, 40dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.analysis-picker-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, .95fr) minmax(0, 1.35fr) minmax(100px, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  padding: 5px 10px;
+  min-height: 36px;
+}
+
+.analysis-picker-row + .analysis-picker-row { border-top: 1px solid var(--line); }
+.analysis-picker-row:hover { background: var(--ui-soft); }
+.analysis-picker-row.is-selected { background: var(--ui-selected); }
+.analysis-picker-columns {
+  position: sticky;
+  top: 0;
+  background: var(--ui-soft);
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 30px;
+}
+
+.analysis-picker-row > span,
+.analysis-task-check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.analysis-task-check small { font-size: 12px; color: var(--ui-muted); }
+.analysis-task-check, .analysis-sample-check { cursor: pointer; min-height: 24px; }
+.analysis-picker-repeats { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.analysis-sample-check { gap: 5px; font-variant-numeric: tabular-nums; }
+.analysis-picker-list p { text-align: center; color: var(--ui-muted); margin: 20px 10px; }
+
+.analysis-picker-fields {
+  gap: 14px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+
+.analysis-picker-fields > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 175px;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+
+.analysis-picker-fields > .analysis-picker-timeout { flex: 0 0 108px; }
+.analysis-picker-fields > .analysis-picker-slow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.analysis-picker-footer {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis-picker-footer strong { color: var(--ui-accent); }
+.analysis-picker-footer .primary-button { margin-left: auto; min-width: 100px; }
+
+@media (max-height: 700px) {
+  .analysis-spectrum-picker { gap: 9px; }
+  .analysis-picker-list { max-height: min(38dvh, 248px); }
+}

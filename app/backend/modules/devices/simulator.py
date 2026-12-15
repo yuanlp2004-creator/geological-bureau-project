@@ -6,14 +6,19 @@ from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
+from .field_signal import MethodSignal, simulate_signal
+from .replay import Replay, Request, select_replay
 from .profiles import validate_profile
 from .protocol import parse_acq_frame
 from .values import ACQ_BYTES, ACQ_CCDS_PER_FRAME, ACQ_FRAME_BYTES, ACQ_FRAME_COUNT, ACQ_POINTS_PER_CCD, AcquisitionState, DeviceError, DeviceEvent
 
 
+SAMPLES = ("280-288.acq", "291-299.acq", "303-310.acq")
+
+
 def _bundled_sample(name: str) -> Traversable:
     safe_name = Path(name).name
-    if safe_name not in {"280-288.acq", "291-299.acq", "303-310.acq"}:
+    if safe_name not in SAMPLES:
         raise DeviceError(
             "acq_sample_not_allowed", "Only bundled ACQ simulator samples are available", details={"sample": safe_name}
         )
@@ -31,12 +36,17 @@ class AcqSimulatorAdapter:
     def __init__(self) -> None:
         self.state = AcquisitionState.IDLE
         self.profile: dict[str, Any] | None = None
+        self.replay: Replay | MethodSignal | None = None
+        self._library: tuple[Path, Request] | None = None
         self.session_id: str | None = None
         self._payload: bytes | None = None
         self._frame: dict[str, Any] | None = None
         self._frame_index = 0
         self._fault_frame: int | None = None
         self._seed = 0
+        self._alignment = False
+        self._sample_slot = 0
+        self._turn_slot = 0
         self._lock = threading.Lock()
 
     def connect(self, profile: dict[str, Any], *, correlation_id: str) -> DeviceEvent:
@@ -48,6 +58,8 @@ class AcqSimulatorAdapter:
                 )
             self.state = AcquisitionState.CONNECTED
             self.profile = normalized
+            self._turn_slot = 0
+            self._library = self.replay = None
             return DeviceEvent(
                 "connected",
                 self.state,
@@ -62,9 +74,12 @@ class AcqSimulatorAdapter:
             self.session_id = None
             self._payload = None
             self._frame = None
+            self._library = self.replay = None
             return DeviceEvent("disconnected", self.state, correlation_id=correlation_id, message="设备已断开")
 
-    def start_debug(self, *, sample: str, seed: int, fault_frame: int | None, correlation_id: str) -> DeviceEvent:
+    def start_debug(self, *, sample: str, seed: int, fault_frame: int | None, correlation_id: str,
+                    alignment: bool = False, turn_slot: int = 0,
+                    library: tuple[Path, Request] | MethodSignal | None = None) -> DeviceEvent:
         with self._lock:
             if self.state not in {AcquisitionState.CONNECTED, AcquisitionState.DEBUGGING} or self.profile is None:
                 raise DeviceError(
@@ -88,8 +103,25 @@ class AcqSimulatorAdapter:
             self._frame_index = 0
             self._fault_frame = fault_frame
             self._seed = int(seed)
+            self._alignment = alignment
+            self._sample_slot = SAMPLES.index(path.name)
+            if not alignment:
+                self._turn_slot = turn_slot
             self.state = AcquisitionState.DEBUGGING
-            return self._frame_event(receive_start_ms, correlation_id=correlation_id, message="实时调试已开始")
+            try:
+                self._library, self.replay = None, None
+                if isinstance(library, MethodSignal):
+                    self.replay = library
+                elif library:
+                    self._library = library
+                    directory, request = library
+                    self.replay = select_replay(directory, request, self._seed, self._sample_slot + self._turn_slot)
+                return self._frame_event(receive_start_ms, correlation_id=correlation_id, message="实时调试已开始")
+            except DeviceError:
+                self.state = AcquisitionState.CONNECTED
+                self.session_id = self._payload = self._frame = None
+                self._library = self.replay = None
+                raise
 
     def _frame_event(self, receive_start_ms: int, *, correlation_id: str, message: str = "") -> DeviceEvent:
         assert self._frame is not None
@@ -99,9 +131,10 @@ class AcqSimulatorAdapter:
         details["seed"] = self._seed
         details["virtual_time_ms"] = self._frame_index * 1000
         details["transport"] = "simulator"
+        details["simulation_slot"] = (self._sample_slot + self._turn_slot) % len(SAMPLES)
         details["receive_start_ms"] = receive_start_ms
         details["receive_end_ms"] = time.perf_counter_ns() // 1_000_000
-        return DeviceEvent(
+        event = DeviceEvent(
             "frame",
             self.state,
             correlation_id=correlation_id,
@@ -111,6 +144,11 @@ class AcqSimulatorAdapter:
             message=message,
             details=details,
         )
+        # Keep byte-exact ACQ replay available for protocol checks. Capture
+        # services supply phase and integration time when rendering their frames.
+        if self._alignment:
+            return simulate_signal(event, sample_kind="alignment", phase="alignment", frame_index=self._frame_index, replay=self.replay)
+        return event
 
     def step_debug(self, *, correlation_id: str) -> DeviceEvent:
         with self._lock:
@@ -146,11 +184,17 @@ class AcqSimulatorAdapter:
             self.session_id = None
             self._payload = None
             self._frame = None
+            self._library = self.replay = None
             return event
 
-    def position_angle(self, angle: float, correlation_id: str) -> dict[str, Any]:
+    def position_angle(self, angle: float, correlation_id: str, *, turn_slot: int = 0) -> dict[str, Any]:
         if self.state not in {AcquisitionState.CONNECTED, AcquisitionState.DEBUGGING}:
             raise DeviceError("device_not_connected", "请先连接调试设备", status_code=409)
+        with self._lock:
+            if self._alignment and self._library and self.state == AcquisitionState.DEBUGGING:
+                directory, request = self._library
+                self.replay = select_replay(directory, request, self._seed, self._sample_slot + turn_slot)
+            self._turn_slot = turn_slot
         return {"event_type": "turn_complete", "angle_deg": angle, "correlation_id": correlation_id, "simulated": True}
 
     def diagnostics(self) -> dict[str, Any]:

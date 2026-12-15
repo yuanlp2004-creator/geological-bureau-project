@@ -97,26 +97,32 @@ async function checkConnectionTestRecovery(page, result, profile) {
   const failure = { code: 'serial_stop_unconfirmed', message: '验收注入：结束回执不完整' }
   const recoverable = {
     ...idle,
-    adapter: { ...idle.adapter, last_error: failure, connection_test_recovery: { id: testId, port: 'COM256' } },
+    adapter: { ...idle.adapter, last_error: failure, connection_test_recovery: { id: testId, port: 'COM256', can_retry: true } },
     ownership: { state: 'stop_unconfirmed', owner: 'device-parameters', profile_id: profile.id, task_id: null,
       transport: 'serial', port: 'COM256', last_error: failure },
   }
   let pending = false
   const requests = []
   const disconnectPattern = '**/api/v1/devices/disconnect**'
+  const retryPattern = '**/api/v1/devices/connection-test/retry-stop**'
   const connectionTestPattern = `**/api/v1/devices/profiles/${profile.id}/connection-test**`
   await page.route(`**${diagnosticsUrl}`, route => route.fulfill({ json: pending ? recoverable : idle }))
   await page.route(connectionTestPattern, async route => {
     pending = true
     await route.fulfill({ status: 409, json: { detail: failure } })
   })
+  await page.route(retryPattern, async route => {
+    const id = new URL(route.request().url()).searchParams.get('connection_test_id')
+    requests.push(['retry', id])
+    await route.fulfill({ status: 409, json: { detail: failure } })
+  })
   await page.route(disconnectPattern, async route => {
     const id = new URL(route.request().url()).searchParams.get('confirmed_connection_test_id')
-    requests.push(id)
-    if (!id) return route.fulfill({ status: 409, json: { detail: failure } })
+    requests.push(['confirm', id])
     assert.equal(id, testId)
     pending = false
-    await route.fulfill({ json: { diagnostics: idle.adapter, event: {} } })
+    await route.fulfill({ json: { diagnostics: { ...idle.adapter,
+      last_connection_test_stop: { id: testId, stop_confirmed_by: 'operator' } }, event: {} } })
   })
   try {
     const connectionTest = settings.getByRole('button', { name: '连接测试', exact: true })
@@ -131,7 +137,7 @@ async function checkConnectionTestRecovery(page, result, profile) {
     const retryFailure = page.getByRole('alertdialog', { name: '停机未确认' })
     await retryFailure.getByText(failure.message, { exact: true }).waitFor()
     await retryFailure.getByRole('button', { name: '确定', exact: true }).click()
-    assert.deepEqual(requests, [null])
+    assert.deepEqual(requests, [['retry', testId]])
     assert.equal(await connectionTest.isDisabled(), true)
 
     const confirmStop = settings.getByRole('button', { name: '仪器已停，解除重连限制', exact: true })
@@ -139,11 +145,12 @@ async function checkConnectionTestRecovery(page, result, profile) {
     assert.equal(await page.getByRole('alertdialog').count(), 0)
     await confirmStop.waitFor({ state: 'hidden' })
     await connectionTest.click({ trial: true })
-    assert.deepEqual(requests, [null, testId])
+    assert.deepEqual(requests, [['retry', testId], ['confirm', testId]])
     result.checks.push('停机未确认时连接测试禁用，停止重试失败后保持限制，单击仪器已停后只提交本次测试并恢复连接测试')
   } finally {
     await page.unroute(`**${diagnosticsUrl}`)
     await page.unroute(disconnectPattern)
+    await page.unroute(retryPattern)
     await page.unroute(connectionTestPattern)
   }
 }

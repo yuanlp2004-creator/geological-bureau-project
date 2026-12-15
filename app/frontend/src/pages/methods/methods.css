@@ -394,6 +394,35 @@
 .method-angle-entry .field {
   min-width: 0;
 }
+.method-turn-calibration, .method-turn-ccds {
+  grid-column: 2 / -1;
+}
+.method-turn-ccds, .method-turn-ccds label, .method-turn-assignment, .method-turn-assignment label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.method-turn-ccds label { gap: 5px; }
+.method-turn-ccds input[type="checkbox"] { width: 15px; height: 15px; margin: 0; }
+.method-turn-assignment { margin: 12px 0 8px; }
+.method-turn-assignment select { width: auto; }
+.method-turn-lines {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  gap: 6px 20px;
+  max-height: 245px;
+  overflow: auto;
+  padding: 2px;
+}
+.method-turn-lines label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  align-items: center;
+  gap: 8px;
+}
+.method-turn-lines label span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.method-angle-selection [aria-invalid="true"] { outline: 1px solid var(--ui-danger, #c13636); }
 .method-angle-number {
   display: grid;
   place-items: center;

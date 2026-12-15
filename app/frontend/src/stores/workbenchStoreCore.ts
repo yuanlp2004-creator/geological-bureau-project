@@ -47,6 +47,16 @@ export type MethodsPageSnapshot = {
 export type AnalysisPageSnapshot = {
   selectedRunId: number | null
   manager: 'setup' | 'review' | null
+  picker?: {
+    sampleIds: readonly number[]
+    name: string
+    profile: 'legacy_2_0_2' | 'modern_v1' | null
+    slowMode: boolean
+    timeout: number
+    legacy: boolean
+    legacyIds: readonly number[]
+    legacyMethod: number | null
+  }
   railCollapsed: boolean
   viewByRun: Readonly<Record<number, 'raw' | 'quality' | 'curve' | 'standards' | 'samples'>>
   lineByRun: Readonly<Record<number, string>>
@@ -89,10 +99,16 @@ export function permissionScopeKey(permissions: readonly string[]): string {
 
 function copySnapshot(snapshot: Snapshots[WorkbenchView]): Readonly<Snapshots[WorkbenchView]> {
   const copy: Snapshots[WorkbenchView] & Record<string, unknown> = { ...snapshot }
-  // Snapshot containers hold only scalar values. Copy each container once.
+  // Preserve a picker's in-progress selection independently of later edits.
   for (const key of Object.keys(copy)) {
     const value = copy[key]
-    if (Array.isArray(value)) copy[key] = Object.freeze([...value])
+    if (key === 'picker' && 'picker' in snapshot && snapshot.picker) {
+      copy[key] = Object.freeze({
+        ...snapshot.picker,
+        sampleIds: Object.freeze([...snapshot.picker.sampleIds]),
+        legacyIds: Object.freeze([...snapshot.picker.legacyIds]),
+      })
+    } else if (Array.isArray(value)) copy[key] = Object.freeze([...value])
     else if (value && typeof value === 'object') copy[key] = Object.freeze({ ...value })
   }
   return Object.freeze(copy)

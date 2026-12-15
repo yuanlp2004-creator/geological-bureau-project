@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { ZOOM_IN, ZOOM_OUT, type SpectrumViewRange } from './spectrumZoom'
 import type { SpectrumPoint } from '../api'
 import { formatIntegerTick, integerAxisTicks, fractionalTicks, formatFractionalTick } from './SimpleChartAxes'
+import { roundHalfEven } from './legacyObservation'
 import { RenderProfiler } from './RenderProfiler'
 import { clientToViewBoxPoint, dataX as toDataX, dataY as toDataY, findNearestDatumIndex,
   observeCanvasEnvironment, plotX as toPlotX, plotY as toPlotY, renderSpectrumCanvas } from './canvasSpectrumRenderer'
@@ -48,10 +49,12 @@ type Props = {
   onPan: (xDelta: number, yDelta: number) => void
   panEnabled?: boolean
   onBoxSelect: (range: SpectrumViewRange) => void
+  onRevealX?: (x: number) => void
   onZoomY: (factor: number) => void
   xAxisLabel?: string
   yAxisLabel?: string
   fitContainer?: boolean
+  captureView?: boolean
   fractionalX?: boolean
   leftPadding?: number
   stretch?: boolean
@@ -115,12 +118,14 @@ export function SpectrumPlot({
   onPan,
   panEnabled = true,
   onBoxSelect,
+  onRevealX,
   onZoomY,
   xAxisLabel = '波长 / 点位',
   yAxisLabel = '强度 / 结果',
   markers = [],
   onSpectrumContext,
   fitContainer = false,
+  captureView = false,
   fractionalX = false,
   leftPadding = 54,
   stretch = false
@@ -159,8 +164,12 @@ export function SpectrumPlot({
     [fractionalX, xStart, xEnd])
   const fractionalY = yEnd - yStart < 4
   const yTickCount = stretch ? Math.max(2, Math.min(5, Math.floor(HEIGHT / 40))) : 5
-  const yTicks = useMemo(() => fractionalY ? fractionalTicks(yStart, yEnd) : integerAxisTicks(yStart, yEnd, yTickCount),
-    [fractionalY, yStart, yEnd, yTickCount])
+  const yTicks = useMemo(() => {
+    if (fractionalY) return fractionalTicks(yStart, yEnd)
+    if (!captureView) return integerAxisTicks(yStart, yEnd, yTickCount)
+    const intervals = Math.max(2, Math.min(4, Math.floor(HEIGHT / 28)))
+    return Array.from({ length: intervals + 1 }, (_, i) => yStart + (yEnd - yStart) * i / intervals)
+  }, [captureView, fractionalY, yStart, yEnd, yTickCount, HEIGHT])
 
   const canvasFrame = useRef<number | null>(null)
   const drawCanvas = useRef<(() => void) | null>(null)
@@ -300,7 +309,7 @@ export function SpectrumPlot({
 
   const pointerDown = (event: PointerEvent<SVGSVGElement>) => {
     if (event.button !== 0) return
-    event.currentTarget.focus()
+    event.currentTarget.focus({ preventScroll: true })
     const position = toSvg(event)
     if (position.x < LEFT || position.x > LEFT + WIDTH || position.y < TOP || position.y > TOP + HEIGHT) return
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -311,12 +320,16 @@ export function SpectrumPlot({
   const pointerUp = (event: PointerEvent<SVGSVGElement>) => {
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId)
-    if (drag && Math.abs(drag.x - drag.startX) > 4 && Math.abs(drag.y - drag.startY) > 4) {
+    if (drag && event.type !== 'pointercancel') {
+      const position = toSvg(event)
+      const x = Math.max(LEFT, Math.min(LEFT + WIDTH, position.x))
+      const y = Math.max(TOP, Math.min(TOP + HEIGHT, position.y))
       const x1 = dataX(drag.startX)
-      const x2 = dataX(drag.x)
+      const x2 = dataX(x)
       const y1 = dataY(drag.startY)
-      const y2 = dataY(drag.y)
-      onBoxSelect({ xMin: Math.min(x1, x2), xMax: Math.max(x1, x2), yMin: Math.min(y1, y2), yMax: Math.max(y1, y2) })
+      const y2 = dataY(y)
+      if (captureView ? Math.abs(x - drag.startX) >= 1 : Math.abs(x - drag.startX) > 4 && Math.abs(y - drag.startY) > 4)
+        onBoxSelect({ xMin: Math.min(x1, x2), xMax: Math.max(x1, x2), yMin: Math.min(y1, y2), yMax: Math.max(y1, y2) })
     }
     setDrag(null)
     setPanAnchor(null)
@@ -343,6 +356,7 @@ export function SpectrumPlot({
     const { datum } = picked
     onCursor(picked)
     if (datum.x < xStart || datum.x > xEnd) {
+      if (onRevealX) return onRevealX(datum.x)
       const half = (xEnd - xStart) / 2
       onBoxSelect({ xMin: datum.x - half, xMax: datum.x + half, yMin: yStart, yMax: yEnd })
     }
@@ -399,8 +413,8 @@ export function SpectrumPlot({
             role={marker.select ? 'button' : undefined} tabIndex={marker.select ? 0 : undefined}
             aria-pressed={marker.select ? marker.selected : undefined}
             aria-label={marker.select ? marker.label : undefined} style={{ pointerEvents: marker.select ? 'auto' : undefined }}
-            onPointerDown={event => { if (marker.select) event.stopPropagation() }}
-            onClick={event => { if (marker.select) { event.stopPropagation(); marker.select() } }}
+            onPointerDown={event => { if (marker.select && (!captureView || tool === 'crosshair')) event.stopPropagation() }}
+            onClick={event => { if (marker.select && (!captureView || tool === 'crosshair')) { event.stopPropagation(); marker.select() } }}
             onKeyDown={event => { if (marker.select && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); marker.select() } }}>
             <title>{marker.label}</title>
             <line x1={plotX(marker.position)} x2={plotX(marker.position)} y1={TOP} y2={TOP + HEIGHT} pointerEvents="none" />
@@ -419,7 +433,7 @@ export function SpectrumPlot({
             x={Math.min(drag.startX, drag.x)}
             y={Math.min(drag.startY, drag.y)}
             width={Math.abs(drag.x - drag.startX)}
-            height={Math.abs(drag.y - drag.startY)}
+            height={captureView ? Math.max(0, plotY(0) - Math.min(drag.startY, drag.y)) : Math.abs(drag.y - drag.startY)}
             className="plot-selection"
           />
         )}
@@ -440,7 +454,7 @@ export function SpectrumPlot({
           textAnchor="end"
           className="plot-label plot-tick-label"
         >
-          {fractionalY ? formatFractionalTick(value) : formatIntegerTick(value)}
+          {fractionalY ? formatFractionalTick(value) : formatIntegerTick(captureView ? roundHalfEven(value) : value)}
         </text>
       ))}
       <text x={LEFT + WIDTH / 2} y={viewHeight - 8} textAnchor="middle" className="plot-label plot-axis-title">

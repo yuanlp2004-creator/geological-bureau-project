@@ -347,6 +347,31 @@ def test_invalid_association_and_serial_turn_gate_create_no_task(tmp_path, failu
     assert len(service.list_tasks()) == before and not service._adapters
 
 
+def test_viewer_indexes_turn_bands_in_saved_order_and_excludes_preheat(tmp_path):
+    from backend.modules.spectrum_viewer import SpectrumViewerService
+    database, method = seed(tmp_path)
+    service = AcquisitionService(database)
+    task = service.create_task(dict(method_id=method, method_version=2, repeat_count=1))
+    sample = finish_repeat(service, task['id'])['samples'][0]
+    warmup = service.create_task(dict(ccd_indices=[0], burn_frame_count=2, dark_frame_count=0,
+                                      pre_excitation_seconds=0, sampling_period_seconds=.01, sample_kind='preheat'))
+    assert finish_repeat(service, warmup['id'])['status'] == 'completed'
+    viewer = SpectrumViewerService(database)
+    records = viewer.list(kind='sample')
+    assert warmup['id'] not in {item['task_id'] for item in records}
+    record, = [item for item in records if item['task_id'] == task['id']]
+    assert record['id'] == f"sample:{sample['id']}" and record['ccd_count'] == 2
+    assert viewer.list(kind='sample', angle_deg=33) == []
+    saved = service.band(sample['id'], include_points=True)
+    for slot, (angle, mode) in enumerate([(17, 'full_interval'), (4, 'averaged')]):
+        assert viewer.list(kind='sample', angle_deg=angle) == [record]
+        assert record['turn_bands'][slot] == dict(angle_deg=angle, turn_index=slot, ccd_index=0, storage_mode=mode)
+        detail = viewer.get(record['id'], ccd=slot)
+        assert detail['ccd']['position'] == slot and detail['angle_deg'] == angle and detail['storage_mode'] == mode
+        assert [point['value'] for point in detail['ccd']['points']] == saved[slot]['mean_points']
+        assert {line['id'] for line in detail['observation_lines']} == {item['id'] for item in task['turns']['plan'][slot]['lines']}
+
+
 def test_single_physical_angle_spans_transport_groups_and_viewer_retains_angles(tmp_path):
     database, method = seed(tmp_path, multiple=False)
     with database.write() as db:

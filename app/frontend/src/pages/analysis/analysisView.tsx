@@ -13,6 +13,10 @@ export type Props = WorkbenchIdentity & {
   canQuality: boolean
   canCurve: boolean
   canPrint: boolean
+  canReadReports: boolean
+  canWriteReports: boolean
+  canExportReports: boolean
+  canReadMethods: boolean
   canSaveMethod?: boolean
   information?: { expanded: boolean; setExpanded: (value: boolean) => void }
   onCurrentRunChange?: (run: AnalysisRun) => void

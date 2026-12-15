@@ -13,6 +13,8 @@ use tauri::{Manager, RunEvent};
 use tauri_plugin_dialog::DialogExt;
 mod open_location;
 mod sidecar;
+mod updater;
+use updater::{check_update, stage_update, finish_update, discard_update, UpdateState};
 use open_location::OpenLocation;
 use sidecar::{retry_backend_start, runtime_config, Sidecar, SidecarState};
 
@@ -201,13 +203,6 @@ fn development_api_base() -> Result<Option<String>, String> {
 }
 
 fn stop_response(response: &str) -> Result<(), String> {
-    #[derive(serde::Deserialize)]
-    struct StopResponse {
-        safe_to_exit: bool,
-        #[serde(default)]
-        errors: Vec<serde_json::Value>,
-    }
-
     let (headers, body) = response.split_once("\r\n\r\n").ok_or("设备停止响应不完整")?;
     let mut lines = headers.lines();
     let mut status = lines.next().unwrap_or("").split_ascii_whitespace();
@@ -218,6 +213,16 @@ fn stop_response(response: &str) -> Result<(), String> {
         if key.eq_ignore_ascii_case("content-length") && value.trim().parse::<usize>() != Ok(body.len()) {
             return Err("设备停止响应不完整".into());
         }
+    }
+    validate_stop_confirmation(body)
+}
+
+fn validate_stop_confirmation(body: &str) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct StopResponse {
+        safe_to_exit: bool,
+        #[serde(default)]
+        errors: Vec<serde_json::Value>,
     }
     let result: StopResponse = serde_json::from_str(body).map_err(|_| "设备停止响应无效")?;
     if result.safe_to_exit && result.errors.is_empty() {
@@ -285,7 +290,10 @@ fn main() {
     tauri::Builder::default()
         .manage(SidecarState(Mutex::new(Sidecar::new(development_api_base))))
         .manage(Mutex::new(ExitState::default()))
-        .invoke_handler(tauri::generate_handler![runtime_config, retry_backend_start, save_export_file, select_backup_directory, select_legacy_directory, select_legacy_files, select_sample_file])
+        .manage(UpdateState::default())
+        .invoke_handler(tauri::generate_handler![runtime_config, retry_backend_start, save_export_file, select_backup_directory, select_legacy_directory, select_legacy_files, select_sample_file,
+            check_update, stage_update, finish_update, discard_update])
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

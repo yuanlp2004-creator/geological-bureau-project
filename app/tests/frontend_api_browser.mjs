@@ -144,6 +144,8 @@ try {
     await page.getByTestId('workspace').waitFor()
     const { checkAnalysisOptions } = await import('./analysis_options_workflow.mjs')
     await checkAnalysisOptions(page, checks, analysisFixture)
+    const { checkAnalysisQualityDialog } = await import('./analysis_quality_dialog_workflow.mjs')
+    await checkAnalysisQualityDialog(page, checks, analysisFixture)
   }
 
   const history = await page.evaluate(async () => {
@@ -282,9 +284,21 @@ try {
     const { checkSerialProfiles } = await import('./serial_device_workflow.mjs')
     await checkSerialProfiles(page, { checks }, output)
   }
+  if (process.argv.includes('--capture-continuation')) {
+    const { checkCaptureContinuation } = await import('./capture_continuation_workflow.mjs')
+    const { checkPreliminaryContinuation } = await import('./preliminary_continuation_workflow.mjs')
+    const { checkSampleWorkbenchParity } = await import('./sample_workbench_parity.mjs')
+    await checkCaptureContinuation(page, checks, output)
+    await checkPreliminaryContinuation(page, checks)
+    await checkSampleWorkbenchParity(page, checks, output)
+  }
   if (process.argv.includes('--settings-cleanup')) {
     const { checkSettingsCleanup } = await import('./settings_cleanup_workflow.mjs')
     await checkSettingsCleanup(page, { checks, layouts: [] }, output)
+  }
+  if (process.argv.includes('--turn-replay')) {
+    const { checkTurnReplay } = await import('./turn_replay_workflow.mjs')
+    await checkTurnReplay(page, checks, output)
   }
   if (process.argv.includes('--continuous-capture') || process.argv.includes('--mercury-positioning')) {
     const { checkPreliminaryContinuousCapture } = await import('./continuous_capture_workflow.mjs')

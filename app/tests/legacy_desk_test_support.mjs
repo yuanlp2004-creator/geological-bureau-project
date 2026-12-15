@@ -151,7 +151,12 @@ export async function openViewerPlotMenu(scope) {
   return menu
 }
 
-export async function openViewerPlotAction(scope, name) {
-  const menu = await openViewerPlotMenu(scope)
-  await menu.getByRole('menuitem', { name, exact: true }).click()
+export async function assertViewerPlotMenu(menu, withPointDetails = false) {
+  const groups = await menu.getByRole('group').evaluateAll(nodes => nodes.map(node =>
+    [...node.querySelectorAll('button')].map(button => button.querySelector('span:nth-child(2)').textContent)))
+  assert.deepEqual(groups, [
+    ['上一 CCD', '下一 CCD'],
+    ['横向放大', '横向缩小', '纵向放大', '纵向缩小'],
+    withPointDetails ? ['固定视图', '显示分时'] : ['固定视图'],
+  ])
 }

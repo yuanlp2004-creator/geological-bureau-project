@@ -16,6 +16,7 @@ from unittest.mock import Mock
 import httpx
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.config import AppConfig
 from backend.db import Database
 from backend.main import create_app
@@ -38,6 +39,33 @@ def starting_marker(state_dir: Path):
 
 def state(state_dir: Path) -> str:
     return json.loads((state_dir / MARKER_NAME).read_text(encoding="utf-8"))["state"]
+
+
+def test_install_requires_matching_authorized_idle_sidecar(tmp_path, monkeypatch):
+    starting_marker(tmp_path)
+    recovery = SidecarRecovery(tmp_path, GENERATION, reconcile=False)
+    runtime = Runtime(AppConfig(data_dir=tmp_path), sidecar_recovery=recovery, process_key=KEY)
+    url = f"/api/v1/devices/prepare-update?version={__version__}"
+    with TestClient(create_app(runtime=runtime), headers={"X-GeoSpectrum-Process-Key": KEY}) as client:
+        assert client.post(url).status_code == 401
+        creds = {"username": "operator", "password": "correct-horse"}
+        client.post("/api/v1/auth/bootstrap", json=creds).raise_for_status()
+        auth = client.post("/api/v1/auth/login", json=creds).raise_for_status().json()
+        client.headers["Authorization"] = f"Bearer {auth['access_token']}"
+        assert client.post(url + "9").status_code == 403
+        assert recovery.begin_request()
+        assert not client.post(url).raise_for_status().json()["safe_to_exit"]
+        recovery.end_request()
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime.acquisition_service(), "capture_is_active", lambda: True)
+            assert not client.post(url).raise_for_status().json()["safe_to_exit"]
+        assert not runtime.device_exit_gate.is_set()
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime, "shutdown", lambda: [{"message": "未确认停机"}])
+            assert not client.post(url).raise_for_status().json()["safe_to_exit"]
+        assert client.post(url).raise_for_status().json()["safe_to_exit"]
+        assert runtime.device_exit_gate.is_set()
+        assert client.post("/api/v1/auth/login", json=creds).status_code == 409
 
 
 def test_recovery_leaves_safe_waiting_points_and_ends_lost_sessions(tmp_path):

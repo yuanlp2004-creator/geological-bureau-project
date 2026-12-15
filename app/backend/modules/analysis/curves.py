@@ -14,6 +14,7 @@ from .algorithms import fit_curve, evaluate_curve, FIT_MODES, COORDINATE_TYPES
 from .repository import AnalysisRepository
 from .control_adaptation import adapt_control
 from .legacy_curves import evaluate_legacy_standard, legacy_curve_chart
+from .curve_range import curve_range_status
 
 
 def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
@@ -262,7 +263,8 @@ class CurveService:
                 except (AnalysisError, ArithmeticError):
                     pass
             rows.append({"sample_name": group["sample_name"], "intensity": intensity,
-                         "calculated_value": calculated, "management_sample": group.get("management_sample", False)})
+                         "calculated_value": calculated, "management_sample": group.get("management_sample", False),
+                         **curve_range_status(fit, intensity, coordinate, calculated)})
         return rows
 
     @classmethod
@@ -614,7 +616,12 @@ class CurveService:
             sample_meta: dict[int, dict[str, Any]] = {}
             line_by_id = {str(line["id"]): line for line in lines}
             for line_id, snapshot_id in active.items():
-                curve_points = json.loads(db.execute('SELECT points_json FROM analysis_curve_snapshots WHERE id=?', (snapshot_id,)).fetchone()[0])
+                snapshot = db.execute(
+                    'SELECT points_json, fit_json, coordinate_type FROM analysis_curve_snapshots WHERE id=?',
+                    (snapshot_id,),
+                ).fetchone()
+                curve_points = json.loads(snapshot['points_json'])
+                fit = json.loads(snapshot['fit_json'])
                 valid_contents = sorted(float(point['standard_value']) for point in curve_points if point.get('adjusted_intensity') is not None)
                 switch_content = sum(valid_contents[-2:]) / 2 if valid_contents else 0
                 for row in db.execute(
@@ -640,6 +647,7 @@ class CurveService:
                             "unit": line.get("unit", ""),
                             "decimal_places": line.get("decimal_places", 2),
                             "intensity": float(row["intensity"]),
+                            **curve_range_status(fit, row["intensity"], snapshot["coordinate_type"], row["calculated_value"]),
                             "valid_range_min": float(line.get("valid_range_min", 0)),
                             "valid_range_max": float(line.get("valid_range_max", 9_999_999)),
                             "line_order": int(line.get("order", 0)),

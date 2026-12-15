@@ -8,9 +8,10 @@ import pytest
 from backend.db import Database, utc_now
 from backend.modules.acquisition import AcquisitionError, AcquisitionService
 from backend.modules.acquisition import service as acquisition_service
+from backend.modules.acquisition.observations import CaptureObservation
 from backend.modules.acquisition.monitoring import evaluate_event_monitoring, format_anomaly_summary, normalize_thresholds
 from backend.modules.devices import AcqSimulatorAdapter
-from tests.test_legacy_serial_acquisition import Wire, serial_profile, transfer, wait_for, wire_factory
+from tests.test_legacy_serial_acquisition import Wire, serial_profile, serial_wires, transfer, wait_for, wire_factory
 from tests.test_continuous_capture_motor import CheckedWire, bind, motor_server
 from tests.test_methods import method_client
 from tests.test_sample_turn_integration import seed
@@ -109,6 +110,27 @@ def deterministic_capture(monkeypatch, *, persistent=False, incomplete=False):
 
 def task_for(service, method, **options):
     return service.create_task({'method_id': method, 'method_version': 2, 'repeat_count': 1, **options})
+
+
+@pytest.mark.parametrize('multiple', [False, True], ids=['fixed', 'multiple'])
+def test_completed_mean_exposure_uses_only_the_accepted_attempt(tmp_path, monkeypatch, multiple):
+    database, method = seed(tmp_path, multiple=multiple)
+    deterministic_capture(monkeypatch)
+    service = AcquisitionService(database)
+    task = task_for(service, method, anomaly_policy='stop', retry_limit=1)
+    done = advance(service, service.start(task['id']))
+    assert done['status'] == 'completed'
+    sample = done['samples'][0]
+    turn = next(t for t in done['turns']['plan'] if t['monitoring']['baseline'])
+    index = turn['turn_index']
+    band = service.band(sample['id'], include_points=True)[index]
+    assert band['storage_mode'] == 'averaged' and band['can_adjust_exposure']
+    evidence = service.frames(task['id'], turn_index=index, ccd_index=0, evidence=True, phase='burn', include_points=True)
+    assert {(f['attempt'], f['accepted'], f['points'][0]) for f in evidence} == {(0, 0, 3), (1, 1, 180)}
+    with database.read() as db:
+        result = CaptureObservation(service, db, task['id'], index).exposed_band(0, 0, (1, 1))
+        assert (result['sample_id'], result['turn_index'], result['ccd_index']) == (sample['id'], index, 0)
+        assert result['points'] == [16000] * 2048
 
 
 @pytest.mark.parametrize('multiple', [False, True], ids=['fixed', 'multiple'])

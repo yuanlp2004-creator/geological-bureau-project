@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 # Recognized only when reading defaults saved by earlier versions.
@@ -45,3 +46,23 @@ class SystemPrinters:
     def dispatch_pdf(pdf_path: Path, printer_name: str, settings: dict | None = None) -> dict:
         from .windows import print_pdf
         return print_pdf(pdf_path, printer_name, settings or {})
+
+
+def output_spectrum(content: bytes, printer: str | None) -> str:
+    """Only dispatch a server-rendered spectrum after explicit printer selection."""
+    if printer is None:
+        return 'pdf'
+    backend = SystemPrinters()
+    try:
+        if not any(item['name'] == printer for item in backend.printers()):
+            return 'printer_not_found'
+        with TemporaryDirectory(prefix='geospectrum-print-', ignore_cleanup_errors=True) as directory:
+            file = Path(directory) / 'CCD.pdf'
+            file.write_bytes(content)
+            backend.dispatch_pdf(file, printer)
+        return 'queued'
+    except PrintCancelled:
+        return 'cancelled'
+    except Exception:
+        # Driver exceptions can include paths or printer details. Report only the outcome to the client.
+        return 'failed'

@@ -23,19 +23,21 @@ function currentEntries(records: SpectrumSampleNumbers['records']): AnalysisSamp
   return entries
 }
 
-export function SpectrumSampleNumbersDialog({ token, group, mode = 'edit', canUseFiles = false, onSaved, onClose }: {
+export function SpectrumSampleNumbersDialog({ token, group, mode = 'edit', canUseFiles = false, initialSnapshot, onSaved, onClose }: {
   token: string
   group: string
+  initialSnapshot?: SpectrumSampleNumbers
   canUseFiles?: boolean
   mode?: 'edit' | 'clear'
   onSaved: (snapshot: SpectrumSampleNumbers) => void
   onClose: () => void
 }) {
-  const [snapshot, setSnapshot] = useState<SpectrumSampleNumbers | null>(null)
+  const [snapshot, setSnapshot] = useState<SpectrumSampleNumbers | null>(initialSnapshot ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    if (initialSnapshot) { setSnapshot(initialSnapshot); return }
     const controller = new AbortController()
     setSnapshot(null)
     setError('')
@@ -43,7 +45,7 @@ export function SpectrumSampleNumbersDialog({ token, group, mode = 'edit', canUs
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '无法读取样号')
     })
     return () => controller.abort()
-  }, [token, group])
+  }, [token, group, initialSnapshot])
 
   const save = async (entries: AnalysisSampleNumber[], importedFile = false) => {
     if (!snapshot || busy) return false

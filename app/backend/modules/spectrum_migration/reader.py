@@ -50,7 +50,11 @@ class SpectrumAccessReader:
             if manifest.get("format_version") != 2:
                 raise LegacyMigrationError("legacy_reader_version_invalid", "旧谱分块读取器输出版本不兼容")
 
-            tables: dict[str, list[dict[str, Any]]] = {}
+            # rows.jsonl cannot distinguish an empty CCD_BAND from a missing table.
+            # Keep only tables the Jet reader actually reported as empty.
+            tables: dict[str, list[dict[str, Any]]] = {
+                name: [] for name, count in manifest.get("table_counts", {}).items() if count == 0
+            }
             rows_path = (output / str(manifest.get("rows_file", ""))).resolve()
             if output.resolve() not in rows_path.parents or not rows_path.is_file():
                 raise LegacyMigrationError("legacy_reader_output_invalid", "旧谱分块读取器缺少行清单")

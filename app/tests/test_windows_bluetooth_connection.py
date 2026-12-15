@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.modules.devices import DeviceError, DeviceService
 from backend.modules.devices import ports, serial_acq
 from tests.test_s11_devices import device_client
-from tests.test_legacy_serial_acquisition import database, wire_factory, Wire, transfer, wait_for
+from tests.test_legacy_serial_acquisition import database, serial_wires, wire_factory, Wire, transfer, wait_for
 
 
 def info(device, description='', hwid='', manufacturer=None):

@@ -136,6 +136,11 @@ def test_s11_api_debug_is_audited_and_does_not_create_records(device_client) -> 
     assert len(started.json()["event"]["ccds"]) == 5
     stepped = client.post("/api/v1/devices/debug/step", headers=headers)
     assert stepped.status_code == 200
+    initial, following = started.json()["event"], stepped.json()["event"]
+    assert initial["details"]["signal_profile"] == "alignment-0"
+    assert initial["details"]["source_sha256"].startswith("1225cf66d")
+    assert initial["details"]["simulated_points_sha256"] != following["details"]["simulated_points_sha256"]
+    assert all(a["points"] != b["points"] for a, b in zip(initial["ccds"], following["ccds"]))
     stopped = client.post("/api/v1/devices/debug/stop", headers=headers)
     assert stopped.status_code == 200
     with runtime.database.read() as db:
@@ -186,6 +191,9 @@ def test_debug_angle_switch_before_and_during_observation(device_client, monkeyp
     frame = client.post("/api/v1/devices/debug/step", headers=headers).json()
     assert frame["session_id"] == started["session_id"]
     assert frame["event"]["ccds"] and frame["event"]["details"]["angle_deg"] == 4
+    assert started["event"]["details"]["signal_profile"] == "alignment-0"
+    assert frame["event"]["details"]["signal_profile"] == "alignment-1"
+    assert frame["event"]["ccds"][0]["peak_position"] != started["event"]["ccds"][0]["peak_position"]
     assert client.get(url, headers=headers).json()["current_angle_deg"] == 4
     assert client.post("/api/v1/devices/disconnect", headers=headers).is_success
     assert client.get(url, headers=headers).json()["current_angle_deg"] is None

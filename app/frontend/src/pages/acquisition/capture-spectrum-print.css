@@ -1,0 +1,9 @@
+:root .app-shell .viewer-operation-dialog:has(.capture-spectrum-print) {
+  width: min(510px, calc(100vw - 32px));
+}
+:root .app-shell .capture-spectrum-print p { color: var(--muted); overflow-wrap: anywhere; margin: 0 0 14px; }
+:root .app-shell .capture-spectrum-print p[role="alert"] { color: var(--danger, #b83a31); }
+:root .app-shell .capture-spectrum-print .viewer-dialog-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root .app-shell .capture-spectrum-print .viewer-dialog-fields label:last-child { grid-column: 1 / -1; }
+:root .app-shell .capture-spectrum-print .viewer-dialog-actions { justify-content: flex-end; }
+:root .app-shell .capture-spectrum-print .viewer-dialog-actions button:first-child { margin-right: auto; }

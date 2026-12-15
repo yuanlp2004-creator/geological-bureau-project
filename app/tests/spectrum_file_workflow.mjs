@@ -3,8 +3,127 @@ import { createHash } from 'node:crypto'
 import { copyFile, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
 import { openViewerFiles, selectViewerFile, setViewerDisplayMode, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
+
+async function checkConcentrationPreview(page, viewer, method, line) {
+  const viewport = page.viewportSize()
+  const theme = await page.locator('html').getAttribute('data-theme')
+  const records = viewer.locator('.spectrum-record-row')
+  const toggle = records.nth(1).getByRole('button', { name: /元素浓度/ })
+  const panel = viewer.getByRole('region', { name: /估算浓度/ })
+  const refresh = page.getByRole('button', { name: '刷新', exact: true })
+  const url = '**/api/v1/spectra/*/concentrations'
+  const base = { element: 'Cu', wavelength_nm: 324.754, unit: 'ug/g', decimal_places: 2, concentration: 4, peak_found: true }
+  const preview = (...rows) => ({ json: { method_name: '预览验证', method_version: 2,
+    rows: rows.map((row, index) => ({ ...base, line_id: String(index), ...row })) } })
+  const stale = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  let requests = 0
+  await page.route(url, async route => {
+    switch (++requests) {
+      case 1: return route.fulfill({ status: 503, json: { detail: { message: '暂时无法载入曲线' } } })
+      case 2: return route.fulfill(preview(
+        {},
+        { element: 'Fe', wavelength_nm: 248.327, concentration: 99, range_status: 'above', range_limited: true,
+          quantitative_signal: 120, range_min: 0, range_max: 100, code: 'analysis_curve_out_of_range' },
+        { element: 'Fe', wavelength_nm: 259.94, range_status: 'below', range_limited: true, code: 'analysis_curve_out_of_range' },
+        { element: 'Zn', content_status: 'above', range_status: 'within', code: 'analysis_content_out_of_range' },
+        { element: 'Ni', content_status: 'below', code: 'analysis_content_out_of_range' },
+        { element: 'Mn', peak_found: false, concentration: null, message: '未达到方法阈值' },
+        { element: 'Pb', code: 'analysis_internal_standard_missing', concentration: null, message: '内标净强度不足' },
+        { element: 'Ag', code: 'analysis_curve_points_insufficient', concentration: null, message: '有效的标准点不足' },
+      ))
+      case 3:
+        await stale.promise
+        try { await route.fulfill(preview({ concentration: 88 })) } finally { released.resolve() }
+        break
+      default: return route.fulfill(preview({ concentration: 8 }))
+    }
+  })
+  try {
+    await page.setViewportSize({ width: 1060, height: 680 })
+    await toggle.click()
+    await panel.getByText('请求失败').waitFor()
+    assert.match(await panel.getByRole('status').getAttribute('title'), /暂时无法载入曲线.*刷新/)
+    await refresh.click()
+    await panel.getByText('标准点不足').waitFor()
+    assert.equal(await records.first().getAttribute('aria-selected'), 'true')
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+    const lines = panel.getByRole('listitem')
+    assert.deepEqual(await lines.allTextContents(), [
+      'Cu4.00 ug/g', 'Fe 248.327 nm信号高于上限（封顶）', 'Fe 259.94 nm信号低于下限（限低）',
+      'Zn4.00 ug/g含量高于上限', 'Ni4.00 ug/g含量低于下限', 'Mn未检出峰', 'Pb内标无效', 'Ag标准点不足',
+    ])
+    assert.match(await lines.nth(1).getAttribute('title'), /定量信号 120.*范围 0 – 100.*按旧版规则封顶的兼容值 99\.00 ug\/g，仅供参考/s)
+    assert.match(await lines.nth(2).getAttribute('title'), /按旧版规则限低的兼容值 4\.00 ug\/g/)
+    assert.match(await lines.nth(5).getAttribute('aria-label'), /未达到方法阈值/)
+    assert.match(await lines.nth(6).getAttribute('title'), /内标净强度不足/)
+    for (const size of [{ width: 1060, height: 680 }, { width: 1440, height: 900 }]) {
+      await page.setViewportSize(size)
+      await setWorkspaceTheme(page, size.width === 1060 ? 'light' : 'dark')
+      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+      assert.equal(await panel.evaluate(node => new Set([node, node.querySelector('.spectrum-concentration-warning'),
+        node.querySelector('.spectrum-concentration-error')].map(el => getComputedStyle(el).color)).size), 3)
+      assert.ok(await toggle.evaluate(node => {
+        const rect = node.getBoundingClientRect(), icon = node.querySelector('svg').getBoundingClientRect()
+        return icon.width > 0 && Math.abs(icon.left + icon.right - rect.left - rect.right) < 2
+      }))
+      if (process.env.API_BROWSER_OUTPUT) await viewer.locator('.spectrum-records').screenshot({
+        path: path.join(process.env.API_BROWSER_OUTPUT, `concentration-mock-${size.width}.png`),
+      })
+    }
+    const pending = page.waitForRequest(url)
+    await refresh.click()
+    await pending
+    await panel.getByRole('status', { name: '正在计算浓度' }).waitFor()
+    await refresh.click()
+    await panel.getByText('8.00 ug/g').waitFor()
+    stale.resolve()
+    await released.promise
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await panel.textContent(), 'Cu8.00 ug/g')
+    assert.equal(requests, 4)
+    await toggle.click()
+    assert.equal(await panel.count(), 0)
+  } finally {
+    stale.resolve()
+    await page.unroute(url)
+    await setWorkspaceTheme(page, theme)
+    await page.setViewportSize(viewport)
+  }
+  const reply = page.waitForResponse(url)
+  await toggle.click()
+  const real = await reply
+  const body = await real.json()
+  assert.equal(real.status(), 200)
+  assert.equal(body.rows[0].code, 'analysis_frame_peak_missing')
+  await panel.getByText('未检出峰').waitFor()
+  const reason = await panel.getByRole('listitem').getAttribute('title')
+  assert.ok(reason.includes(body.method_name) && reason.includes(body.rows[0].message))
+  if (process.env.API_BROWSER_OUTPUT) await viewer.locator('.spectrum-records').screenshot({
+    path: path.join(process.env.API_BROWSER_OUTPUT, 'concentration-real-cdt.png'),
+  })
+  const group = await viewer.getAttribute('data-file-group')
+  const switchMethod = async id => {
+    await page.getByRole('button', { name: '切换当前方法' }).click()
+    await page.getByLabel('选择要打开的方法').selectOption(String(id))
+    await page.getByRole('button', { name: '打开所选方法' }).click()
+    await page.locator('.method-open-dialog').waitFor({ state: 'detached' })
+    await waitForSpectrumInk(viewer)
+    assert.equal(await panel.count(), 0)
+  }
+  const other = await call(page, '/api/v1/methods', { name: '谱图预览切换验证' })
+  await call(page, `/api/v1/methods/${other.id}/lines`, { ...line, element: 'Zn' })
+  await call(page, `/api/v1/methods/${other.id}/publish`, {})
+  await switchMethod(other.id)
+  await selectViewerFile(viewer, group)
+  await waitForSpectrumInk(viewer)
+  await toggle.click()
+  await panel.getByText('Zn', { exact: true }).waitFor()
+  assert.ok((await panel.getByRole('listitem').getAttribute('title')).includes(other.name))
+  await switchMethod(method.id)
+}
 
 export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   const method = await call(page, '/api/v1/methods', { name: '谱文件流程验证' })
@@ -148,6 +267,11 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   assert.equal(await viewer.getAttribute('data-source-sha'), prior.source_sha256)
   assert.equal(await canvas.getAttribute('data-x-end'), zoom)
   checks.push('file selection and settled zoom restore after leaving and reentering the viewer')
+
+  await checkConcentrationPreview(page, viewer, method, line)
+  await waitForSpectrumInk(viewer, { id: `raw:${prior.record_ids[0]}` })
+  checks.push('concentration preview distinguishes signal and content limits, preserves selection and retries without stale results')
+  checks.push('real CDT reports missing peak with reason and reopens with the newly selected method after a switch')
 
   const showPrintSettings = async activePage => {
     await setViewerDisplayMode(activePage.getByTestId('spectrum-viewer-page'), 'single')

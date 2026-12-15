@@ -35,17 +35,69 @@ export async function checkAnalysisOptions(page, checks, fixture) {
   const goAnalysis = () => navigate(page, 'analysis-tests', '样品分析', '.analysis-page')
   const host = page.locator('.analysis-page')
   const plot = host.locator('.analysis-desk-spectrum')
-  const setup = page.getByRole('dialog', { name: '分析设置', exact: true })
-  const form = setup.locator('.analysis-create')
+  const setup = page.getByRole('dialog', { name: '选择谱图', exact: true })
+  const form = setup.locator('form.analysis-spectrum-picker')
   async function action(name) {
     await waitForSpectrumInk(plot)
     await plot.locator('svg.spectrum-plot > .plot-background').click({ button: 'right', position: { x: 10, y: 35 } })
     await page.getByRole('menu', { name: '谱图菜单', exact: true }).getByRole('menuitem', { name: '分析操作', exact: true }).click()
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
-  async function showCreateForm() {
-    const disclosure = setup.getByRole('button', { name: '建立分析运行', exact: true })
-    if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click()
+  const openPicker = () => host.getByRole('button', { name: '选择谱图', exact: true }).click()
+
+  async function checkReport(runId) {
+    const print = page.getByRole('dialog', { name: '打印报告', exact: true })
+    const close = () => print.getByRole('button', { name: '取消' }).click()
+    const before = await call(page, '/api/v1/reports')
+    const detail = () => call(page, `/api/v1/analyses/runs/${runId}`)
+    const initial = await detail()
+    const next = host.getByRole('button', { name: '下一谱线', exact: true })
+    const mergeUrl = '**/api/v1/analyses/runs/' + runId + '/results/merge'
+    await page.route(mergeUrl, route => route.fulfill({ status: 409, json: {
+      detail: { code: 'analysis_merge_qc_stale', message: '请复核本次合并' }
+    } }), { times: 1 })
+    await next.click()
+    await page.getByText(/请复核本次合并/).first().waitFor()
+    assert.equal(await print.count(), 0)
+    assert.equal((await detail()).curves.merges.length, initial.curves.merges.length)
+    await next.click()
+    await print.waitFor()
+    assert.equal(await host.locator('.analysis-inline-review').count(), 0)
+    assert.ok(await print.getByRole('checkbox', { name: '打印报告', exact: true }).isChecked())
+    assert.ok(await print.getByLabel('保存报告', { exact: true }).isChecked())
+    assert.match(await print.getByLabel('报告编号').inputValue(), /_\d{8}_\d{4}$/)
+    const merged = await detail()
+    assert.equal(merged.curves.merges.length, initial.curves.merges.length + 1)
+    const saved = merged.curves.merges.at(-1)
+    assert.ok(saved.results.length > 0)
+    await close()
+    assert.equal((await call(page, '/api/v1/reports')).length, before.length)
+    await action('合并记录')
+    const history = page.getByRole('dialog', { name: '合并记录' })
+    assert.ok((await history.getByRole('table').innerText()).includes(saved.results[0].sample_name))
+    await history.getByRole('button', { name: '关闭合并记录' }).click()
+    await action('打印报告')
+    await print.getByRole('checkbox', { name: '打印报告', exact: true }).uncheck()
+    const number = 'QA-ANALYSIS-REPORT'
+    await print.getByLabel('报告编号').fill(number)
+    await print.getByRole('button', { name: '确定', exact: true }).click()
+    const preview = page.getByRole('dialog', { name: /QA-ANALYSIS-REPORT.*报告预览/ })
+    await preview.waitFor()
+    const downloading = page.waitForEvent('download')
+    await preview.getByRole('button', { name: '确认并保存', exact: true }).click()
+    const download = await downloading
+    assert.equal(await download.failure(), null)
+    const { readFile } = await import('node:fs/promises')
+    assert.equal((await readFile(await download.path())).subarray(0, 5).toString(), '%PDF-')
+    await preview.waitFor({ state: 'hidden' })
+    const report = (await call(page, '/api/v1/reports')).find(row => row.report_number === number)
+    assert.ok(['confirmed', 'published'].includes(report.status))
+    assert.deepEqual(report.source_run_ids, [runId])
+    const model = (await call(page, '/api/v1/reports/' + report.id)).model
+    assert.equal(model.runs[0].merge_snapshot_id, saved.id)
+    assert.equal(model.runs[0].qc_snapshot_id, merged.quality.latest_snapshot.id)
+    assert.equal((await detail()).curves.merges.length, merged.curves.merges.length)
+    checks.push('合并失败保留曲线，完成直达打印报告，取消不写报告，合并历史可查，确认保存 PDF 引用同一质控与合并版本')
   }
 
   await page.route(optionsUrl, routeOptions)
@@ -67,7 +119,10 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await action('曲线与分析结果')
     await host.getByRole('heading', { name: '标准曲线', exact: true }).waitFor()
     assert.equal(requests, 0, 'opening existing analysis and curves does not read candidates')
-    await host.locator('.analysis-inline-review-header').getByRole('button', { name: '关闭', exact: true }).click()
+    assert.equal(await host.getByRole('dialog', { name: '数据检查' }).count(), 0)
+    assert.equal(await host.locator('.analysis-review-qc,.analysis-sidebar').count(), 0)
+    await checkReport(fixture.run_id)
+    assert.equal(await plot.count(), 1, 'closing the results must leave just one interactive spectrum desk')
     checks.push('已有分析批次、谱图和标准曲线正常显示，全程无分析候选请求')
 
     const groupedDetailsUrl = '**/api/v1/analyses/runs/' + fixture.grouped_run_id
@@ -98,35 +153,41 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     checks.push('closing a batch discards its late response and leaves another batch selectable')
 
     const firstRequest = holdOptions()
-    await action('建立分析运行')
+    await action('选择谱图')
     await firstRequest
-    await showCreateForm()
     await setup.getByRole('status').filter({ hasText: '正在读取分析选项' }).waitFor()
     assert.equal(requests, 1, 'opening the disclosed form joins the pending setup request')
     releaseHeld()
     const error = setup.getByRole('alert').filter({ hasText: '第一次读取候选失败' })
     await error.getByRole('button', { name: '重新读取分析选项' }).click()
+    assert.equal(await host.getByRole('dialog', { name: '分析设置' }).count(), 0)
+    assert.equal(await setup.locator('.analysis-run-list').count(), 0)
     await form.getByLabel('批次名称').fill('候选按需读取验证')
-    const sample = form.locator('.analysis-sample-groups label').filter({ hasText: source.sample_name }).first()
+    const task = form.locator('.analysis-task-check').filter({ hasText: '管理重复组' })
+    await task.locator('input').check()
+    assert.equal(await form.locator('.analysis-sample-check input:checked').count(), 2)
+    await form.getByRole('button', { name: '清空选择' }).click()
+    const sample = form.locator(`.analysis-sample-check[data-sample-id="${source.id}"]`)
     await sample.locator('input').check()
     await form.getByLabel('计算模式').selectOption('legacy_2_0_2')
     await form.getByRole('checkbox', { name: /逐谱线慢进/ }).uncheck()
     assert.equal(requests, 2)
 
-    await setup.getByRole('button', { name: '关闭分析设置' }).click()
-    await action('建立分析运行')
-    await showCreateForm()
+    await setup.getByRole('button', { name: '关闭选择谱图' }).click()
+    await openPicker()
     assert.equal(await form.getByLabel('批次名称').inputValue(), '候选按需读取验证')
     assert.ok(await sample.locator('input').isChecked())
     const createdResponse = page.waitForResponse(item => item.url().endsWith('/api/v1/analyses/runs') && item.request().method() === 'POST')
-    await form.getByRole('button', { name: '建立并锁定输入' }).click()
+    await form.getByRole('button', { name: '打开谱图' }).click()
     const response = await createdResponse
     assert.equal(response.status(), 201, await response.text())
     const created = await response.json()
     assert.equal(created.samples[0].acquisition_sample_id, source.id)
     assert.equal(created.slow_mode, false)
+    await setup.waitFor({ state: 'hidden' })
+    await waitForSpectrumInk(plot)
     assert.equal(requests, 3, 'reopening setup refreshes candidates without replacing the draft')
-    checks.push('分析设置按需加载、候选失败可直接重试，重开设置保留草稿并用实际接口创建批次')
+    checks.push('选谱按需读取、失败可重试，整组选择重复记录，重开保留草稿并用实际接口创建批次')
 
     await page.reload()
     await page.getByTestId('workspace').waitFor()
@@ -151,8 +212,10 @@ export async function checkAnalysisOptions(page, checks, fixture) {
 
     await host.locator('.analysis-inline-review-header').getByRole('button', { name: '关闭', exact: true }).click()
     const leavingRequest = holdOptions()
-    await action('建立分析运行')
+    await openPicker()
     await leavingRequest
+    await form.getByLabel('批次名称').fill('跨页保留')
+    await sample.locator('input').check()
     assert.equal(requests, 5)
     // Change the workbench route while the settings dialog owns focus.
     await page.locator('[data-navigation-group="workspace"]').evaluate(button => button.click())
@@ -162,16 +225,17 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await trigger.press('ArrowRight')
     await page.getByRole('menuitem', { name: '样品分析' }).click()
     await setup.waitFor()
-    await showCreateForm()
     await form.getByLabel('批次名称').waitFor()
+    assert.equal(await form.getByLabel('批次名称').inputValue(), '跨页保留')
+    assert.ok(await sample.locator('input').isChecked())
     assert.equal(requests, 6, 'restored settings need their own candidates')
     const obsoleteResponse = page.waitForResponse(item => optionsUrl(new URL(item.url())) && item.status() === 422)
     releaseHeld()
     await obsoleteResponse
     assert.equal(await setup.getByRole('alert').count(), 0)
     assert.equal(await form.getByLabel('批次名称').isVisible(), true)
-    await setup.getByRole('button', { name: '关闭分析设置' }).click()
-    checks.push('离开再返回可恢复分析设置，前次访问迟到的候选失败不覆盖当前状态')
+    await setup.getByRole('button', { name: '关闭选择谱图' }).click()
+    checks.push('离开再返回可恢复选谱内容，前次访问迟到的候选失败不覆盖当前状态')
 
     const capabilitiesUrl = '**/api/v1/capabilities'
     const runsUrl = '**/api/v1/analyses/runs'
@@ -186,13 +250,34 @@ export async function checkAnalysisOptions(page, checks, fixture) {
       await page.reload()
       await page.getByTestId('workspace').waitFor()
       await goAnalysis()
-      await host.locator('.analysis-inline-review .analysis-create').getByLabel('批次名称').waitFor()
+      await form.getByLabel('批次名称').waitFor()
       assert.equal(requests, 7, 'the expanded form in an empty review asks for its candidates')
-      checks.push('批次为空并直接进入复核时，默认展开的创建表单正常加载候选')
+      checks.push('批次为空并直接进入复核时，直接显示选择谱图窗口')
     } finally {
       await page.unroute(capabilitiesUrl, navigateDirectlyToCurve)
       await page.unroute(runsUrl, showEmptyRuns)
     }
+
+    const failRuns = route => route.fulfill({ status: 409, json: { detail: {
+      code: 'analysis_snapshot_band_mismatch', message: '历史分析谱带与原始采集记录不一致'
+    } } })
+    await page.route(runsUrl, failRuns)
+    try {
+      await page.reload()
+      await page.getByTestId('workspace').waitFor()
+      await goAnalysis()
+      await host.getByRole('button', { name: '重新读取分析批次' }).waitFor()
+      await plot.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: '选择谱图', exact: true }).click()
+      await setup.getByText(/无法读取分析批次/).waitFor()
+      assert.equal(await setup.getByText(/正在读取分析选项/).count(), 0)
+    } finally {
+      await page.unroute(runsUrl, failRuns)
+    }
+    await setup.getByRole('button', { name: '重新读取分析批次' }).click()
+    await batch.locator(`option[value="${created.id}"]`).waitFor({ state: 'attached' })
+    await form.getByLabel('批次名称').waitFor()
+    checks.push('批次读取失败时选谱窗口可重试，恢复批次和选谱表单')
   } finally {
     releaseHeld?.()
     await page.unroute(optionsUrl, routeOptions)

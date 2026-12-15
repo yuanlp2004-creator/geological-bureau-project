@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { call, navigate } from './contract_browser_support.mjs'
 
-export async function prepareContinuousCaptureMethod(page, storageMode = 'averaged') {
+export async function prepareContinuousCaptureMethod(page, storageMode = 'averaged', name = '连续摄谱 QA') {
   const profiles = await call(page, '/api/v1/devices/profiles')
   await call(page, '/api/v1/devices/current', { profile_id: profiles.find(profile => profile.transport === 'simulator').id }, 'PUT')
-  const method = await call(page, '/api/v1/methods', { name: '连续摄谱 QA', conditions: {
+  const method = await call(page, '/api/v1/methods', { name, conditions: {
     selected_ccds: [0], exposure_mode: 'simple_mean', frame_count: 2, dark_frame_count: 0,
     angle_exposures: [{ angle_deg: 4, storage_mode: storageMode, start_frame: 1, end_frame: 2 }],
   } })
@@ -23,7 +23,7 @@ export async function prepareContinuousCaptureMethod(page, storageMode = 'averag
 }
 
 export async function checkPreliminaryContinuousCapture(page, checks) {
-  await prepareContinuousCaptureMethod(page)
+  await prepareContinuousCaptureMethod(page, 'averaged', '连续摄谱双角 QA')
   await page.reload()
   await page.setViewportSize({ width: 1060, height: 680 })
   for (const { mode, label, domain, create } of [

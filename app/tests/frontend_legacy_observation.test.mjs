@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { nudgeStandardIntensity, parseCcdCoordinate, roundHalfEven, legacyGray } from '../frontend/src/components/legacyObservation.ts'
+import { formatSpectrumTime } from '../frontend/src/components/dateFormat.ts'
+
+test('spectrum timestamps use the application zone only for explicit instants', () => {
+  const dataset = {}
+  globalThis.document = { documentElement: { dataset } }
+  try {
+    assert.equal(formatSpectrumTime('2026-12-14T07:13:06.100+00:00'), '2026-12-14 15:13:06')
+    assert.equal(formatSpectrumTime('2026-12-14T16:00:01Z'), '2026-12-15 00:00:01')
+    assert.equal(formatSpectrumTime('2014-10-29T17:24:43.7960000', 'raw'), '2014-10-29 17:24:43')
+    assert.equal(formatSpectrumTime('2019-04-21T18:42:06.203+00:00', 'result'), '2019-04-21 18:42:06')
+    dataset.timezone = 'UTC'
+    assert.equal(formatSpectrumTime('2026-12-14T15:13:06+08:00'), '2026-12-14 07:13:06')
+    assert.equal(formatSpectrumTime('2014-10-29 15:13:06'), '2014-10-29 15:13:06')
+    assert.equal(formatSpectrumTime(null), '')
+    assert.equal(formatSpectrumTime(undefined), '')
+  } finally {
+    delete globalThis.document
+  }
+})
 
 test('old blank-time conversion uses Delphi even rounding', () => {
   assert.equal(roundHalfEven(9 / 2), 4)

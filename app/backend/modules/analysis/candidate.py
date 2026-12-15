@@ -1,7 +1,45 @@
 from __future__ import annotations
+import json
+import math
 from typing import Any
 from .errors import AnalysisError
 from .algorithms import _float32, _legacy_floor, legacy_gaussian, _bounded_range, _search_peak, MIN_SIGNAL
+
+
+def validate_internal_standard(line: dict, internal: dict | None, profile: str) -> None:
+    """Reject an invalid divisor before using the result for quantitation.
+
+    Candidate arithmetic floors weak signals for compatibility. The floor is
+    not evidence of a valid internal standard. For background mode the caller
+    passes the analysis candidate itself.
+    """
+    mode = line.get("internal_standard_mode")
+    if mode not in {"line", "background"}:
+        return
+
+    def usable(value):
+        return value is not None and math.isfinite(value) and value > MIN_SIGNAL
+
+    if mode == "background":
+        if not internal or not usable(internal.get("background")):
+            raise AnalysisError("analysis_internal_standard_missing", "背景内标强度不足，无法计算浓度")
+        return
+    if not internal:
+        raise AnalysisError("analysis_internal_standard_missing", "普通内标线尚未产生有效结果")
+    details = internal.get("intermediates") or json.loads(internal.get("intermediates_json") or "{}")
+    if not internal.get("intervention_id") and not details.get("search", {}).get("found"):
+        raise AnalysisError("analysis_frame_internal_peak_missing", "内标线未找到满足方法阈值的峰")
+    if internal.get("calculation_error"):
+        raise AnalysisError("analysis_internal_standard_missing", "内标线计算失败，无法计算浓度")
+    denominator = internal.get("net_signal")
+    if profile == "legacy_2_0_2":
+        denominator = internal["peak_height"]
+        if line.get("background_offset_points"):
+            denominator -= internal["background"]
+    elif line.get("peak_mode") == "gaussian":
+        denominator = internal.get("quantitative_signal")
+    if not usable(internal.get("net_signal")) or not usable(denominator):
+        raise AnalysisError("analysis_internal_standard_missing", "内标净强度不足，无法计算浓度")
 
 
 def calculate_candidate(

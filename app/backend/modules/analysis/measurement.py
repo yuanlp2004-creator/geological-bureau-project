@@ -5,7 +5,8 @@ import json
 from typing import Any
 
 from .algorithms import evaluate_curve
-from .candidate import calculate_candidate
+from .candidate import calculate_candidate, validate_internal_standard
+from .curve_range import curve_range_status
 from .curves import published_line_curves
 from .errors import AnalysisError
 from .inputs import calculation_profile
@@ -79,9 +80,15 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
                 row.update({"burn_count": band["burn_count"], "dark_count": band["dark_count"], "message": "未发布对应标准曲线"})
                 curve = curves.get(str(line["id"]))
                 if curve:
-                    row["concentration"] = evaluate_curve(json.loads(curve["fit_json"]), candidate["quantitative_signal"], curve["coordinate_type"])
+                    internal_result = candidate if line.get("internal_standard_mode") == "background" else line_prior.get(str(line.get("internal_standard_line_id")))
+                    validate_internal_standard(line, internal_result, profile)
+                    fit = json.loads(curve["fit_json"])
+                    row["concentration"] = evaluate_curve(fit, candidate["quantitative_signal"], curve["coordinate_type"])
+                    row.update(curve_range_status(fit, candidate["quantitative_signal"], curve["coordinate_type"], row["concentration"]))
                     row["curve_snapshot_id"] = curve["id"]
                     row["message"] = "当前测量" if sample["complete"] else "采集中，暗帧与区间尚未完成"
+                    if row.get("range_label"):
+                        row["message"] += " · " + row["range_label"]
             except (AnalysisError, AcquisitionError) as exc:
                 row["message"] = exc.message
             # 定位线和内标线参与计算，但页面只展示分析线；单线失败以行消息呈现。

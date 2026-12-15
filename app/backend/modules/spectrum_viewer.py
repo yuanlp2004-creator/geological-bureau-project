@@ -10,6 +10,7 @@ from typing import Any
 
 
 from ..db import Database, utc_now
+from .spectrum_calibration import LegacyLineLocator
 from .spectrum_pdf import render_spectrum_pdf, _SPECTRUM_PDF_COLORS
 
 
@@ -155,7 +156,11 @@ class SpectrumViewerService:
                 output += ['file_key', 'file_group_name']
             filters = list(where)
             if angle_deg is not None:
-                filters.append(f"abs(({columns['angle']}) - :angle) <= 0.000001")
+                match = f"abs(({columns['angle']}) - :angle) <= 0.000001"
+                if prefix == 'sample':
+                    match = f"""({match} OR EXISTS(SELECT 1 FROM json_each(turn_bands_json) b
+                        WHERE abs(json_extract(b.value, '$.angle_deg') - :angle) <= 0.000001))"""
+                filters.append(match)
             if term:
                 values = ', '.join(columns[key] for key in ('id', 'sample_name', 'sample_names', 'band_name', 'source_sha256'))
                 filters.append(f'instr(catalog_search({values}), :term) > 0')
@@ -229,7 +234,9 @@ class SpectrumViewerService:
                     'method_version', method_version, 'measure_time',
                     coalesce(nullif(json_extract(simulator_json, '$.measure_time'), ''), completed_at),
                     'frame_count', frame_count, 'burn_count', frame_count,
-                    'ccd_count', json_array_length(ccd_indices_json), 'points_per_ccd', points_per_ccd,
+                    'turn_bands', json(turn_bands_json),
+                    'ccd_count', coalesce(nullif(json_array_length(turn_bands_json), 0), json_array_length(ccd_indices_json)),
+                    'points_per_ccd', points_per_ccd,
                     'available', json_object('mean', json('true'), 'burn', json(iif(storage_mode='full_interval', 'true', 'false')),
                         'dark', json(iif(storage_mode='full_interval', 'true', 'false'))))""")
         if scope == 'all' and kind in {'all', 'raw'}:
@@ -261,22 +268,49 @@ class SpectrumViewerService:
     def _sample_numbers_revision(records: list[dict]) -> str:
         return hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
+    @staticmethod
+    def _session_numbers(db, identifier: str) -> list[dict]:
+        from .acquisition import AcquisitionService
+
+        # A capture session may span many tasks. Keep acquisition order even if a later
+        # queue row was prepared first. Never infer batch membership from a display name.
+        index = AcquisitionService.spectrum_index_sql(sample_session=True)
+        rows = db.execute(f"""SELECT sample.id, sample.task_id, sample.queue_item_id, sample.sample_name,
+                numbered.number_position, numbered.number_name
+            FROM ({index}) sample
+            LEFT JOIN spectrum_viewer_sample_numbers numbered ON numbered.record_key='sample:' || sample.id
+            ORDER BY sample.id LIMIT 1001""", {'sample_session_id': identifier})
+        sequence = {}
+        records = []
+        for row in rows:
+            key = ('row', row['queue_item_id']) if row['queue_item_id'] is not None else ('task', row['task_id'])
+            name = row['sample_name'] or None
+            number = sequence.setdefault(key, len(sequence) + 1) if name else (0 if row['queue_item_id'] is not None else -1)
+            # An explicit clear is a saved override, even though its number is zero.
+            if row['number_position'] is not None:
+                name, number = row['number_name'], row['number_position']
+            records.append({'record_id': f"sample:{row['id']}", 'sample_name': name, 'sample_no': number})
+        return records
+
     def _sample_number_snapshot(self, db, group: str) -> dict:
         prefix, _, identifier = group.partition(':')
-        if prefix not in {'raw', 'task', 'prepared'} or not identifier:
+        if prefix not in {'raw', 'task', 'prepared', 'session'} or not identifier:
             raise SpectrumViewerError('spectrum_numbering_group_invalid', '所选谱文件不能录入样号', status_code=422)
-        kind = 'raw' if prefix == 'raw' else 'sample'
-        rows = list(self._catalog_rows(db, scope='all', kind=kind, query='', angle_deg=None, group=group, limit=1001))
-        if not rows:
+        if prefix == 'session':
+            records = self._session_numbers(db, identifier)
+        else:
+            kind = 'raw' if prefix == 'raw' else 'sample'
+            rows = list(self._catalog_rows(db, scope='all', kind=kind, query='', angle_deg=None, group=group, limit=1001))
+            if any(row['format'] not in {'cdt', 'cmt'} if kind == 'raw' else row['task_kind'] != 'sample' for row in rows):
+                raise SpectrumViewerError('spectrum_numbering_group_invalid', '所选谱文件不能录入样号', status_code=422)
+            summaries = [(row, json.loads(row['summary'])) for row in rows]
+            summaries.sort(key=lambda item: (item[0]['task_id'] or 0, item[1].get('repeat_index', item[1]['record_index']), item[0]['sort_id']))
+            records = [{'record_id': row['id'], 'sample_name': row['sample_name'] or None, 'sample_no': summary.get('sample_no') or 0}
+                       for row, summary in summaries]
+        if not records:
             raise SpectrumViewerError('spectrum_numbering_group_missing', '当前没有已保存的样品记录', status_code=404)
-        if len(rows) > 1000:
+        if len(records) > 1000:
             raise SpectrumViewerError('spectrum_numbering_limit', '每批最多录入 1000 条样品记录', status_code=422)
-        if any(row['format'] not in {'cdt', 'cmt'} if kind == 'raw' else row['task_kind'] != 'sample' for row in rows):
-            raise SpectrumViewerError('spectrum_numbering_group_invalid', '所选谱文件不能录入样号', status_code=422)
-        summaries = [(row, json.loads(row['summary'])) for row in rows]
-        summaries.sort(key=lambda item: (item[0]['task_id'] or 0, item[1].get('repeat_index', item[1]['record_index']), item[0]['sort_id']))
-        records = [{'record_id': row['id'], 'sample_name': row['sample_name'] or None, 'sample_no': summary.get('sample_no') or 0}
-                   for row, summary in summaries]
         return {'records': records, 'revision': self._sample_numbers_revision(records)}
 
     def sample_numbers(self, group: str) -> dict:
@@ -427,22 +461,35 @@ class SpectrumViewerService:
         except AcquisitionError as exc:
             raise SpectrumViewerError(exc.code, exc.message, status_code=exc.status_code) from exc
         sample, bands = snapshot["sample"], snapshot["bands"]
+        capture = snapshot.get('capture_turn') or {}
+        source = _json(sample.get('simulator_json'), {})
+        source_layout = source.get('source_layout')
+        saved_offset = 0
         observation_lines = []
         if snapshot.get('turns'):
             observation_lines = [{**line, 'turn_index': turn['turn_index'], 'angle_deg': turn['angle_deg'],
                 'exposure_start_frame': line['exposure_interval'][0] if line['exposure_interval'] else None,
                 'exposure_end_frame': line['exposure_interval'][1] if line['exposure_interval'] else None}
                 for turn in snapshot['turns']['plan'] for line in turn['lines']]
+        elif capture:
+            source_layout = capture['geometry']
+            observation_lines = [{key: line.get(key) for key in
+                ('id', 'element', 'line_type', 'wavelength_nm', 'ccd_index', 'point_index')}
+                for line in capture['lines']]
         elif sample.get('method_version_id'):
             from .methods import MethodService
             methods = MethodService(self.database)
             with self.database.read() as connection:
                 version = methods.bind_snapshots(connection).by_id(sample['method_version_id'], published_only=True)
                 if version:
-                    locator = methods.bind_geometry(connection, version.payload['conditions'])
+                    conditions = version.payload['conditions']
+                    locator = methods.bind_geometry(connection, conditions)
+                    legacy = LegacyLineLocator.for_sample(source, conditions, locator)
+                    if legacy:
+                        source_layout, saved_offset = legacy.layout, legacy.offset
                     for item in version.print_version()['lines']:
                         wave = item.get('actual_wavelength_nm') or item['wavelength_nm']
-                        position = locator.locate(wave)
+                        position = legacy.detector(item) if legacy else locator.locate(wave)
                         observation_lines.append({key:item.get(key) for key in ('id','element','line_type','wavelength_nm','exposure_start_frame','exposure_end_frame')} |
                             {'ccd_index':position.ccd_index if position else None, 'point_index':int(round(position.point)) if position else None})
         if not 0 <= ccd < len(bands):
@@ -450,12 +497,12 @@ class SpectrumViewerService:
                 "spectrum_ccd_invalid", "CCD 超出实际采集布局", status_code=422, details={"ccd_count": len(bands)}
             )
         band = bands[ccd]
-        source_layout = _json(sample.get('simulator_json'), {}).get('source_layout')
+        angle = band.get('angle_deg', capture.get('angle_deg'))
         physical_index = int(band['ccd_index'])
         left_step = (physical_index * len(band['mean_points']) + sum(source_layout.get('gap_points', [])[:physical_index])) if source_layout else 0
         points = lambda values: [
             {"point_index": index, "step": left_step + index,
-             "wavelength_nm": band['wavelengths_nm'][index] if band.get('wavelengths_nm') else _wave(left_step + index, source_layout.get('ws_cof', [])) if source_layout else None, "value": value}
+             "wavelength_nm": band['wavelengths_nm'][index] if band.get('wavelengths_nm') else _wave(left_step + index + saved_offset, source_layout.get('ws_cof', [])) if source_layout else None, "value": value}
             for index, value in enumerate(values)
         ]
         values = band["mean_points"]
@@ -506,22 +553,21 @@ class SpectrumViewerService:
             "observation_lines": [line for line in observation_lines if line.get('turn_index') == band.get('turn_index')],
             "sample_name": sample["sample_name"],
             **({'band_name': sample['capture_band_name']} if sample.get('capture_band_name') is not None else {}),
-            **{key: sample[key] for key in ('task_id', 'task_name', 'task_kind', 'repeat_index', 'storage_mode', 'method_id', 'method_version')},
-            "measure_time": _json(sample.get('simulator_json'), {}).get('measure_time') or sample["completed_at"],
-            "angle_deg": band.get('angle_deg'),
-            "turn_index": band.get('turn_index'),
-            "coordinate_system": f"ccd_pixel:{band['ccd_index']}" + (f":angle:{band['angle_deg']}" if 'angle_deg' in band else ''),
+            **{key: sample[key] for key in ('task_id', 'task_name', 'task_kind', 'repeat_index', 'method_id', 'method_version')},
+            "storage_mode": band['storage_mode'],
+            "measure_time": source.get('measure_time') or sample["completed_at"],
+            "angle_deg": angle,
+            "turn_index": band.get('turn_index', capture.get('turn_index')),
+            "coordinate_system": f"ccd_pixel:{band['ccd_index']}" + (f":angle:{angle:g}" if angle is not None else ''),
             "layout": {"ccd_count": len(bands), "ccd_indices": [item['ccd_index'] for item in bands],
                        'band_labels': [f"{item['angle_deg']:g}° · CCD {item['ccd_index'] + 1}" if 'angle_deg' in item else f"CCD {item['ccd_index'] + 1}" for item in bands],
-                       'band_turn_indices': [item.get('turn_index') for item in bands],
+                       'band_turn_indices': [item.get('turn_index', capture.get('turn_index')) for item in bands],
                        "points_per_ccd": len(values), "point_width_um": snapshot['point_width_um']},
             "ignition": {
                 "pre_burn": sample["pre_excitation_seconds"],
                 "burn_cyc": sample["burn_cycle_seconds"],
                 "dark_cyc": sample["dark_cycle_seconds"],
-                "burn_count": json.loads(sample["simulator_json"] or "{}").get(
-                    "source_frame_count", sample["burn_frame_count"]
-                ),
+                "burn_count": source.get("source_frame_count", sample["burn_frame_count"]),
                 "dark_count": sample["dark_frame_count"],
             },
             "ccd": {"position": ccd, "index": band["ccd_index"], "points": points(values)},
@@ -580,25 +626,21 @@ class SpectrumViewerService:
                 observation_lines = None
                 if method_version_id and row['format'] in {'cmt', 'cdt', 'edt'}:
                     from .methods import MethodService
-                    from .spectrum_calibration import legacy_reference_offset, legacy_detector_location
                     method = MethodService(self.database).bind_snapshots(db).by_id(method_version_id, published_only=True)
                     if method:
                         layout = working_layout or _json(row['layout_json'], {})
-                        conditions = method.payload['conditions']
-                        saved_offset = legacy_reference_offset(
-                            layout, conditions.get('reference_wavelength_nm'), conditions.get('actual_reference_wavelength_nm'))
-                        reference_offset_points += saved_offset
+                        legacy = LegacyLineLocator(layout, method.payload['conditions'])
+                        reference_offset_points += legacy.offset
                         observation_lines = []
                         for line_item in method.print_version()['lines']:
                             if not line_item['enabled']:
                                 continue
                             wave = line_item.get('actual_wavelength_nm') or line_item['wavelength_nm']
-                            position = legacy_detector_location(layout, wave, 0 if line_item.get('reference_baseline') else -saved_offset)
-                            indices = layout.get('ccd_indices') or range(layout['ccd_count'])
+                            position = legacy.detector(line_item)
                             observation_lines.append({
                                 **{key: line_item.get(key) for key in ('id', 'element', 'line_type', 'exposure_start_frame', 'exposure_end_frame')},
                                 'theoretical_wavelength_nm': line_item['wavelength_nm'], 'wavelength_nm': wave,
-                                'ccd_index': indices[position[0]] if position else None, 'point_index': position[1] if position else None,
+                                'ccd_index': position.ccd_index if position else None, 'point_index': position.point if position else None,
                             })
                         source_method = _json(row['layout_json'], {}).get('legacy_method_id')
                         current_method = method.payload.get('legacy_migration', {}).get('legacy_method_id')
@@ -824,8 +866,7 @@ class SpectrumViewerService:
         from .methods import MethodDomainError, MethodService
         from .postprocessing import prepared_working_layout
         from .spectral_lines import reference_baseline
-        from .spectrum_calibration import (acquired_locations, correct_workbench_positions, legacy_location, locate_peaks,
-                                           legacy_detector_location, legacy_reference_offset)
+        from .spectrum_calibration import acquired_locations, correct_workbench_positions, legacy_location, locate_peaks
         from .spectrum_observation import acquired_exposure_frames, legacy_exposure_source, LegacyObservationError
 
         kind, identifier = self._parse_record_id(record_id)
@@ -859,13 +900,12 @@ class SpectrumViewerService:
                 raise SpectrumViewerError('spectrum_calibration_method_required', '请先打开已发布的光谱方法', status_code=422)
             lines = version['lines']
 
-            saved_offset = legacy_reference_offset(layout, version.get('conditions', {}).get('reference_wavelength_nm'),
-                                                   version.get('conditions', {}).get('actual_reference_wavelength_nm'))
+            legacy = LegacyLineLocator(layout, version.get('conditions', {})) if kind == 'raw' and row['format'] in {'cmt', 'cdt', 'edt'} else None
+
             def locate(line):
-                wave = line.get('actual_wavelength_nm') or line['wavelength_nm']
-                if kind == 'raw' and row['format'] in {'cmt', 'cdt', 'edt'}:
-                    return legacy_detector_location(layout, wave, 0 if line.get('reference_baseline') else -saved_offset)
-                return legacy_location(layout, wave)
+                if legacy:
+                    return legacy.slot(line)
+                return legacy_location(layout, line.get('actual_wavelength_nm') or line['wavelength_nm'])
 
             def values_for(slot, exposure):
                 start, end = exposure or (None, None)
@@ -897,11 +937,23 @@ class SpectrumViewerService:
                         raise SpectrumViewerError('spectrum_calibration_method_required', '该采集记录没有已发布的方法版本', status_code=422)
                     lines = version.print_version()['lines']
                     positions = {}
-                    if not snapshot.get('turns'):
-                        locator = methods.bind_geometry(connection, version.payload['conditions'])
-                        positions = {line['id']: locator.locate(line.get('actual_wavelength_nm') or line['wavelength_nm'])
-                                     for line in lines}
-                    locations = acquired_locations(snapshot, positions)
+                    legacy = None
+                    capture = snapshot.get('capture_turn')
+                    if capture:
+                        locations = {line['id']: (slot, line['point_index']) for line in capture['lines']
+                                     for slot, band in enumerate(snapshot['bands']) if band['ccd_index'] == line['ccd_index']}
+                    elif not snapshot.get('turns'):
+                        conditions = version.payload['conditions']
+                        locator = methods.bind_geometry(connection, conditions)
+                        source = _json(snapshot['sample'].get('simulator_json'), {})
+                        legacy = LegacyLineLocator.for_sample(source, conditions, locator)
+                        if legacy:
+                            positions = {line['id']: legacy.detector(line) for line in lines}
+                        else:
+                            positions = {line['id']: locator.locate(line.get('actual_wavelength_nm') or line['wavelength_nm'])
+                                         for line in lines}
+                    if not capture:
+                        locations = acquired_locations(snapshot, positions)
                 bands = snapshot['bands']
                 if not 0 <= ccd < len(bands):
                     raise SpectrumViewerError('spectrum_ccd_invalid', 'CCD 超出实际采集布局', status_code=422)
@@ -922,6 +974,15 @@ class SpectrumViewerService:
                     raise SpectrumViewerError('spectrum_calibration_frames_invalid', str(exc), status_code=422) from exc
 
             def wavelength_at(slot, point):
+                if capture and capture['geometry']:
+                    geometry = capture['geometry']
+                    index = bands[slot]['ccd_index']
+                    step = index * geometry['points_per_ccd'] + sum(geometry['gap_points'][:index])
+                    return _wave(step + point, geometry['ws_cof'])
+                if legacy:
+                    index = bands[slot]['ccd_index']
+                    step = index * legacy.layout['points_per_ccd'] + sum(legacy.layout.get('gap_points', [])[:index])
+                    return _wave(step + point + legacy.offset, legacy.layout['ws_cof'])
                 wavelengths = bands[slot].get('wavelengths_nm')
                 return wavelengths[point] if wavelengths else None
 
@@ -956,7 +1017,6 @@ class SpectrumViewerService:
         from .analysis import AnalysisError, AnalysisService
         from .methods import MethodService
         from .postprocessing import prepared_working_layout
-        from .spectrum_calibration import legacy_location
         from .spectrum_observation import LegacyObservationError, legacy_exposure_source
 
         kind, _, number = record_id.partition(":")
@@ -985,9 +1045,10 @@ class SpectrumViewerService:
 
             layout = _json(row["layout_json"], {}) | (prepared_working_layout(self.database, row["source_sha256"]) or {})
             point_count = row["points_per_ccd"]
+            version_id, legacy, warning = self._legacy_concentration_method(methods, layout)
 
             def locate(line):
-                target = legacy_location(layout, line.get("actual_wavelength_nm") or line["wavelength_nm"])
+                target = legacy.detector(line)
                 return (None, *target) if target is not None else None
 
             source = cache(lambda: legacy_exposure_source(row))
@@ -996,7 +1057,8 @@ class SpectrumViewerService:
             def frames(ccd):
                 return source()(ccd)
 
-            def values_for(_turn, ccd, interval):
+            def values_for(_turn, physical_ccd, interval):
+                ccd = legacy.indices.index(physical_ccd)
                 if row["burn_adcs_blob"]:
                     try:
                         exposure = frames(ccd)
@@ -1014,13 +1076,12 @@ class SpectrumViewerService:
                     raise AnalysisError("spectrum_concentration_mean_invalid", "谱图平均强度校验失败")
                 return list(struct.unpack_from(f"<{point_count}f", mean, ccd * point_count * 4))
 
-            version_id, warning = self._legacy_concentration_method(methods, layout)
             preview = analysis.concentration_preview(version_id, source=(locate, values_for))
             return {**preview, 'method_notice': warning} if warning else preview
         except (AcquisitionError, AnalysisError) as exc:
             raise SpectrumViewerError(exc.code, exc.message, status_code=exc.status_code) from exc
 
-    def _legacy_concentration_method(self, methods, layout: dict[str, Any]) -> tuple[int, str | None]:
+    def _legacy_concentration_method(self, methods, layout: dict[str, Any]) -> tuple[int, LegacyLineLocator, str | None]:
         from .devices import DeviceService
         from .methods import MethodDomainError
 
@@ -1046,7 +1107,7 @@ class SpectrumViewerService:
             current_legacy_id = current.payload.get('legacy_migration', {}).get('legacy_method_id')
             notice = (f'记录的旧方法编号为 {legacy_id}，参考含量按当前打开的方法估算。'
                       if legacy_id is not None and str(legacy_id) != str(current_legacy_id) else None)
-            return current.version_id, notice
+            return current.version_id, LegacyLineLocator(layout, current.payload['conditions']), notice
 
     def point_details(self, record_id: str, *, ccd: int, point: int | None, reference_offset_points: int = 0,
                       wavelengths_nm: list[float | None] | None = None) -> dict[str, Any]:
@@ -1221,6 +1282,25 @@ class SpectrumViewerService:
         content = ("\ufeff" + stream.getvalue()).encode("utf-8")
         return content, hashlib.sha256(content).hexdigest(), len(rows)
 
+    def _capture_interval(self, record, turn_index, start, end):
+        """Read a temporary interval from verified acquisition frames, never the stored average."""
+        from .acquisition import AcquisitionService, AcquisitionError
+        from .acquisition.observations import CaptureObservation
+
+        ccd = record['ccd']['index']
+        try:
+            with self.database.read() as db:
+                db.execute('BEGIN')
+                observation = CaptureObservation(AcquisitionService(self.database), db, record['task_id'], turn_index)
+                band = observation.exposed_band(record['repeat_index'], ccd, (start, end))
+        except AcquisitionError as exc:
+            raise SpectrumViewerError(exc.code, exc.message, status_code=exc.status_code) from exc
+        if (band.get('sample_id') != record['record_index'] or band.get('ccd_index') != ccd
+                or band.get('turn_index') != turn_index or record['turn_index'] not in (None, turn_index)
+                or len(band['points']) != len(record['ccd']['points'])):
+            raise SpectrumViewerError('spectrum_capture_mismatch', '当前曝光区间与所选谱带不匹配', status_code=409)
+        return [point | {'value': value} for point, value in zip(record['ccd']['points'], band['points'], strict=True)]
+
     def render_visible_pdf(
         self,
         record_id: str,
@@ -1246,6 +1326,7 @@ class SpectrumViewerService:
         paper: str = 'A4',
         intensity_mode: str = 'stored',
         visible_x_axis: str = 'native',
+        capture_turn_index: int | None = None,
     ) -> tuple[bytes, dict[str, Any]]:
         if visible_x_min > visible_x_max or visible_y_min > visible_y_max:
             raise SpectrumViewerError(
@@ -1259,13 +1340,17 @@ class SpectrumViewerService:
             )
 
         ordered_ids = list(dict.fromkeys([record_id, *selected_record_ids]))[:8]
+        if capture_turn_index is not None and (len(ordered_ids) != 1 or not record_id.startswith('sample:')
+                or mode != 'mean' or frame_phase != 'burn' or exposure_start is None or visible_x_axis != 'point_index'):
+            raise SpectrumViewerError('spectrum_capture_invalid', '请选择单条摄谱记录及有效曝光区间', status_code=422)
         curves: list[dict[str, Any]] = []
         physical_ccd = ccd
         for index, item_id in enumerate(ordered_ids):
             is_active = item_id == record_id
             detail = "frame" if is_active and mode == "frame" else "summary"
-            item_exposure_start = exposure_start if detail == "summary" else None
-            item_exposure_end = exposure_end if detail == "summary" else None
+            use_saved_interval = detail == "summary" and capture_turn_index is None
+            item_exposure_start = exposure_start if use_saved_interval else None
+            item_exposure_end = exposure_end if use_saved_interval else None
             try:
                 record = self.get(
                     item_id,
@@ -1281,7 +1366,7 @@ class SpectrumViewerService:
                     reference_offset_points=reference_offset_points,
                 )
             except SpectrumViewerError as exc:
-                if exc.code != "spectrum_ccd_invalid":
+                if exc.code != "spectrum_ccd_invalid" or capture_turn_index is not None:
                     raise
                 clipped_ccd = max(0, min(ccd, int(exc.details["ccd_count"]) - 1))
                 record = self.get(
@@ -1307,6 +1392,8 @@ class SpectrumViewerService:
                 )
             if record["kind"] in {"raw", "sample"}:
                 source = (record.get("frame_detail") or {}).get("ccd", {}).get("points") or record["ccd"]["points"]
+                if capture_turn_index is not None:
+                    source = self._capture_interval(record, capture_turn_index, exposure_start, exposure_end)
                 label = record.get("sample_name") or record.get("band_name") or item_id
                 if is_active:
                     physical_ccd = int(record['ccd']['index'])
@@ -1348,6 +1435,15 @@ class SpectrumViewerService:
                     "raw": record['kind'] in {'raw', 'sample'},
                 }
             )
+        label = f'曝光 {exposure_start}–{exposure_end} 帧' if exposure_start is not None and mode == 'mean' else mode
+        return self.render_curves_pdf(curves, record_id, label, physical_ccd, line, reference_shift,
+            visible_x_min, visible_x_max, visible_y_min, visible_y_max, visible_x_axis=visible_x_axis,
+            print_scope=print_scope, print_layers=print_layers, print_scale=print_scale, paper=paper)
+
+    @staticmethod
+    def render_curves_pdf(curves, record_id, mode, physical_ccd, line, reference_shift,
+                          visible_x_min, visible_x_max, visible_y_min, visible_y_max, *,
+                          visible_x_axis, print_scope, print_layers, print_scale, paper):
         layers = list(dict.fromkeys(print_layers if print_layers is not None else ['curve']))
         if not layers or set(layers) - {'curve', 'grayscale'}:
             raise SpectrumViewerError('spectrum_print_layers_invalid', '灰度谱带和峰形至少选择一项', status_code=422)

@@ -21,6 +21,7 @@ export function Header({
   onToggleTheme,
   focusMode,
   onToggleFocusMode,
+  onRecoverTest,
   onLogout
 }: {
   activeEntry?: NavigationEntry
@@ -37,6 +38,7 @@ export function Header({
   onToggleTheme: () => void
   focusMode: boolean
   onToggleFocusMode: () => void
+  onRecoverTest: () => void
   onLogout: () => void
 }) {
   const title = activeEntry?.label ?? '工作台'
@@ -57,6 +59,9 @@ export function Header({
         <strong>{title}</strong>
       </div>
       <div className="topbar-actions">
+        {(hardware.connectionTestRecovery || hardware.alignmentReleaseRecovery) && !(activeEntry?.page === 'acquisition' && activeEntry.view === 'device') &&
+          <button type="button" className="secondary-button connection-recovery-button" aria-haspopup="dialog"
+            onClick={onRecoverTest}>停机处理</button>}
         <div className="workspace-method-split">
           <button type="button" className="workspace-method" onClick={() => onNavigate('methods')}
             disabled={!canReadMethods} title={`${methodStatus} · ${methodTitle}`}>
@@ -87,7 +92,7 @@ export function Header({
         >
           {theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
         </button>
-        <button className="icon-button" title="退出登录" aria-description={hardwareReason} onClick={onLogout}>
+        <button className="icon-button" title="退出登录" aria-description={hardwareLockStore.canHandOffDeviceRecovery() ? undefined : hardwareReason} onClick={onLogout}>
           <LogOut size={15} />
         </button>
         <button
