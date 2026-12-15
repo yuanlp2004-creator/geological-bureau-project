@@ -1,6 +1,6 @@
-/** spectrumViewer requests and models; moved without changing payloads or responses. */
-import { request, requestRaw } from './client'
-import type { AnalysisSampleNumber, AnalysisValueRange } from './analysis'
+import { request, requestRaw, type DeclaredFields } from './client'
+import type * as Contract from './coreResponses.generated'
+import type { AnalysisSampleNumber } from './analysis'
 
 export type SpectrumPrintOptions = {
   print_scope: 'visible' | 'ccd'
@@ -10,149 +10,16 @@ export type SpectrumPrintOptions = {
   printer_name?: string
 }
 
-export type SpectrumRecordSummary = {
-  turn_bands?: Array<{ angle_deg: number; turn_index: number; ccd_index: number; storage_mode: string }>
-  file_group_key?: string
-  file_group_name?: string
-  id: string
-  kind: 'raw' | 'result' | 'sample'
-  source_sha256: string
-  record_index: number
-  band_id?: number | null
-  coordinate_system?: string
-  format: string
-  sample_name: string | null
-  sample_names?: string[]
-  band_name: string | null
-  measure_time: string | null
-  angle_deg?: number | null
-  turn_index?: number
-  frame_count?: number | null
-  burn_count?: number | null
-  ccd_count?: number
-  points_per_ccd?: number
-  line_count?: number
-  band_count?: number
-  sample_count?: number
-  matrix_kind?: string | null
-  available?: Record<string, boolean>
-  sample_no?: number | null
-  task_id?: number
-  task_name?: string
-  task_kind?: 'sample' | 'evaporation'
-  repeat_index?: number
-  storage_mode?: string
-  method_id?: number | null
-  method_version?: number | null
-}
-
-export type SpectrumFileSummary = {key:string;id:string;kind:string;format:string;source_sha256:string;source_filename?:string;task_id?:number;task_name?:string;task_kind?:string;record_count:number}
-export type SpectrumSampleNumbers = {
-  revision: string
-  records: Array<{ record_id: string; sample_name: string | null; sample_no: number }>
-}
-
-export type SpectrumPoint = {
-  point_index: number
-  step?: number
-  wavelength_nm?: number | null
-  x?: number
-  value?: number
-  adc?: number
-  peak?: number
-  back?: number
-  sample_index?: number | null
-  repeat_index?: number | null
-  sample_name?: string | null
-}
-
-export type SpectrumRecord = {
-  intensity_mode?: "stored"|"legacy_2_0_2"
-  id: string
-  kind: 'raw' | 'result' | 'sample'
-  coordinate_system?: string
-  format: string
-  source_sha256: string
-  record_index: number
-  band_id?: number | null
-  observation_lines?: Array<{id:string;element:string;line_type?:string;wavelength_nm:number;theoretical_wavelength_nm?:number;ccd_index:number|null;point_index:number|null;exposure_start_frame?:number|null;exposure_end_frame?:number|null}>
-  sample_name?: string | null
-  sample_names?: string[]
-  sample_reps?: number[]
-  band_name?: string | null
-  measure_time: string | null
-  task_id?: number
-  task_name?: string
-  task_kind?: 'sample' | 'evaporation'
-  repeat_index?: number
-  storage_mode?: string
-  method_id?: number | null
-  method_version?: number | null
-  reference_offset_points?: number
-  method_notice?: string
-  reference_step?: number | null
-  angle_deg?: number | null
-  exposure_segment?: { start: number; end: number; count: number } | null
-  layout?: Record<string, unknown>
-  ignition?: Record<string, unknown>
-  bad_frame_indices?: Array<Record<string, unknown>>
-  ccd?: { position: number; index: number; points: SpectrumPoint[] }
-  frame_detail?: {
-    phase: string
-    index: number
-    frame_count: number
-    ccd: { position: number; index: number; points: SpectrumPoint[] }
-  } | null
-  line_count?: number
-  band_count?: number
-  matrix_kind?: string
-  matrix_order?: string
-  exposure_segments?: Array<Record<string, number>>
-  sample_rows?: Array<Record<string, unknown>>
-  line?: Record<string, unknown> & { points: SpectrumPoint[] }
-}
-
-export type SpectrumPointDetails = {
-  record_id: string; sample_name: string; ccd_index: number; point_index: number
-  wavelength_nm: number | null; pre_excitation_seconds: number | null
-  burn_cycle_seconds: number | null; dark_cycle_seconds: number | null
-  burn_count: number; dark_count: number; source_sha256: string; sha256: string
-  rows: Array<{ phase: 'burn' | 'dark'; integration: number; value: number }>
-}
-
-export type SpectrumPointFrames = Omit<SpectrumPointDetails, 'rows' | 'point_index' | 'wavelength_nm' | 'sha256'> & {
-  point_count: number; frames_base64: string; wavelengths_nm?: (number | null)[]
-}
+export type SpectrumRecordSummary = Contract.SpectrumRecordSummary
+export type SpectrumFileSummary = Contract.SpectrumFileSummary
+export type SpectrumSampleNumbers = Contract.SpectrumSampleNumbersResponse
+export type SpectrumPoint = Contract.SpectrumPoint
+export type SpectrumRecord = Contract.CoreResponse<'GET /api/v1/spectra/{record_id}'>
+export type SpectrumPointDetails = DeclaredFields<Contract.SpectrumPointDetails>
+export type SpectrumPointFrames = DeclaredFields<Contract.SpectrumPointFrames>
+export type SpectrumCalibrationPosition = Contract.SpectrumWorkbenchPosition
+export type SpectrumConcentrationPreview = DeclaredFields<Contract.SpectrumConcentrationPreview>
 export type PointDetailsAnalysis = { runId: number; samplePosition: number; bandPosition?: number }
-
-export type SpectrumCalibrationPosition = {
-  id: string; element: string; reference: boolean; ccd: number | null; point: number | null
-  wavelength_nm: number | null; offset_points: number | null; reference_shift: number | null
-  found: boolean | null; expected_point: number | null
-}
-
-export type SpectrumConcentrationPreview = {
-  method_name: string
-  method_version: number
-  method_notice?: string
-  rows: Array<AnalysisValueRange & {
-    line_id: string
-    element: string
-    wavelength_nm: number
-    concentration: number | null
-    unit: string
-    decimal_places: number
-    ccd_index: number | null
-    point_index: number | null
-    expected_point_index: number | null
-    raw_intensity: number | null
-    quantitative_signal?: number | null
-    peak_found: boolean | null
-    code: string | null
-    curve_source: 'published' | 'method_standards' | null
-    message: string | null
-  }>
-}
 
 export const spectrumPointDetailsPath = (recordId: string, analysis?: PointDetailsAnalysis) =>
   analysis ? `/api/v1/analyses/runs/${analysis.runId}/spectra/${analysis.samplePosition}/point-details`
@@ -177,14 +44,14 @@ export const spectrumViewerApi = {
     }),
   calibrateSpectrum: (token: string, recordId: string, ccd: number, scope: 'reference' | 'all',
     interval: [number, number] | undefined, priorPositions: Record<string, number>) =>
-    request<{ positions: SpectrumCalibrationPosition[] }>(`/api/v1/spectra/${encodeURIComponent(recordId)}/calibration`, {
+    request<Contract.SpectrumWorkbenchCalibrationResponse>(`/api/v1/spectra/${encodeURIComponent(recordId)}/calibration`, {
       method: 'POST', headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({ ccd, scope, exposure_start: interval?.[0], exposure_end: interval?.[1], prior_positions: priorPositions }),
     }),
-  spectrumDisplayProfiles: (token: string) => request<Array<{id:number;name:string;screen_width_mm:number;screen_resolution_px:number}>>('/api/v1/spectra/display-profiles', {headers:{Authorization:`Bearer ${token}`}}),
+  spectrumDisplayProfiles: (token: string) => request<Contract.SpectrumDisplayProfile[]>('/api/v1/spectra/display-profiles', {headers:{Authorization:`Bearer ${token}`}}),
   copySpectrumPointDetails: (token: string, recordId: string, ccd: number, point: number, vertical: boolean,
     analysis?: PointDetailsAnalysis, offset?: number) =>
-    request<{ text: string; sha256: string }>(`${spectrumPointDetailsPath(recordId, analysis)}/copy?${spectrumPointQuery(ccd, point, analysis, offset)}&orientation=${vertical ? 'vertical' : 'horizontal'}`, {
+    request<Contract.SpectrumPointCopy>(`${spectrumPointDetailsPath(recordId, analysis)}/copy?${spectrumPointQuery(ccd, point, analysis, offset)}&orientation=${vertical ? 'vertical' : 'horizontal'}`, {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }
     }),
   spectrumPointDetails: (token: string, recordId: string, ccd: number, point: number,
@@ -301,7 +168,7 @@ export const spectrumViewerApi = {
       selected_record_ids: string[]
     }
   ) =>
-    request<{ status: string }>(`/api/v1/spectra/${encodeURIComponent(recordId)}/print`, {
+    request<Contract.SpectrumPrintResponse>(`/api/v1/spectra/${encodeURIComponent(recordId)}/print`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload)

@@ -16,21 +16,27 @@ export async function checkRequestRaces(page, checks) {
       originals = { ...api },
       pending = {}
     const defer = (key) =>
-      new Promise((resolve) => {
-        pending[key] = resolve
+      new Promise((resolve, reject) => {
+        pending[key] = (value) => {
+          delete pending[key]
+          if (value instanceof Error) reject(value)
+          else resolve(value)
+        }
       })
     const reports = [1, 2].map((id) => ({
       id,
       report_number: `RACE-${id}`,
       version: 1,
       status: 'confirmed',
-      source_run_ids: [],
-      model: { rows: [] },
+      source_run_ids: [11],
+      template_id: 1, arrangement: 'standard', filter: {},
+      created_at: '2026-01-01', updated_at: '2026-01-01',
+      model: { rows: [], runs: [], columns: [], arrangement: 'standard', filters: {} },
       model_sha256: 'test-hash'
     }))
     Object.assign(api, {
       analysisRuns: async () => [],
-      reports: async () => reports,
+      reports: async () => reports.map(({ model, ...summary }) => summary),
       reportTemplates: async () => [],
       reportPrinters: async () => ({ printers: [] }),
       report: (_token, id) => defer(`report-${id}`),
@@ -38,11 +44,15 @@ export async function checkRequestRaces(page, checks) {
     })
     const token = sessionStorage.getItem('geospectrum.token')
     const props = { token, canWrite: true, canExecute: true, canExport: true, onToast: () => {} }
-    const mountReports = (source) => root.render(React.createElement(ReportsPage, { ...props, source, onSourceChange: () => {} }))
-    window.__race = { api, originals, pending, defer, reports, root, host, React, props, mountReports }
+    const { ConfirmationContext } = await import('/src/components/ActionConfirmation.tsx')
+    const mount = (component, input) => root.render(React.createElement(ConfirmationContext.Provider,
+      { value: async () => false }, React.createElement(component, input)))
+    const mountReports = (source, permissions) => mount(ReportsPage, { ...props, ...permissions, source, onSourceChange: () => {} })
+    window.__race = { api, originals, pending, defer, reports, root, host, React, props, mount, mountReports }
     mountReports(null)
   })
   const host = page.locator('#reliability-test')
+  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   const selector = host.locator('.report-version-selector select')
   await selector.selectOption('1')
   await page.waitForFunction(() => !!window.__race.pending['report-1'])
@@ -56,36 +66,61 @@ export async function checkRequestRaces(page, checks) {
     const r = window.__race
     r.pending['report-1'](r.reports[0])
   })
-  await page.waitForTimeout(50)
+  await settle()
   assert.equal(await selector.inputValue(), '2')
+  await host.getByText('RACE-2 v1', { exact: true }).waitFor()
   assert.equal(await host.getByText('RACE-1 v1', { exact: true }).count(), 0)
   await host.getByRole('button', { name: '预览', exact: true }).click()
   await page.waitForFunction(() => !!window.__race.pending['preview-2'])
   await selector.selectOption('1')
   await page.evaluate(() => window.__race.pending['preview-2']('<p>obsolete preview</p>'))
-  await page.waitForTimeout(50)
+  await settle()
   assert.equal(await host.getByRole('dialog').count(), 0)
   assert.equal(await selector.inputValue(), '1')
   checks.push('report detail and preview ignore responses from an earlier selection')
 
-  assert.equal(await host.getByRole('button', { name: '预览报告', exact: true }).isDisabled(), true)
+  await page.evaluate(() => window.__race.pending['report-1'](new Error('detail unavailable')))
+  await host.getByRole('alert').getByText(/detail unavailable/).waitFor()
+  assert.equal(await host.getByRole('button', { name: '预览', exact: true }).count(), 0)
+  await host.getByRole('button', { name: '重试', exact: true }).click()
+  await page.waitForFunction(() => !!window.__race.pending['report-1'])
+  await page.evaluate(() => window.__race.pending['report-1'](window.__race.reports[0]))
+  await host.getByText('RACE-1 v1', { exact: true }).waitFor()
+  assert.equal(await host.getByRole('alert').count(), 0)
+  const createPreview = host.getByRole('button', { name: '预览报告', exact: true })
+  const noSource = host.getByText('尚未选择报告数据', { exact: true })
+  await noSource.waitFor()
+  assert.equal(await createPreview.count(), 0)
+  const source = { kind: 'analysis', id: 11, status: 'completed', name: 'REPORT-RUN', sampleCount: 1 }
+  await page.evaluate(input => window.__race.mountReports(input, { canReadAnalysis: false }), source)
+  await settle()
+  assert.equal(await noSource.isVisible(), true)
+  assert.equal(await createPreview.count(), 0)
+  await page.evaluate(input => window.__race.mountReports(input, { canWrite: false }), source)
+  assert.equal(await createPreview.isDisabled(), true)
+  checks.push('report detail retries and creation is unavailable without a readable source and write permission')
   await page.evaluate(() => {
     const r = window.__race
     r.reportCalls = []
     Object.assign(r.api, {
       reportTemplates: async () => [
-        { id: 1, key: 'default-template', name: '默认模板', version: 1 },
-        { id: 2, key: 'test-template', name: '测试模板', version: 1 }
+        { id: 1, key: 'default-template', name: '默认模板', version: 1, enabled: true, schema: {} },
+        { id: 2, key: 'test-template', name: '测试模板', version: 1, enabled: true, schema: {} }
       ],
-      reportPrinters: async () => ({ printers: [{ name: 'printer-test', display_name: '测试打印机', virtual: true }] }),
+      reportPrinters: async () => ({ printers: [{ name: 'printer-test', display_name: '测试打印机', virtual: true, system: false, default: true }] }),
       reportPreview: async () => '<p>report preview</p>',
       createReport: async (_token, payload) => {
         r.reportCalls.push({ action: 'create', payload })
-        return { ...r.reports[0], id: 3, report_number: 'CREATED', status: 'draft' }
+        r.created = { ...r.reports[0], id: 3, report_number: payload.report_number, status: 'draft',
+          template_id: 2, arrangement: payload.arrangement, filter: payload.filters }
+        r.reports.push(r.created)
+        return r.created
       },
       confirmReport: async (_token, id) => {
         r.reportCalls.push({ action: 'confirm', id })
-        return { ...r.reports[0], id: 3, report_number: 'CREATED', status: 'confirmed' }
+        await r.defer('confirm')
+        r.reports[2] = { ...r.created, status: 'confirmed' }
+        return r.reports[2]
       },
       exportReport: async (_token, id, payload) => {
         r.reportCalls.push({ action: 'export', id, payload })
@@ -103,11 +138,16 @@ export async function checkRequestRaces(page, checks) {
   await host.getByRole('button', { name: '交换排列', exact: true }).click()
   await host.getByLabel('样品筛选', { exact: true }).fill('S1')
   await host.getByLabel('元素筛选', { exact: true }).fill('Cu')
-  await host.getByRole('button', { name: '预览报告', exact: true }).click()
+  await createPreview.click()
   const exportPdf = host.getByRole('button', { name: '确认并导出', exact: true })
   await exportPdf.waitFor()
   const download = page.waitForEvent('download')
   await exportPdf.click()
+  await page.waitForFunction(() => !!window.__race.pending.confirm)
+  assert.equal(await exportPdf.isDisabled(), true)
+  assert.equal(await host.getByLabel('Windows 打印机', { exact: true }).isDisabled(), true)
+  assert.equal(await page.evaluate(() => window.__race.reportCalls.length), 2)
+  await page.evaluate(() => window.__race.pending.confirm())
   assert.equal((await download).suggestedFilename(), 'result.pdf')
   await host.getByLabel('Windows 打印机', { exact: true }).selectOption('printer-test')
   await host.getByRole('button', { name: '打印', exact: true }).click()
@@ -147,8 +187,11 @@ export async function checkRequestRaces(page, checks) {
     r.api.methodLines = (_token, id) => r.defer(`lines-${id}`)
     r.methodA = a.id
     r.methodB = b.id
-    r.mountMethod = (id) =>
-      r.root.render(r.React.createElement(SpectralLinesPanel, { ...r.props, methodId: id, onChanged: async () => {} }))
+    const methodOptions = await r.api.methodOptions(r.props.token)
+    r.mountMethod = (id) => r.mount(SpectralLinesPanel, {
+      ...r.props, methodId: id, visible: true, copying: false, importedStandards: false, editorRef: null,
+      methodOptions, conditions: (id === a.id ? a : b).version.conditions, onBusyChange: () => {}, onChanged: async () => {}
+    })
     r.mountMethod(a.id)
   })
   await page.waitForFunction(() => !!window.__race.pending[`lines-${window.__race.methodA}`])
@@ -163,7 +206,8 @@ export async function checkRequestRaces(page, checks) {
     const r = window.__race
     r.pending[`lines-${r.methodA}`](r.linesA)
   })
-  await page.waitForTimeout(50)
+  await settle()
+  assert.equal(await host.locator('strong[title^="NEW_RESPONSE"]').isVisible(), true)
   assert.equal(await host.locator('strong[title^="OLD_RESPONSE"]').count(), 0)
   checks.push('method switch ignores the previous method line response')
 
@@ -192,7 +236,7 @@ export async function checkRequestRaces(page, checks) {
       return r.taskA
     }
     r.api.stepAcquisitionTask = (_token, id) => r.defer(`step-${id}`)
-    r.root.render(r.React.createElement(SpectroscopyWorkbench, {
+    r.mount(SpectroscopyWorkbench, {
       mode: 'evaporation-acquisition',
       token: r.props.token,
       permissions: ['acquisition.read', 'acquisition.write', 'acquisition.execute'],
@@ -200,20 +244,21 @@ export async function checkRequestRaces(page, checks) {
       currentMethod: null,
       onNavigate: () => {},
       onViewSpectra: () => {},
-      onLockChange: () => {},
+      onLockChange: reason => { r.lock = reason },
       onToast: r.props.onToast
-    }))
+    })
   })
   const taskRow = (name) => host.getByRole('row').filter({ hasText: name })
   const enterTask = (name) => taskRow(name).getByRole('button', { name: '进入摄谱', exact: true })
   const console = host.getByTestId('spectroscopy-console')
   const returnToTasks = host.getByRole('button', { name: '结束', exact: true })
   await enterTask('RACE-TASK-A').click()
-  await console.getByText('RACE-TASK-A', { exact: true }).waitFor()
+  await console.locator('.capture-task-caption').getByText('RACE-TASK-A', { exact: true }).waitFor()
   await console.getByRole('button', { name: '试样摄谱', exact: true }).click()
   await page.waitForFunction(() => !!window.__race.pending[`step-${window.__race.taskA.id}`])
   assert.equal(await returnToTasks.isDisabled(), true)
-  assert.equal(await console.getByRole('button', { name: '关闭摄谱工作台', exact: true }).isDisabled(), true)
+  assert.equal(await console.getByRole('button', { name: '隐藏摄谱窗口', exact: true }).isDisabled(), true)
+  await page.waitForFunction(() => !!window.__race.lock)
   assert.equal(await taskRow('RACE-TASK-B').count(), 0)
   for (const label of ['单步', '连续采集', '停止连续'])
     assert.equal(await host.getByRole('button', { name: label, exact: true }).count(), 0)
@@ -223,8 +268,9 @@ export async function checkRequestRaces(page, checks) {
     r.pending[`step-${r.taskA.id}`](r.taskA)
   })
   await returnToTasks.click()
+  await page.waitForFunction(() => !window.__race.lock)
   await enterTask('RACE-TASK-B').click()
-  await console.getByText('RACE-TASK-B', { exact: true }).waitFor()
+  await console.locator('.capture-task-caption').getByText('RACE-TASK-B', { exact: true }).waitFor()
   checks.push('one-click acquisition locks task switching until completion and allows entry to the next task')
   await page.evaluate(() => {
     const r = window.__race

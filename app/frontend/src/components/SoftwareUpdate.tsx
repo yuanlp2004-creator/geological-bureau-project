@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpCircle, CheckCircle2, Download, RefreshCw, X } from 'lucide-react'
 import { discard, finish, stage, type Progress, type UpdateOffer, type Updates } from '../platform/updates'
-import './software-update.css'
 
 export function UpdateSettings({ updates }: { updates: Updates }) {
   if (!updates.desktop) return null

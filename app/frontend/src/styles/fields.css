@@ -1,0 +1,75 @@
+.settings-section:last-child {
+  grid-column: span 2;
+}
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 15px;
+  margin-top: 20px;
+}
+.field > span {
+  display: block;
+  margin-bottom: 7px;
+  color: #728499;
+  font-size: 11px;
+}
+.field input,
+.field select {
+  width: 100%;
+  height: 35px;
+  padding: 0 10px;
+  color: #435a70;
+  border: 1px solid #dce5ed;
+  border-radius: 5px;
+  background: #fbfcfd;
+  font-size: 11px;
+}
+.field input:focus {
+  border-color: #8db6ec;
+}
+.field-with-action {
+  display: flex;
+  gap: 5px;
+}
+.field-with-action input {
+  min-width: 0;
+  flex: 1;
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 18px;
+  padding-top: 15px;
+  border-top: 1px solid #edf1f4;
+}
+.toggle-row span {
+  display: block;
+}
+.toggle-row strong,
+.toggle-row small {
+  display: block;
+}
+.toggle-row strong {
+  color: #53697d;
+  font-size: 11px;
+}
+.toggle-row small {
+  margin-top: 3px;
+  color: #9ba7b3;
+  font-size: 10px;
+}
+.hidden-picker {
+  display: none;
+}
+.numeric-input-invalid {
+  border-color: #c86d65 !important;
+  box-shadow: 0 0 0 3px rgba(181, 70, 61, 0.08) !important;
+}
+.numeric-input-error {
+  display: block;
+  margin-top: 4px;
+  color: #b5463d;
+  font-size: 10px;
+  line-height: 1.35;
+}

@@ -7,7 +7,6 @@ import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { CaptureLineBar } from './CaptureLineBar'
 import { LegacyDeskDock } from './legacyDesk'
 import { resolveSpectroscopyStatus, type SpectroscopyStatusInput } from './spectroscopyStatus'
-import './capture-operation-layout.css'
 
 type Command = { run: () => unknown; enabled: boolean; disabledReason?: string }
 type Props = SpectroscopyStatusInput & {

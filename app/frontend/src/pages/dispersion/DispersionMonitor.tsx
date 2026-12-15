@@ -141,7 +141,7 @@ export function DispersionMonitor({
         { label: '当前阶段', value: active.positioning ? '正在定位转角' : statusLabels[active.status] },
         { label: '燃烧帧 / 暗帧', value: `${active.burn_frames_captured}/${active.frame_count} · ${active.dark_frames_captured}/${active.dark_frame_count}` }
       ] : []}
-      ccd={selectedCcd} ccdIndices={active?.ccd_indices ?? []} onCcdChange={setSelectedCcd} hash={active?.last_event?.details.sha256}
+      ccd={selectedCcd} ccdIndices={active?.ccd_indices ?? []} onCcdChange={setSelectedCcd} hash={active?.last_event?.details?.sha256}
       >
       {spectrum}
     </SpectroscopyConsole>

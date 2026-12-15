@@ -13,28 +13,40 @@ from ..schemas.spectrum_viewer import (
     SpectrumPrintRequest,
     SpectrumSampleNumbersRequest,
 )
+from ..schemas.spectrum_responses import (
+    SpectrumCalibrationResponse,
+    SpectrumConcentrationPreview,
+    SpectrumDisplayProfile,
+    SpectrumFileSummary,
+    SpectrumPointCopy,
+    SpectrumPointResponse,
+    SpectrumPrintResponse,
+    SpectrumRecordResponse,
+    SpectrumRecordSummary,
+    SpectrumSampleNumbersResponse,
+    SpectrumWorkbenchCalibrationResponse,
+)
 from ..auth import Session
 from ..modules.spectrum_viewer import SpectrumViewerError
 from ..printing import output_spectrum
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
 from .errors import translate_errors
+from .spectrum_output import spectrum_print_response
 
 router = APIRouter()
 
 
-@router.get('/api/v1/spectra/display-profiles', tags=['spectra'])
+@router.get('/api/v1/spectra/display-profiles', tags=['spectra'],
+             response_model=list[SpectrumDisplayProfile], response_model_exclude_unset=True)
 def display_profiles(_: Session = Depends(require_permission('spectra.read')), *, runtime: Runtime = Depends(get_runtime)) -> list[dict]:
     display=runtime.service.get_settings()['display']
     return [{'id':0,'name':'软件设置','screen_width_mm':display['screen_width_mm'],'screen_resolution_px':display['screen_resolution_px']},*[{key:p[key] for key in ('id','name','screen_width_mm','screen_resolution_px')}
             for p in runtime.devices_service().profiles() if p['enabled']]]
 
 
-def spectrum_viewer_error(exc: SpectrumViewerError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
-
-
-@router.get("/api/v1/spectra/records", tags=["spectra"])
+@router.get("/api/v1/spectra/records", tags=["spectra"],
+             response_model=list[SpectrumRecordSummary], response_model_exclude_unset=True)
 def list_spectrum_records(
     kind: str = Query(default="all"),
     limit: int = Query(default=100, ge=1, le=200),
@@ -47,32 +59,35 @@ def list_spectrum_records(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict]:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().list(
             kind=kind, limit=limit, angle_deg=angle_deg, offset=offset, query=query, scope=scope, group=group
         )
 
 
-@router.get('/api/v1/spectra/files', tags=['spectra'])
+@router.get('/api/v1/spectra/files', tags=['spectra'],
+             response_model=list[SpectrumFileSummary], response_model_exclude_unset=True)
 def list_spectrum_files(scope: str = Query(default='all'), kind: str = Query(default='all'), query: str = Query(default='', max_length=200),
                         angle_deg: float | None = Query(default=None), _: Session = Depends(require_permission('spectra.read')),
                         *, runtime: Runtime = Depends(get_runtime)) -> list[dict]:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().files(scope=scope, kind=kind, query=query, angle_deg=angle_deg)
 
 
-@router.get('/api/v1/spectra/sample-numbers', tags=['spectra'])
+@router.get('/api/v1/spectra/sample-numbers', tags=['spectra'],
+             response_model=SpectrumSampleNumbersResponse, response_model_exclude_unset=True)
 def get_spectrum_sample_numbers(
     group: str = Query(min_length=1, max_length=128),
     _: Session = Depends(require_permission('spectra.read')),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().sample_numbers(group)
 
 
-@router.put('/api/v1/spectra/sample-numbers', tags=['spectra'])
+@router.put('/api/v1/spectra/sample-numbers', tags=['spectra'],
+             response_model=SpectrumSampleNumbersResponse, response_model_exclude_unset=True)
 def save_spectrum_sample_numbers(
     payload: SpectrumSampleNumbersRequest,
     group: str = Query(min_length=1, max_length=128),
@@ -81,14 +96,15 @@ def save_spectrum_sample_numbers(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().save_sample_numbers(
             group, payload.revision, [entry.model_dump() for entry in payload.entries], session.user_id,
             preserve_remaining=payload.preserve_remaining,
         )
 
 
-@router.get("/api/v1/spectra/{record_id}", tags=["spectra"])
+@router.get("/api/v1/spectra/{record_id}", tags=["spectra"],
+             response_model=SpectrumRecordResponse, response_model_exclude_unset=True)
 def get_spectrum_record(
     record_id: str,
     ccd: int = Query(default=0, ge=0, le=255),
@@ -105,7 +121,7 @@ def get_spectrum_record(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         result = runtime.spectrum_viewer_service().get(
             record_id,
             ccd=ccd,
@@ -148,7 +164,8 @@ def get_spectrum_record(
     return result
 
 
-@router.get('/api/v1/spectra/{record_id}/calibration', tags=['spectra'])
+@router.get('/api/v1/spectra/{record_id}/calibration', tags=['spectra'],
+             response_model=SpectrumCalibrationResponse, response_model_exclude_unset=True)
 def spectrum_calibration(
     record_id: str,
     scope: Literal['reference', 'all'],
@@ -160,7 +177,7 @@ def spectrum_calibration(
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
     interval = calibration_interval(exposure_start, exposure_end)
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().calibrate(record_id, ccd, scope, interval)
 
 
@@ -170,7 +187,8 @@ def calibration_interval(start: int | None, end: int | None) -> tuple[int, int] 
     return (start, end) if start is not None and end is not None else None
 
 
-@router.post('/api/v1/spectra/{record_id}/calibration', tags=['spectra'])
+@router.post('/api/v1/spectra/{record_id}/calibration', tags=['spectra'],
+             response_model=SpectrumWorkbenchCalibrationResponse, response_model_exclude_unset=True)
 def calibrate_spectrum_workbench(
     record_id: str,
     payload: SpectrumCalibrationRequest,
@@ -179,37 +197,40 @@ def calibrate_spectrum_workbench(
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
     interval = calibration_interval(payload.exposure_start, payload.exposure_end)
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().calibrate(
             record_id, payload.ccd, payload.scope, interval, prior_positions=payload.prior_positions
         )
 
 
-@router.get("/api/v1/spectra/{record_id}/concentrations", tags=["spectra"])
+@router.get("/api/v1/spectra/{record_id}/concentrations", tags=["spectra"],
+             response_model=SpectrumConcentrationPreview, response_model_exclude_unset=True)
 def spectrum_concentrations(
     record_id: str, _: Session = Depends(require_permission("spectra.read")),
     *, runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().concentrations(record_id)
 
 
-@router.get("/api/v1/spectra/{record_id}/point-details", tags=["spectra"])
+@router.get("/api/v1/spectra/{record_id}/point-details", tags=["spectra"],
+             response_model=SpectrumPointResponse, response_model_exclude_unset=True)
 def spectrum_point_details(record_id: str, ccd: int = Query(default=0, ge=0, le=255),
     reference_offset_points: int = Query(default=0, ge=-100000, le=100000),
     point: int = Query(ge=0, le=100000), all_points: bool = False, session: Session = Depends(require_permission("spectra.read")),
     *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=None if all_points else point, reference_offset_points=reference_offset_points)
 
 
-@router.post("/api/v1/spectra/{record_id}/point-details/copy", tags=["spectra"])
+@router.post("/api/v1/spectra/{record_id}/point-details/copy", tags=["spectra"],
+             response_model=SpectrumPointCopy, response_model_exclude_unset=True)
 def copy_spectrum_point_details(record_id: str, ccd: int = Query(default=0, ge=0, le=255),
     reference_offset_points: int = Query(default=0, ge=-100000, le=100000),
     point: int = Query(ge=0, le=100000), orientation: str = Query(pattern='^(vertical|horizontal)$'),
     session: Session = Depends(require_permission('spectra.export')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
     from ..modules.spectrum_viewer import point_details_text
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         details = runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=point, reference_offset_points=reference_offset_points)
         text = point_details_text(details, orientation)
     with runtime.database.write() as db:
@@ -225,7 +246,7 @@ def print_spectrum_point_details(record_id: str, ccd: int = Query(default=0, ge=
     point: int = Query(ge=0, le=100000), session: Session = Depends(require_permission("spectra.export")),
     *, runtime: Runtime = Depends(get_runtime)) -> Response:
     from ..modules.spectrum_pdf import render_point_details_pdf
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         details = runtime.spectrum_viewer_service().point_details(record_id, ccd=ccd, point=point, reference_offset_points=reference_offset_points)
         content = render_point_details_pdf(details)
     with runtime.database.write() as db:
@@ -255,7 +276,7 @@ def export_spectrum_record(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Response:
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         content, digest, point_count = runtime.spectrum_viewer_service().export_csv(
             record_id,
             ccd=ccd,
@@ -306,7 +327,8 @@ def export_spectrum_record(
     )
 
 
-@router.post("/api/v1/spectra/{record_id}/print", tags=["spectra"])
+@router.post("/api/v1/spectra/{record_id}/print", tags=["spectra"],
+             response_model=SpectrumPrintResponse, response_model_exclude_unset=True)
 def audit_spectrum_print(
     record_id: str,
     payload: SpectrumPrintRequest,
@@ -323,7 +345,7 @@ def audit_spectrum_print(
                 "details": {},
             },
         )
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         runtime.spectrum_viewer_service().get(record_id, ccd=payload.ccd, line=payload.line)
     details = {"record_id": record_id, **payload.model_dump(mode="json")}
     with runtime.database.write() as db:
@@ -345,18 +367,6 @@ def audit_spectrum_print(
     }
 
 
-def spectrum_print_response(output: str, content: bytes, headers: dict[str, str]) -> Response:
-    if output == 'pdf':
-        return Response(content, media_type='application/pdf', headers=headers)
-    if output == 'queued':
-        return Response(status_code=204)
-    if output == 'cancelled':
-        raise HTTPException(409, '已取消 Windows 打印')
-    if output == 'printer_not_found':
-        raise HTTPException(422, '选择的打印机已不可用，请重新选择')
-    raise HTTPException(500, '未能提交打印，请检查打印机、纸型和打印队列')
-
-
 @router.post("/api/v1/spectra/{record_id}/print-pdf", tags=["spectra"])
 def print_spectrum_pdf(
     record_id: str,
@@ -367,7 +377,7 @@ def print_spectrum_pdf(
 ) -> Response:
     if payload.capture_turn_index is not None and 'acquisition.read' not in session.permissions:
         raise HTTPException(403, '没有读取摄谱记录的权限')
-    with translate_errors(SpectrumViewerError, spectrum_viewer_error):
+    with translate_errors(SpectrumViewerError):
         content, result = runtime.spectrum_viewer_service().render_visible_pdf(
             record_id,
             selected_record_ids=payload.selected_record_ids,

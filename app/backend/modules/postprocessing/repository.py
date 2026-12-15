@@ -6,8 +6,11 @@ import json
 import sqlite3
 import struct
 from typing import Any
+from ..acquisition import SampleQueries
 from ..methods import MethodService
+from ..spectrum_migration import SpectrumSources
 from ...db import Database
+from ..result_migration import ResultSources
 from .errors import PostProcessingError
 from .serialization import _sha
 
@@ -50,14 +53,8 @@ class PostProcessingRepository:
 
     def edt_records(self, limit: int | None = 200, source_sha256: str | None = None) -> list[dict[str, Any]]:
         with self.database.read() as db:
-            rows = db.execute(
-                "SELECT id, format, source_sha256, record_index, sample_no, sample_name, band_name, long_name, measure_time, "
-                "frame_count, ccd_count, points_per_ccd, ccd_indices_json, layout_json, ignition_json, details_json "
-                "FROM spectrum_bands WHERE format IN ('edt','cmt') "
-                + ("AND source_sha256=? ORDER BY record_index, id" if source_sha256 else "ORDER BY id DESC")
-                + (" LIMIT ?" if limit is not None else ""),
-                (*([source_sha256] if source_sha256 else []), *([max(1, min(int(limit), 500))] if limit is not None else [])),
-            ).fetchall()
+            maximum = max(1, min(int(limit), 500)) if limit is not None else None
+            rows = SpectrumSources(db).full_time_index(source_sha256, maximum)
         return [
             {
                 "id": self._id("raw", int(row["id"])),
@@ -87,9 +84,7 @@ class PostProcessingRepository:
         if db is None:
             with self.database.read() as connection:
                 return self._raw(identifier, connection)
-        row = db.execute(
-            "SELECT * FROM spectrum_bands WHERE id=? AND format IN ('edt','cmt')", (int(value),)
-        ).fetchone()
+        row = SpectrumSources(db).full_time(int(value))
         if row is None:
             raise PostProcessingError(
                 "postprocessing_full_interval_not_found",
@@ -206,10 +201,7 @@ class PostProcessingRepository:
                 for item in reader.published()
             ]
             sources: list[dict[str, Any]] = []
-            for row in db.execute(
-                "SELECT rm.id, rm.source_sha256, rm.format, rm.payload_json FROM result_matrices rm ORDER BY rm.id DESC LIMIT ?",
-                (maximum,),
-            ).fetchall():
+            for row in ResultSources(db).latest(maximum):
                 payload = json.loads(row["payload_json"] or "{}")
                 sources.append(
                     {
@@ -223,13 +215,7 @@ class PostProcessingRepository:
                         "measure_time": payload.get("measure_time"),
                     }
                 )
-            for row in db.execute(
-                "SELECT s.id, s.result_sha256, s.sample_name, s.task_id, s.repeat_index, t.method_version_id, "
-                "json_extract(t.simulator_json, '$.measure_time') AS measure_time "
-                "FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id "
-                "WHERE s.finalized=1 ORDER BY s.id DESC LIMIT ?",
-                (maximum,),
-            ).fetchall():
+            for row in SampleQueries(db).latest(maximum):
                 sources.append(
                     {
                         "id": self._id("sample", row["id"]),

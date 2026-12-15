@@ -1,9 +1,7 @@
 from __future__ import annotations
 import struct
+from ..exposure import LOW_AVERAGE, mean_blob
 from .values import AcquisitionError
-
-
-LOW_AVERAGE = 0.1
 
 
 def _pack_uint16(points: list[int]) -> bytes:
@@ -52,9 +50,4 @@ def average_points(
         raise AcquisitionError("acquisition_burn_missing", "没有可用于均值计算的燃烧帧")
     burns = [_unpack_uint16(blob, points_count) for blob in burn_blobs]
     darks = [_unpack_uint16(blob, points_count) for blob in dark_blobs]
-    values: list[float] = []
-    for point_index in range(points_count):
-        burn = sum(frame[point_index] for frame in burns) / (len(burns) * burn_cycle_seconds)
-        dark = sum(frame[point_index] for frame in darks) / (len(darks) * dark_cycle_seconds) if darks else 0.0
-        values.append(max(LOW_AVERAGE, burn - dark))
-    return _pack_float32(values)
+    return mean_blob(burns, darks, burn_cycle_seconds, dark_cycle_seconds)

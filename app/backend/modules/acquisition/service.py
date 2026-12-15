@@ -1,5 +1,5 @@
 from __future__ import annotations
-import hashlib
+
 import json
 import sqlite3
 import threading
@@ -8,34 +8,38 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Literal
 from uuid import uuid4
+
 from ...db import Database, utc_now
-from ..devices import (AcqSimulatorAdapter, SerialAcqAdapter, create_device_adapter, monitor_capture,
-                       AcquisitionState as DeviceAcquisitionState, DeviceError, DeviceEvent)
-from ..devices.motor_turn import prepare_motor_turn, requires_motor
-from ..devices.capture_sequence import CaptureSequence
-from ..devices.ownership import CaptureDevice
-from ..sample_queues import SampleQueueService
+from ..methods import OpticalCatalog
+from ..devices import (
+    AcqSimulatorAdapter,
+    AcquisitionState as DeviceAcquisitionState,
+    CaptureDevice,
+    CaptureSequence,
+    DeviceError,
+    DeviceEvent,
+    SerialAcqAdapter,
+    create_device_adapter,
+    monitor_capture,
+    prepare_motor_turn,
+    requires_motor,
+)
 from .execution import (
     AttemptAction,
     StepAction,
-    capture_completed,
-    countdown_tick,
-    frame_received,
     plan_step,
     resolve_attempt,
     serial_countdown_finished,
 )
-from .monitoring import (
-    evaluate_event_monitoring,
-    format_anomaly_summary,
-)
 from .monitoring_repository import (
-    attempt_key,
     get_monitoring_state,
     monitoring_config,
-    record_decision,
     save_monitoring_state,
 )
+from .drafts import AcquisitionDrafts
+from .frame_store import attempt_complete, store_damaged
+from .progress import CaptureProgress
+from .records import CaptureRecords
 from .repository import AcquisitionRepository
 from .simulation import _seeded_acquisition_event, replay_request
 from .values import AcquisitionError, AcquisitionState, _json
@@ -63,7 +67,7 @@ class _FrameRequest:
 class AcquisitionService:
     def current_sample_context(self, *, preflight=True, use_queue=True) -> dict[str, Any]:
         from ..methods import MethodService
-        from ..devices.service import DeviceService
+        from ..devices import DeviceService
         method = MethodService(self.database).current()
         if not method['method_id'] or not method['actions']['can_acquire']:
             raise AcquisitionError('current_method_required', '请先打开可用于摄谱的当前方法')
@@ -120,78 +124,19 @@ class AcquisitionService:
             "AND json_extract(t.simulator_json, '$.source_format') IN ('cdt', 'cmt')", sample_ids)
         return [json.loads(row['layout']) for row in rows if row['layout']]
 
-    @staticmethod
-    def interval_band(connection, sample_id: int, ccd_index: int, interval: tuple[int, int] | None = None, *, turn_index: int | None = None,
-                      allow_single_frame: bool = False):
-        """Detached, hash-checked acquisition values in the caller's transaction."""
-        from .codec import average_points, _unpack_float32
-        from .turns import interval_band
-        turn_band = interval_band(connection, sample_id, ccd_index, interval, turn_index)
-        if turn_band is not None:
-            return turn_band
-        row = connection.execute(
-            'SELECT b.*, t.burn_cycle_seconds,t.dark_cycle_seconds FROM acquisition_sample_bands b '
-            'JOIN acquisition_samples s ON s.id=b.sample_id JOIN acquisition_tasks t ON t.id=s.task_id '
-            'WHERE b.sample_id=? AND b.ccd_index=?', (sample_id, ccd_index),
-        ).fetchone()
-        if row is None:
-            if interval is not None:
-                task = connection.execute('SELECT t.* FROM acquisition_tasks t JOIN acquisition_samples s ON s.task_id=t.id WHERE s.id=?', (sample_id,)).fetchone()
-                frames = connection.execute('SELECT * FROM acquisition_frames WHERE sample_id=? AND ccd_index=? AND damaged=0 ORDER BY frame_index', (sample_id, ccd_index)).fetchall()
-                if task and frames:
-                    for frame in frames:
-                        blob = bytes(frame['points_blob'] or b'')
-                        if len(blob) != int(frame['points_count']) * 2 or hashlib.sha256(blob).hexdigest() != frame['points_sha256']:
-                            raise AcquisitionError('analysis_band_integrity_failed', '采集中分时帧校验失败')
-                    start, end = interval
-                    burn = [bytes(frame['points_blob']) for frame in frames if frame['phase'] == 'burn' and start - 1 <= frame['frame_index'] < end]
-                    dark = [bytes(frame['points_blob']) for frame in frames if frame['phase'] == 'dark']
-                    if len(burn) == end - start + 1:
-                        count = int(frames[0]['points_count'])
-                        blob = average_points(burn, dark, count, burn_cycle_seconds=task['burn_cycle_seconds'], dark_cycle_seconds=task['dark_cycle_seconds'])
-                        return {'points': _unpack_float32(blob, count), 'interval': interval, 'provisional': True}
-                raise AcquisitionError('analysis_interval_waiting', '等待谱线曝光区间的完整燃烧帧')
-            raise AcquisitionError('analysis_band_missing', '谱线对应的 CCD 谱带不存在')
-        count = int(row['points_count'])
-        mean = bytes(row['mean_blob'])
-        if len(mean) != count * 4 or hashlib.sha256(mean).hexdigest() != row['mean_sha256']:
-            raise AcquisitionError('analysis_band_integrity_failed', '谱带形状或 SHA-256 校验失败')
-        if interval is not None:
-            burn = bytes(row['burn_frames_blob'] or b'')
-            dark = bytes(row['dark_frames_blob'] or b'')
-            for blob, frames, digest in ((burn, row['burn_frame_count'], row['burn_sha256']),
-                                         (dark, row['dark_frame_count'], row['dark_sha256'])):
-                if len(blob) != int(frames) * count * 2 or (blob and hashlib.sha256(blob).hexdigest() != digest):
-                    raise AcquisitionError('analysis_interval_frames_missing', '谱线区间需要完整且通过哈希检查的分时帧')
-            start, end = interval
-            minimum_end = start if allow_single_frame else start + 1
-            frames = connection.execute('SELECT * FROM acquisition_frames WHERE sample_id=? AND ccd_index=? AND damaged=0 ORDER BY frame_index', (sample_id, ccd_index)).fetchall()
-            if frames:
-                for frame in frames:
-                    blob = bytes(frame['points_blob'] or b'')
-                    if len(blob) != count * 2 or hashlib.sha256(blob).hexdigest() != frame['points_sha256']:
-                        raise AcquisitionError('analysis_band_integrity_failed', '分时帧校验失败')
-                burns = [bytes(frame['points_blob']) for frame in frames if frame['phase'] == 'burn' and start - 1 <= frame['frame_index'] < end]
-                darks = [bytes(frame['points_blob']) for frame in frames if frame['phase'] == 'dark']
-                if not (1 <= start and minimum_end <= end) or len(burns) != end - start + 1:
-                    raise AcquisitionError('analysis_interval_invalid', '谱线曝光段超出实际完整帧范围')
-                mean = average_points(burns, darks, count, burn_cycle_seconds=row['burn_cycle_seconds'], dark_cycle_seconds=row['dark_cycle_seconds'])
-                return {'points': _unpack_float32(mean, count), 'mean_sha256': row['mean_sha256'], 'interval': interval}
-            if not (1 <= start and minimum_end <= end <= int(row['burn_frame_count'])):
-                raise AcquisitionError('analysis_interval_invalid', '谱线曝光段超出实际燃烧帧范围')
-            mean = average_points([burn[i * count * 2:(i + 1) * count * 2] for i in range(start - 1, end)],
-                [dark[i * count * 2:(i + 1) * count * 2] for i in range(int(row['dark_frame_count']))], count,
-                burn_cycle_seconds=row['burn_cycle_seconds'], dark_cycle_seconds=row['dark_cycle_seconds'])
-        return {'points': _unpack_float32(mean, count), 'mean_sha256': row['mean_sha256'], 'interval': interval}
+    interval_band = staticmethod(CaptureRecords.interval_band)
 
     def __init__(self, database: Database, *, exit_gate=None, on_frame_saved=None, on_serial_notice=None,
                  ownership=None, handoff=None):
         self.database = database
-        self.sample_queues = SampleQueueService(database)
         self._adapters: dict[int, AcqSimulatorAdapter | SerialAcqAdapter] = {}
         self._task_locks: dict[int, threading.Lock] = {}
         self._task_locks_guard = threading.Lock()
         self.repository = AcquisitionRepository(database)
+        self.sample_queues = self.repository.sample_queues
+        self._drafts = AcquisitionDrafts(self.repository)
+        self._progress = CaptureProgress(self.repository)
+        self.records = CaptureRecords(self.repository)
         self._exit_gate = exit_gate
         self._on_frame_saved = on_frame_saved
         self._on_serial_notice = on_serial_notice
@@ -392,7 +337,7 @@ class AcquisitionService:
 
     def _start(self, task_id: int, actor_user_id: int | None = None, *, turn_index: int | None = None,
                single_turn: bool = False, band_name: str | None = None) -> dict[str, Any]:
-        from .turns import context, runtime
+        from .turns import context
 
         task, _, profile = self.repository._context(task_id)
         if task["discarded_at"]:
@@ -418,11 +363,7 @@ class AcquisitionService:
             except AcquisitionError as exc:
                 self._fail_task(task_id, exc.code, exc.message, actor_user_id)
                 raise
-            with self.database.write() as db:
-                runtime(db, task_id, awaiting_turn=False, turn_closed=False, single_turn=single_turn)
-                db.execute("UPDATE acquisition_tasks SET status='pre_excitation',paused_from=NULL,adapter_session_id=?,last_message=?,updated_at=? WHERE id=?",
-                           (adapter.session_id, '准备下一转角摄谱', utc_now(), task_id))
-                self.repository._audit(db, actor_user_id, 'acquisition.turn.start', task_id, {'turn_index': expected, 'single_turn': single_turn})
+            self._progress.begin_turn(task_id, adapter.session_id, expected, actor_user_id, single_turn=single_turn)
             self._run_serial(task_id, adapter, actor_user_id)
             return self.repository._task_dict(task_id)
         if status == AcquisitionState.BETWEEN_REPEATS.value:
@@ -456,48 +397,8 @@ class AcquisitionService:
         except AcquisitionError as exc:
             self._fail_task(task_id, exc.code, exc.message, actor_user_id)
             raise
-        now = utc_now()
-        next_state = (
-            AcquisitionState.COUNTDOWN.value
-            if float(task["countdown_seconds"]) > 0
-            else AcquisitionState.PRE_EXCITATION.value
-        )
-        with self.database.write() as db:
-            runtime(db, task_id, single_turn=single_turn)
-            if band_name is not None:
-                excitation = json.loads(task['excitation_condition_json'] or '{}')
-                excitation['band_name'] = band_name
-                db.execute('UPDATE acquisition_tasks SET sample_name=?, excitation_condition_json=? WHERE id=?',
-                           (band_name, _json(excitation), task_id))
-            sample_id = self.repository._create_sample(db, task, sample_name=band_name)
-            db.execute(
-                (
-                    "UPDATE acquisition_tasks SET status=?, adapter_session_id=?, "
-                    "countdown_remaining=?, last_event_json=?, last_message=?, started_at=?, "
-                    "updated_at=? WHERE id=?"
-                ),
-                (
-                    next_state,
-                    adapter.session_id,
-                    task["countdown_seconds"],
-                    _json(event.to_dict()),
-                    "预激发已准备" if next_state == "pre_excitation" else "倒计时开始",
-                    now,
-                    now,
-                    task_id,
-                ),
-            )
-            self.repository._message(
-                db, task_id, "info", "task.start", "采集已开始", {"state": next_state, "sample_id": sample_id}
-            )
-            self.repository._audit(
-                db,
-                actor_user_id,
-                "acquisition.task.start",
-                task_id,
-                {"state": next_state, "correlation_id": event.correlation_id,
-                 **({'band_name': band_name} if band_name is not None else {})},
-            )
+        self._progress.start(task, adapter.session_id, event, actor_user_id,
+                             single_turn=single_turn, band_name=band_name)
         self._run_serial(task_id, adapter, actor_user_id)
         return self.repository._task_dict(task_id)
 
@@ -523,127 +424,13 @@ class AcquisitionService:
         except DeviceError as exc:
             raise AcquisitionError(exc.code, exc.message, details=exc.details, status_code=409) from exc
 
-    def _finish_repeat(
-        self,
-        db: sqlite3.Connection,
-        task: sqlite3.Row,
-        sample: sqlite3.Row,
-        actor_user_id: int | None,
-        *, accepted_attempts=None,
-    ) -> str:
-        """在调用方事务内固化本次重复，并决定等待下一次还是完成任务。"""
-        from .turns import context, runtime
-        config, state = context(db, task['id'])
-        next_turn = 0
-        more_turns = False
-        if config and config['multiple']:
-            next_turn = state['turn_index'] + 1
-            more_turns = next_turn < len(config['plan'])
-            runtime(db, task['id'], completed_turns=next_turn)
-        completed_repeats = int(task["completed_repeats"]) + 1
-        status = capture_completed(
-            more_turns=more_turns, single_turn=bool(state and state.get('single_turn')),
-            completed_repeats=completed_repeats, repeat_count=int(task['repeat_count']),
-        ).value
-        if more_turns:
-            waiting = status == 'paused'
-            runtime(db, task['id'], turn_index=next_turn, positioned=False, awaiting_turn=waiting, turn_closed=waiting)
-            db.execute("UPDATE acquisition_tasks SET status=?,adapter_session_id=?,burn_frames_captured=0,dark_frames_captured=0,last_event_json=NULL,last_message=?,updated_at=? WHERE id=?",
-                (status, None if waiting else task['adapter_session_id'],
-                 '本转角完成，请开始下一转角摄谱' if waiting else '本转角完成，继续本次重复的下一转角', utc_now(), task['id']))
-            return status
-
-        self.repository._finalize_sample(db, task, sample, actor_user_id, accepted_attempts=accepted_attempts)
-        if status == 'between_repeats':
-            db.execute(
-                "UPDATE acquisition_tasks SET status=?, current_repeat_index=?, completed_repeats=?, "
-                "burn_frames_captured=0, dark_frames_captured=0, last_message=?, updated_at=? WHERE id=?",
-                (
-                    status,
-                    int(task["current_repeat_index"]) + 1,
-                    completed_repeats,
-                    "本次摄谱已完成，请装样后再次点击试样摄谱",
-                    utc_now(),
-                    task['id'],
-                ),
-            )
-        else:
-            self._complete_task(db, task, completed_repeats, actor_user_id)
-        return status
-
-    def _complete_task(
-        self,
-        db: sqlite3.Connection,
-        task: sqlite3.Row,
-        completed_repeats: int,
-        actor_user_id: int | None,
-    ) -> None:
-        """在同一事务内保存任务结果、关联队列并记录完成消息与审计。"""
-        task_id = int(task["id"])
-        sample_hashes = db.execute(
-            "SELECT result_sha256 FROM acquisition_samples WHERE task_id=? ORDER BY repeat_index",
-            (task_id,),
-        ).fetchall()
-        task_hash = hashlib.sha256(
-            "|".join(row["result_sha256"] or "" for row in sample_hashes).encode("ascii")
-        ).hexdigest()
-        db.execute(
-            "UPDATE acquisition_tasks SET status='completed', completed_repeats=?, result_sha256=?, "
-            "completed_at=?, last_message=?, updated_at=? WHERE id=?",
-            (completed_repeats, task_hash, utc_now(), "全部采集完成", utc_now(), task_id),
-        )
-        if task["queue_id"] is not None and task["queue_item_id"] is not None and task["sample_kind"] != "preheat":
-            self.sample_queues.attach_acquisition(
-                int(task["queue_id"]),
-                int(task["queue_item_id"]),
-                task_hash,
-                actor_user_id,
-                connection=db,
-            )
-        self.repository._message(
-            db,
-            task_id,
-            "success",
-            "task.completed",
-            "全部采集完成",
-            {"result_sha256": task_hash},
-        )
-        self.repository._audit(db, actor_user_id, "acquisition.task.completed", task_id, {"repeat_count": completed_repeats})
-
     def _close_adapter(self, task_id: int, *, strict=False, retain=False, retry=False) -> None:
         self._hardware.close(task_id, strict=strict, retain=retain, retry=retry)
 
     def _begin_next_repeat(self, task_id: int, actor_user_id: int | None = None, *, single_turn: bool = False) -> None:
         task, _, profile = self.repository._context(task_id)
         adapter, event = self._start_adapter(task_id, task, profile, next_repeat=True)
-        with self.database.write() as db:
-            from .turns import runtime
-            runtime(db, task_id, turn_index=0, completed_turns=0, positioned=False, awaiting_turn=False, single_turn=single_turn)
-            current = self.repository._context(task_id, db)[0]
-            sample_id = self.repository._create_sample(db, current)
-            db.execute(
-                (
-                    "UPDATE acquisition_tasks SET status='pre_excitation', adapter_session_id=?, "
-                    "burn_frames_captured=0, dark_frames_captured=0, last_event_json=?, "
-                    "last_message=?, updated_at=? WHERE id=?"
-                ),
-                (adapter.session_id, _json(event.to_dict()), "下一次重复预激发已开始", utc_now(), task_id),
-            )
-            self.repository._message(
-                db,
-                task_id,
-                "info",
-                "sample.repeat.start",
-                "下一次重复采集已开始",
-                {"repeat_index": current["current_repeat_index"], "sample_id": sample_id},
-            )
-            self.repository._audit(
-                db,
-                actor_user_id,
-                "acquisition.repeat.start",
-                task_id,
-                {"repeat_index": current["current_repeat_index"]},
-            )
+        self._progress.begin_repeat(task_id, adapter.session_id, event, actor_user_id, single_turn=single_turn)
         self._run_serial(task_id, adapter, actor_user_id)
 
     def _fail_task(
@@ -656,45 +443,7 @@ class AcquisitionService:
         # The UI refreshes ownership on the terminal response. Do slow I/O outside
         # the transaction and keep the adapter for retry if shutdown is unconfirmed.
         self._close_adapter(task_id)
-        with self.database.write() as db:
-            task = db.execute("SELECT * FROM acquisition_tasks WHERE id=?", (task_id,)).fetchone()
-            if task is None or task["status"] in {"completed", "failed", "stopped"}:
-                return
-            if code == 'serial_open_failed' and task['status'] == 'draft' and task['sample_kind'] != 'preheat':
-                if not db.execute('SELECT 1 FROM acquisition_samples WHERE task_id=?', (task_id,)).fetchone():
-                    details = {'code': code, 'message': message, 'status': 'draft'}
-                    db.execute('UPDATE acquisition_tasks SET last_message=?,updated_at=? WHERE id=?',
-                               (message, utc_now(), task_id))
-                    self.repository._message(db, task_id, 'error', code, message, {})
-                    self.repository._audit(db, actor_user_id, 'acquisition.task.start_blocked', task_id, details)
-                    return
-            sample = db.execute(
-                "SELECT * FROM acquisition_samples WHERE task_id=? AND status='collecting' ORDER BY repeat_index DESC LIMIT 1",
-                (task_id,),
-            ).fetchone()
-            if sample is not None:
-                db.execute(
-                    "UPDATE acquisition_samples SET status='failed', failure_code=?, failure_message=?, updated_at=? WHERE id=?",
-                    (code, message, utc_now(), sample["id"]),
-                )
-            db.execute(
-                (
-                    "UPDATE acquisition_tasks SET status='failed', failure_code=?, "
-                    "failure_message=?, last_message=?, last_event_json=COALESCE(?, "
-                    "last_event_json), completed_at=?, updated_at=? WHERE id=?"
-                ),
-                (
-                    code,
-                    message,
-                    message,
-                    _json(event.to_dict()) if event is not None else None,
-                    utc_now(),
-                    utc_now(),
-                    task_id,
-                ),
-            )
-            self.repository._message(db, task_id, "error", code, message, {})
-            self.repository._audit(db, actor_user_id, "acquisition.task.failed", task_id, {"code": code, "message": message})
+        self._progress.fail(task_id, code, message, actor_user_id, event=event)
 
     def step(self, task_id: int, actor_user_id: int | None = None, *, single_repeat: bool = False,
              _serial_adapter=None) -> dict[str, Any]:
@@ -729,42 +478,8 @@ class AcquisitionService:
             ccds, points = turn['ccd_indices'], turn['geometry']['points_per_ccd']
         else:
             ccds = json.loads(task['ccd_indices_json'])
-            points = db.execute('SELECT points_per_ccd FROM ccd_layouts WHERE id=?', (task['ccd_layout_id'],)).fetchone()[0]
+            points = OpticalCatalog(db).points_per_ccd(task["ccd_layout_id"])
         return settings, binding, turn_index, ccds, points
-
-    def _monitor_decision(self, db, task, turn_index, state, action, summary, actor):
-        task_id = task['id']
-        repeat = task['current_repeat_index']
-        detected = state.get('attempt_anomalies', [])
-        observation = state.get('observation', {})
-        offset = observation.get('correction_offset')
-        decision_id = record_decision(db, task_id=task_id, repeat_index=repeat, turn_index=turn_index,
-            attempt=state['attempt'], frame_index=observation.get('frame_index', 0), anomaly_kinds=detected,
-            decision=action, correction_offset=offset, observed=observation, reason=summary, actor_user_id=actor)
-        details = {'decision_id': decision_id, 'repeat_index': repeat, 'turn_index': turn_index,
-                   'attempt': state['attempt'], 'retry_count': state['retry_count'], 'anomaly_kinds': detected,
-                   'correction_offset': offset, 'reason': summary}
-        if action != 'warn':
-            self.repository._audit(db, actor, f'acquisition.decision.{action}', task_id, details)
-        self.repository._message(db, task_id, 'error' if action == 'stop' else 'warning' if detected else 'info',
-                                 f'monitoring.{action}', summary, details)
-
-    def _record_observation(self, db, task, state, result, frame_index, phase, turn_index, actor):
-        detected = result['detected']
-        if detected:
-            summary = format_anomaly_summary(detected, result['observations'])
-            affected = state.get('attempt_anomalies', [])
-            state.update(status='alert', last_summary=summary, last_anomalies=list(dict.fromkeys(affected + detected)),
-                         observation={**result, 'frame_index': frame_index, 'phase': phase})
-            state['attempt_anomalies'] = state['last_anomalies']
-            details = {'repeat_index': task['current_repeat_index'], 'turn_index': turn_index,
-                       'attempt': state['attempt'], 'phase': phase, 'frame_index': frame_index,
-                       'anomaly_kinds': detected, 'observations': result['observations']}
-            self.repository._message(db, task['id'], 'warning', 'monitoring.anomaly', summary, details)
-            self.repository._audit(db, actor, 'acquisition.anomaly.detected', task['id'], details)
-        elif not state.get('attempt_anomalies'):
-            state['status'] = 'normal' if result['monitored'] else 'unmonitored'
-            state['observation'] = {**result, 'frame_index': frame_index, 'phase': phase}
 
     def _restart_attempt(self, task_id, actor):
         task, _, profile = self.repository._context(task_id)
@@ -774,41 +489,11 @@ class AcquisitionService:
                        (adapter.session_id, _json(event.to_dict()), utc_now(), task_id))
         self._run_serial(task_id, adapter, actor)
 
-    @staticmethod
-    def _reset_attempt(state):
-        state.update(attempt=0, retry_count=0, awaiting_intervention=False, can_accept=False,
-                     accept_blocked_reason=None, attempt_anomalies=[], observation={})
-
-    def _advance_attempt(self, db, task, state):
-        from .turns import runtime
-        attempt, retries = state['attempt'] + 1, state['retry_count'] + 1
-        self._reset_attempt(state)
-        state.update(attempt=attempt, retry_count=retries, status='retrying')
-        runtime(db, task['id'], positioned=False)
-        db.execute("UPDATE acquisition_tasks SET status='pre_excitation',paused_from=NULL,adapter_session_id=NULL,"
-                   'burn_frames_captured=0,dark_frames_captured=0,last_event_json=NULL,last_message=?,updated_at=? WHERE id=?',
-                   (state['last_summary'], utc_now(), task['id']))
-
-    def _safety_stop(self, db, task, state, actor, summary, *, status='stopped'):
-        from .turns import runtime
-        prefix = f"{task['current_repeat_index']}:"
-        state['accepted_attempts'] = {key: value for key, value in state['accepted_attempts'].items() if not key.startswith(prefix)}
-        state.update(status='safety_stopped', awaiting_intervention=False, can_accept=False, last_summary=summary)
-        runtime(db, task['id'], completed_turns=0, awaiting_turn=False)
-        db.execute("UPDATE acquisition_samples SET status=?,failure_code='acquisition_safety_stop',"
-                   "failure_message=?,updated_at=? WHERE task_id=? AND status='collecting'",
-                   (status, summary, utc_now(), task['id']))
-        db.execute("UPDATE acquisition_tasks SET status=?,paused_from=NULL,adapter_session_id=NULL,"
-                   "burn_frames_captured=0,dark_frames_captured=0,last_event_json=NULL,failure_code='acquisition_safety_stop',"
-                   'failure_message=?,last_message=?,completed_at=?,updated_at=? WHERE id=?',
-                   (status, summary, summary, utc_now(), utc_now(), task['id']))
-        self.repository._audit(db, actor, 'acquisition.task.safety_stop', task['id'], {'reason': summary})
-
     def _resolve_attempt(self, task, sample, settings, turn_index, actor, *, damaged=False, allow_restart=True):
         task_id = task['id']
         with self.database.read() as db:
             state = get_monitoring_state(db, task_id)
-            complete = not damaged and self.repository.attempt_complete(db, task, sample, turn_index, state['attempt'])
+            complete = not damaged and attempt_complete(db, task, sample, turn_index, state['attempt'])
         if not complete and not damaged:
             state.update(attempt_anomalies=[*state.get('attempt_anomalies', []), 'frame_fault'],
                          last_summary='监测异常：采集区间缺帧或原始帧校验失败')
@@ -826,8 +511,8 @@ class AcquisitionService:
                 summary = state['last_summary'] if anomalies else (
                     '标定窗口监测正常，完整采集尝试已确认' if state['status'] == 'normal'
                     else '当前转角未监测，完整采集尝试已确认')
-                self._monitor_decision(db, task, turn_index, state, action.value, summary, actor)
-                return self._finish_monitored(db, task, sample, turn_index, state, actor)
+                self._progress.monitor_decision(db, task, turn_index, state, action.value, summary, actor)
+                return self._progress.finish_monitored(db, task, sample, turn_index, state, actor)
 
         retry = action is AttemptAction.RETRY
         manual = action is AttemptAction.MANUAL
@@ -837,7 +522,7 @@ class AcquisitionService:
             summary = f"{state['last_summary']}。仪器停止未确认：{exc.message}"
             with self.database.write() as db:
                 state.update(status='stop_unconfirmed', last_summary=summary)
-                self._monitor_decision(db, task, turn_index, state, 'stop', summary, actor)
+                self._progress.monitor_decision(db, task, turn_index, state, 'stop', summary, actor)
                 save_monitoring_state(db, task_id, state)
             self._fail_task(task_id, exc.code, summary, actor)
             return 'failed'
@@ -845,55 +530,34 @@ class AcquisitionService:
         with self.database.write() as db:
             if retry:
                 if state.get('observation', {}).get('correction_offset') is not None:
-                    self._monitor_decision(db, task, turn_index, state, 'correct', '已记录峰位偏移量供诊断', actor)
+                    self._progress.monitor_decision(db, task, turn_index, state, 'correct', '已记录峰位偏移量供诊断', actor)
                 summary = f"{state['last_summary']}。开始第 {state['retry_count'] + 1}/{limit} 次自动重采"
-                self._monitor_decision(db, task, turn_index, state, 'retry', summary, actor)
+                self._progress.monitor_decision(db, task, turn_index, state, 'retry', summary, actor)
                 state['last_summary'] = summary
-                self._advance_attempt(db, task, state)
+                self._progress.advance_attempt(db, task, state)
                 status = 'pre_excitation'
             elif manual:
                 reason = None if complete else '当前尝试含损坏帧或缺少完整采集区间，只能重采或安全停机'
                 summary = f"{state['last_summary']}。等待人工接管"
                 state.update(status='manual', awaiting_intervention=True, can_accept=complete,
                              accept_blocked_reason=reason, last_summary=summary)
-                self._monitor_decision(db, task, turn_index, state, 'manual', summary, actor)
+                self._progress.monitor_decision(db, task, turn_index, state, 'manual', summary, actor)
                 db.execute("UPDATE acquisition_tasks SET status='paused',paused_from=NULL,adapter_session_id=NULL,"
                            'last_message=?,updated_at=? WHERE id=?', (summary, utc_now(), task_id))
                 status = 'paused'
             else:
                 summary = f"{state['last_summary']}。{'自动重采次数已耗尽，' if limit and allow_restart else ''}已安全停机"
-                self._monitor_decision(db, task, turn_index, state, 'stop', summary, actor)
+                self._progress.monitor_decision(db, task, turn_index, state, 'stop', summary, actor)
                 status = 'failed' if action is AttemptAction.FAIL else 'stopped'
-                self._safety_stop(db, task, state, actor, summary, status=status)
+                self._progress.safety_stop(db, task, state, actor, summary, status=status)
             save_monitoring_state(db, task_id, state)
         if retry:
             self._restart_attempt(task_id, actor)
         return status
 
-    def _finish_monitored(self, db, task, sample, turn_index, state, actor):
-        state['accepted_attempts'][attempt_key(sample['repeat_index'], turn_index)] = state['attempt']
-        status = self._finish_repeat(db, task, sample, actor, accepted_attempts=state['accepted_attempts'])
-        if status != 'completed':
-            self._reset_attempt(state)
-            state['status'] = 'pending'
-        else:
-            state.update(awaiting_intervention=False, can_accept=False, accept_blocked_reason=None)
-        save_monitoring_state(db, task['id'], state)
-        return status
-
     def _monitor_fault(self, task, sample, request, event, actor, *, allow_restart):
-        code = event.details.get('code', 'frame_fault')
-        kind = 'turn_timeout' if code in {'turn_timeout', 'motor_position_timeout', 'sample_turn_unconfirmed'} else 'frame_fault'
-        result = evaluate_event_monitoring(event.ccds, request.binding, request.settings['thresholds'], damaged=True,
-                                           fault_kind=kind, selected_ccds=request.ccds)
-        task_id = task['id']
-        with self.database.write() as db:
-            state = get_monitoring_state(db, task_id)
-            self._record_observation(db, task, state, result, request.frame_index, request.phase, request.turn_index, actor)
-            state['last_summary'] += f"（{event.message}）" if event.message else ''
-            self.repository._store_damaged(db, task, sample, request.phase, request.frame_index, event,
-                                           attempt=state['attempt'], monitoring=result, isolate_attempts=True)
-            save_monitoring_state(db, task_id, state)
+        self._progress.save_fault(task, sample, request, event, actor)
+        task_id = task["id"]
         self._resolve_attempt(task, sample, request.settings, request.turn_index, actor,
                               damaged=True, allow_restart=allow_restart)
         return self.repository._task_dict(task_id, include_points=True)
@@ -920,7 +584,7 @@ class AcquisitionService:
         action = plan_step(status, serial=real, single_repeat=single_repeat,
                            pre_excitation_seconds=float(task["pre_excitation_seconds"]))
         if action is StepAction.TICK_COUNTDOWN:
-            self._tick_countdown(task)
+            self._progress.tick_countdown(task)
             return self.repository._task_dict(task_id)
         if action is StepAction.START_REPEAT:
             self._begin_next_repeat(task_id, actor_user_id)
@@ -952,18 +616,18 @@ class AcquisitionService:
             task, _, _ = self.repository._context(task_id)
             adapter = self._adapters.get(task_id)
         if action is StepAction.FINISH_PRE_EXCITATION:
-            self._save_pre_excitation(task, sample)
+            self._progress.save_pre_excitation(task, sample)
             return self.repository._task_dict(task_id)
         if action is StepAction.READ_INITIAL_SIMULATION:
             request = replace(request, frame_index=0)
 
         try:
             if action is StepAction.READ_SERIAL:
-                self._record_serial_position(task, adapter.turn_position, actor_user_id)
+                self._progress.record_serial_position(task, adapter.turn_position, actor_user_id)
                 frame = self._read_serial_frame(adapter, request)
                 if frame is None:
                     if serial_countdown_finished(status, adapter.capture_phase):
-                        self._save_serial_countdown_complete(task_id)
+                        self._progress.save_serial_countdown_complete(task_id)
                     return self.repository._task_dict(task_id)
             else:
                 frame = self._read_simulated_frame(task, adapter, request, action)
@@ -987,7 +651,7 @@ class AcquisitionService:
         elif not real and action is StepAction.READ_SIMULATION and frame.event_type == 'fault':
             return self._record_simulated_fault(task_id, request, frame, actor_user_id)
 
-        live, sample, turn_finished, next_state = self._save_frame(task_id, request, frame, actor_user_id, serial=real)
+        live, sample, turn_finished, next_state = self._progress.save_frame(task_id, request, frame, actor_user_id, serial=real)
         if self._on_frame_saved is not None:
             self._on_frame_saved(task_id, request.phase, request.frame_index, frame.details, sample["repeat_index"])
         if turn_finished and request.isolated:
@@ -996,51 +660,13 @@ class AcquisitionService:
         elif turn_finished and real:
             self._settle_serial_turn(live)
             with self.database.write() as db:
-                next_state = self._finish_repeat(db, live, sample, actor_user_id)
+                next_state = self._progress.finish_repeat(db, live, sample, actor_user_id)
         if not real and next_state in {"between_repeats", "completed", "paused"}:
             self._close_adapter(task_id, retain=next_state == "paused")
         if real and turn_finished and next_state == 'burn' and frame.details.get('turn_position'):
             if continue_turn and not adapter.stop_requested and not self._sequence.cancelled(task_id):
                 self._continue_serial_turn(task_id, adapter, actor_user_id)
         return self.repository._task_dict(task_id, include_points=True)
-
-    def _tick_countdown(self, task):
-        remaining = float(task["countdown_remaining"])
-        next_state, remaining = countdown_tick(remaining, float(task["sampling_period_seconds"]))
-        with self.database.write() as db:
-            db.execute(
-                "UPDATE acquisition_tasks SET status=?, countdown_remaining=?, last_message=?, updated_at=? WHERE id=?",
-                (next_state.value, remaining, "预激发准备" if next_state == AcquisitionState.PRE_EXCITATION
-                 else f"倒计时 {remaining:.3f} 秒", utc_now(), task["id"]),
-            )
-            self.repository._message(db, task["id"], "info", "task.countdown", "倒计时推进", {"remaining_seconds": remaining})
-
-    def _save_pre_excitation(self, task, sample):
-        with self.database.write() as db:
-            db.execute(
-                "UPDATE acquisition_tasks SET status='burn', last_message=?, updated_at=? WHERE id=?",
-                ("预激发完成，开始正式燃烧采集", utc_now(), task["id"]),
-            )
-            self.repository._message(db, task["id"], "info", "task.pre_excitation.complete", "预激发完成，开始正式燃烧采集",
-                                     {"seconds": float(task["pre_excitation_seconds"]), "sample_id": sample["id"]})
-
-    def _save_serial_countdown_complete(self, task_id):
-        with self.database.write() as db:
-            db.execute("UPDATE acquisition_tasks SET status='pre_excitation',countdown_remaining=0 WHERE id=?", (task_id,))
-
-    def _record_serial_position(self, task, position, actor_user_id):
-        if not position:
-            return
-        from .turns import context, runtime
-        with self.database.read() as db:
-            config, state = context(db, task["id"])
-        if config and config['multiple'] and not state['positioned']:
-            with self.database.write() as db:
-                runtime(db, task["id"], positioned=True)
-                self.repository._message(db, task["id"], 'info', 'sample.turn.positioned',
-                                         f"转角 {position['angle_deg']:g}° 已到位", position)
-                self.repository._audit(db, actor_user_id, 'acquisition.turn.position', task["id"],
-                                       {**position, 'turn_index': state['turn_index'], 'repeat_index': task['current_repeat_index']})
 
     @staticmethod
     def _read_serial_frame(adapter: SerialAcqAdapter, request: _FrameRequest) -> DeviceEvent | None:
@@ -1078,53 +704,10 @@ class AcquisitionService:
             task = self.repository._context(task_id, db)[0]
             sample = self.repository._current_sample(db, task_id, int(task["current_repeat_index"]))
             frame_index = int(task[f'{request.phase}_frames_captured'])
-            self.repository._store_damaged(db, task, sample, request.phase, frame_index, event)
+            store_damaged(db, task, sample, request.phase, frame_index, event)
         self._fail_task(task_id, str(event.details.get("code", "device_fault")), event.message or "CCD 帧损坏",
                         actor_user_id, event=event)
         return self.repository._task_dict(task_id, include_points=True)
-
-    def _save_frame(self, task_id, request, frame, actor_user_id, *, serial):
-        phase, frame_index = request.phase, request.frame_index
-        isolated = request.isolated
-        with self.database.write() as db:
-            task = self.repository._context(task_id, db)[0]
-            sample = self.repository._current_sample(db, task_id, int(task["current_repeat_index"]))
-            state = get_monitoring_state(db, task_id) if isolated else None
-            observation = None
-            if isolated and phase == 'burn':
-                observation = evaluate_event_monitoring(frame.ccds, request.binding, request.settings['thresholds'],
-                    radius_override=request.settings['search_radius_points'], selected_ccds=request.ccds)
-                self._record_observation(db, task, state, observation, frame_index, phase, request.turn_index, actor_user_id)
-                save_monitoring_state(db, task_id, state)
-            elapsed = (frame.details["elapsed_ms"] if serial
-                       else self.repository._virtual_time(task, int(sample["repeat_index"]), phase, frame_index))
-            self.repository._store_event(db, task, sample, phase, frame_index, frame, elapsed,
-                                         attempt=state['attempt'] if state else 0, monitoring=observation,
-                                         isolate_attempts=isolated)
-            progress = frame_received(phase, burn_captured=int(task["burn_frames_captured"]),
-                                     dark_captured=int(task["dark_frames_captured"]), burn_count=int(task["burn_frame_count"]),
-                                     dark_count=int(task["dark_frame_count"]))
-            turn_finished = progress.next_phase is None
-            # Serial captures also retain this phase until the port has settled.
-            next_state = progress.next_phase or (phase if isolated or serial else 'completed')
-            message = f"{phase} 第 {frame_index + 1} 帧已保存"
-            db.execute(
-                "UPDATE acquisition_tasks SET status=?, burn_frames_captured=?, dark_frames_captured=?, "
-                "last_event_json=?, last_message=?, updated_at=? WHERE id=?",
-                (next_state, progress.burn_captured, progress.dark_captured, _json(frame.to_dict()),
-                 message, utc_now(), task_id),
-            )
-            details = {"phase": phase, "frame_index": frame_index, "repeat_index": sample["repeat_index"]}
-            self.repository._message(db, task_id, "info", "frame.capture", message, details)
-            self.repository._audit(
-                db, actor_user_id, "acquisition.frame.capture", task_id,
-                {**details, "sha256": frame.details.get("sha256", ""),
-                 **({"communication": frame.details.get("communication", []),
-                     "turn_position": frame.details.get("turn_position")} if serial else {})},
-            )
-            if turn_finished and not isolated and not serial:
-                next_state = self._finish_repeat(db, task, sample, actor_user_id)
-        return task, sample, turn_finished, next_state
 
     def _continue_serial_turn(self, task_id, adapter, actor_user_id):
         try:
@@ -1209,58 +792,11 @@ class AcquisitionService:
 
     def pause(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         with self._control_scope(task_id):
-            return self._pause(task_id, actor_user_id)
-
-    def _pause(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
-        task, _, profile = self.repository._context(task_id)
-        if profile["transport"] == "serial":
-            raise AcquisitionError("serial_pause_unsupported", "旧设备协议未提供暂停命令；请使用停止", status_code=409)
-        status = str(task["status"])
-        if status == "paused":
-            return self.repository._task_dict(task_id)
-        if status not in {"countdown", "pre_excitation", "burn", "dark"}:
-            raise AcquisitionError(
-                "acquisition_task_not_pauseable", "当前任务不能暂停", details={"status": status}, status_code=409
-            )
-        with self.database.write() as db:
-            db.execute(
-                "UPDATE acquisition_tasks SET status='paused', paused_from=?, last_message=?, updated_at=? WHERE id=?",
-                (status, "采集已暂停", utc_now(), task_id),
-            )
-            self.repository._message(db, task_id, "warning", "task.pause", "采集已暂停", {"from": status})
-            self.repository._audit(db, actor_user_id, "acquisition.task.pause", task_id, {"from": status})
-        return self.repository._task_dict(task_id)
+            return self._progress.pause(task_id, actor_user_id)
 
     def resume(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         with self._control_scope(task_id):
-            return self._resume(task_id, actor_user_id)
-
-    def _resume(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
-        from .turns import context
-
-        task, _, _ = self.repository._context(task_id)
-        status = str(task["status"])
-        if status != "paused":
-            if status in {"countdown", "pre_excitation", "burn", "dark"}:
-                return self.repository._task_dict(task_id)
-            raise AcquisitionError(
-                "acquisition_task_not_resumable", "当前任务未暂停", details={"status": status}, status_code=409
-            )
-        with self.database.read() as db:
-            _, state = context(db, task_id)
-            if get_monitoring_state(db, task_id)['awaiting_intervention']:
-                raise AcquisitionError('acquisition_intervention_required', '请先处理等待人工接管的采集尝试', status_code=409)
-        if state and state.get('awaiting_turn'):
-            raise AcquisitionError('sample_turn_start_required', '请在下一转角控制页开始摄谱', status_code=409)
-        target = task["paused_from"] or "burn"
-        with self.database.write() as db:
-            db.execute(
-                "UPDATE acquisition_tasks SET status=?, paused_from=NULL, last_message=?, updated_at=? WHERE id=?",
-                (target, "采集已继续", utc_now(), task_id),
-            )
-            self.repository._message(db, task_id, "info", "task.resume", "采集已继续", {"to": target})
-            self.repository._audit(db, actor_user_id, "acquisition.task.resume", task_id, {"to": target})
-        return self.repository._task_dict(task_id)
+            return self._progress.resume(task_id, actor_user_id)
 
     def intervene(self, task_id: int, action: str, reason: str, actor_user_id: int | None = None) -> dict[str, Any]:
         reason = reason.strip()
@@ -1283,24 +819,24 @@ class AcquisitionService:
             self._hardware.reserve('sample-acquisition', profile, task_id, actor)
 
         with self.database.write() as db:
-            if action == 'accept' and (not state['can_accept'] or not self.repository.attempt_complete(
+            if action == 'accept' and (not state['can_accept'] or not attempt_complete(
                     db, task, sample, turn_index, state['attempt'])):
                 raise AcquisitionError('acquisition_intervention_frame_incomplete',
                                        '当前尝试含损坏帧或缺少完整采集区间，不能接受', status_code=409)
             label = {'retry': '人工继续重采', 'accept': '人工接受当前完整尝试', 'stop': '人工安全停机'}[action]
             summary = f"{label}：{reason}"
-            self._monitor_decision(db, task, turn_index, state, action, summary, actor)
+            self._progress.monitor_decision(db, task, turn_index, state, action, summary, actor)
             if action == 'stop':
                 summary = f"{state['last_summary']}。{summary}"
-                self._safety_stop(db, task, state, actor, summary)
+                self._progress.safety_stop(db, task, state, actor, summary)
                 status = 'stopped'
             elif action == 'retry':
                 state['last_summary'] = summary
-                self._advance_attempt(db, task, state)
+                self._progress.advance_attempt(db, task, state)
                 status = 'pre_excitation'
             else:
                 state.update(status='accepted', last_summary=summary)
-                status = self._finish_monitored(db, task, sample, turn_index, state, actor)
+                status = self._progress.finish_monitored(db, task, sample, turn_index, state, actor)
             save_monitoring_state(db, task_id, state)
 
         if status in {'pre_excitation', 'burn'}:
@@ -1371,29 +907,7 @@ class AcquisitionService:
         except DeviceError as exc:
             self._fail_task(task_id, exc.code, exc.message, actor_user_id)
             raise AcquisitionError(exc.code, exc.message, details=exc.details, status_code=409) from exc
-        with self.database.write() as db:
-            db.execute(
-                "UPDATE acquisition_tasks SET status='stopping', last_message=?, updated_at=? WHERE id=?",
-                ("正在停止采集", utc_now(), task_id),
-            )
-            current = db.execute(
-                "SELECT id FROM acquisition_samples WHERE task_id=? AND status='collecting' ORDER BY repeat_index DESC LIMIT 1",
-                (task_id,),
-            ).fetchone()
-            if current is not None:
-                db.execute(
-                    (
-                        "UPDATE acquisition_samples SET status='stopped', failure_code='stopped', "
-                        "failure_message='用户停止采集', updated_at=? WHERE id=?"
-                    ),
-                    (utc_now(), current["id"]),
-                )
-            db.execute(
-                "UPDATE acquisition_tasks SET status='stopped', completed_at=?, last_message=?, updated_at=? WHERE id=?",
-                (utc_now(), "采集已停止，已收帧保留", utc_now(), task_id),
-            )
-            self.repository._message(db, task_id, "warning", "task.stop", "采集已停止，已收帧保留", {})
-            self.repository._audit(db, actor_user_id, "acquisition.task.stop", task_id, {"from": status})
+        self._progress.stop(task_id, status, actor_user_id)
         self._close_adapter(task_id)
         return self.repository._task_dict(task_id)
 
@@ -1416,7 +930,7 @@ class AcquisitionService:
     def check_session_number(self, name: str, confirmed_existing_task_id: int | None = None) -> None:
         # Reject duplicate numbers before any physical test. Creation checks again in its write transaction.
         with self.database.read() as db:
-            self.repository.check_session_number(db, name, confirmed_existing_task_id)
+            self._drafts.check_session_number(db, name, confirmed_existing_task_id)
 
     def create_task(self, payload: dict[str, Any], actor_user_id: int | None = None, *, connection=None,
                     capture_turn=None, check_session_number=False, confirmed_existing_task_id=None) -> dict[str, Any]:
@@ -1426,7 +940,7 @@ class AcquisitionService:
         if check_session_number:
             excitation['sample_session_id'] = uuid4().hex
         payload = {**payload, 'excitation_conditions': excitation}
-        return self.repository.create_task(payload, actor_user_id, connection=connection, capture_turn=capture_turn,
+        return self._drafts.create_task(payload, actor_user_id, connection=connection, capture_turn=capture_turn,
                                            check_session_number=check_session_number,
                                            confirmed_existing_task_id=confirmed_existing_task_id)
 
@@ -1437,7 +951,7 @@ class AcquisitionService:
             if (source['task_kind'] != 'sample' or source['sample_kind'] == 'preheat' or source['discarded_at']
                     or not {'sample', 'seed'}.issubset(source['simulator'])):
                 raise AcquisitionError('sample_source_invalid', '请选择正式样品摄谱任务', status_code=409)
-            draft_id = self.repository.prepare_queued_sample(db, source, selection, actor_user_id)
+            draft_id = self._drafts.prepare_queued_sample(db, source, selection, actor_user_id)
         return self.get_task(draft_id)
 
     def _require_continuation_idle(self) -> None:
@@ -1463,7 +977,7 @@ class AcquisitionService:
                     or not source['excitation_condition'].get('sample_session_id')):
                 raise AcquisitionError('unnamed_sample_source_invalid', '请先完成临时摄谱或清除待测样号', status_code=409)
             self._require_continuation_idle()
-            draft_id = self.repository.prepare_unnamed_sample(db, source, actor_user_id, cleared_after_task_id)
+            draft_id = self._drafts.prepare_unnamed_sample(db, source, actor_user_id, cleared_after_task_id)
         return self.get_task(draft_id)
 
     def retest(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
@@ -1513,9 +1027,9 @@ class AcquisitionService:
                     if newer:
                         raise AcquisitionError('sample_retest_exists', '已有重测任务，请从任务列表打开后核对',
                                                details={'task_id': newer['id']}, status_code=409)
-                self.repository.check_session_number(db, name)
+                self._drafts.check_session_number(db, name)
             group = uuid4().hex
-            drafts = [self.repository.create_retest(db, i, name, group, actor_user_id, band_name=band_name) for i in ids]
+            drafts = [self._drafts.create_retest(db, i, name, group, actor_user_id, band_name=band_name) for i in ids]
         return self.get_task(drafts[0])
 
     def preheat(self, task_id: int, actor_user_id: int | None = None, *, turn_index: int | None = None) -> dict[str, Any]:
@@ -1545,7 +1059,7 @@ class AcquisitionService:
                            excitation_conditions={"preheat_source_task_id": parent_id},
                            simulator_sample=source["simulator"].get("sample", "280-288.acq"),
                            seed=source["simulator"].get("seed", 0))
-            warmup = self.repository.create_task(payload, actor_user_id, source_task=source, capture_turn=capture_turn)
+            warmup = self._drafts.create_task(payload, actor_user_id, source_task=source, capture_turn=capture_turn)
             return self.start(warmup["id"], actor_user_id)
 
     def frames(
@@ -1560,11 +1074,11 @@ class AcquisitionService:
         frame_index: int | None = None,
         evidence: bool = False,
     ) -> list[dict[str, Any]]:
-        return self.repository.frames(task_id, repeat_index=repeat_index, phase=phase, ccd_index=ccd_index, evidence=evidence,
+        return self.records.frames(task_id, repeat_index=repeat_index, phase=phase, ccd_index=ccd_index, evidence=evidence,
                                       include_points=include_points, turn_index=turn_index, frame_index=frame_index)
 
     def measurement_frames(self, db, task_id, repeat_index, turn_index, **filters):
-        return self.repository.measurement_frames(db, task_id, repeat_index, turn_index, **filters)
+        return self.records.measurement_frames(db, task_id, repeat_index, turn_index, **filters)
 
     @staticmethod
     def measurement_interval(task, burns, darks):
@@ -1576,10 +1090,10 @@ class AcquisitionService:
         return _unpack_float32(mean, count)
 
     def analysis(self, task_id: int, repeat_index: int | None = None) -> dict[str, Any]:
-        return self.repository.analysis(task_id, repeat_index)
+        return self.records.analysis(task_id, repeat_index)
 
     def mark_interval(self, task_id: int, payload: dict[str, Any], actor_user_id: int | None = None) -> dict[str, Any]:
-        return self.repository.mark_interval(task_id, payload, actor_user_id)
+        return self.records.mark_interval(task_id, payload, actor_user_id)
 
     def rename(
         self, task_id: int, sample_id: int, post_name: str, actor_user_id: int | None = None,
@@ -1589,12 +1103,12 @@ class AcquisitionService:
             return self.repository.rename(task_id, sample_id, post_name, actor_user_id, name_length=name_length)
 
     def band(self, sample_id: int, ccd_index: int | None = None, include_points: bool = False) -> list[dict[str, Any]]:
-        return self.repository.band(sample_id, ccd_index, include_points)
+        return self.records.band(sample_id, ccd_index, include_points)
 
-    spectrum_index_sql = staticmethod(AcquisitionRepository.spectrum_index_sql)
+    spectrum_index_sql = staticmethod(CaptureRecords.spectrum_index_sql)
 
     def spectrum_records(self) -> list[dict[str, Any]]:
-        return self.repository.spectrum_records()
+        return self.records.spectrum_records()
 
     def sample_identity(self, sample_id: int) -> dict[str, Any]:
         with self.database.read() as db:
@@ -1605,7 +1119,7 @@ class AcquisitionService:
 
     def spectrum_snapshot(self, sample_id: int, *, include_frames: bool = False, band_position: int | None = None) -> dict[str, Any]:
         from ..devices import DeviceService
-        snapshot = self.repository.spectrum_snapshot(sample_id, include_frames=include_frames, band_position=band_position)
+        snapshot = self.records.spectrum_snapshot(sample_id, include_frames=include_frames, band_position=band_position)
         sample = snapshot['sample']
         turn = json.loads(sample.get('capture_turn_json') or 'null')
         if sample['task_kind'] == 'evaporation' and turn and turn.get('multiple'):
@@ -1622,7 +1136,7 @@ class AcquisitionService:
         self, connection: sqlite3.Connection, sample_id: int, *, include_frames: bool = False,
     ) -> dict[str, Any]:
         """Read verified, finalized intensity data in the caller's transaction."""
-        snapshot = self.repository.spectrum_snapshot(sample_id, include_frames=include_frames, connection=connection)
+        snapshot = self.records.spectrum_snapshot(sample_id, include_frames=include_frames, connection=connection)
         plan = snapshot['turns']
         if plan and plan['multiple']:
             expected = {(turn['turn_index'], turn['angle_deg'], ccd, turn['geometry']['points_per_ccd'])
@@ -1661,7 +1175,7 @@ class AcquisitionService:
         return task
 
     def measurement_snapshot(self, task_id: int) -> dict[str, Any]:
-        return self.repository.measurement_snapshot(task_id)
+        return self.records.measurement_snapshot(task_id)
 
     def _discard_samples(self, db: sqlite3.Connection, task: sqlite3.Row, reason: str,
                          actor_user_id: int | None, *, allow_empty: bool = False) -> bool:

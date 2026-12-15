@@ -1,0 +1,350 @@
+/* Method workspace: one local list, with method selection in the top toolbar. */
+:root .app-shell .methods-page .method-workbench {
+  display: block;
+}
+:root
+  .app-shell
+  .methods-page
+  :is(.method-section, .spectral-list-surface, .spectral-editor-surface) {
+  padding: var(--ui-space);
+}
+:root .app-shell .methods-page .spectral-line-card.active {
+  border-color: var(--ui-accent);
+  background: var(--ui-selected);
+  box-shadow: inset 3px 0 var(--ui-accent);
+}
+:root .app-shell .methods-page :is(.line-main strong, .line-main strong b) {
+  font-size: 14px;
+  color: var(--ui-text);
+}
+:root .app-shell .methods-page .line-main small {
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+:root .app-shell .methods-page .method-editor {
+  gap: 16px;
+}
+:root .app-shell .methods-page .method-context-bar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  padding: 16px 20px;
+  margin-bottom: 12px;
+}
+:root .app-shell .methods-page .method-context-main {
+  flex: 1 1 340px;
+  min-width: 0;
+}
+:root .app-shell .methods-page .method-picker {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+:root .app-shell .methods-page .method-picker h1 {
+  margin: 0;
+  font-size: 16px;
+  white-space: nowrap;
+  color: var(--ui-muted);
+}
+:root .app-shell .methods-page .method-picker select {
+  width: 300px;
+  max-width: 100%;
+  min-width: 0;
+  height: 38px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ui-text);
+  background: var(--surface);
+  border: 1px solid var(--ui-control-border);
+  border-radius: 6px;
+  padding: 0 10px;
+}
+:root .app-shell .methods-page .method-context-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+:root .app-shell .methods-page .method-context-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+:root .app-shell .methods-page :is(.method-actions, .method-library-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root .app-shell .methods-page .method-library-actions {
+  border-left: 1px solid var(--ui-border);
+  padding-left: 12px;
+}
+:root .app-shell .methods-page :is(.method-field-grid, .numeric-grid) {
+  margin-top: 16px;
+  gap: 16px;
+}
+:root .app-shell .methods-page .numeric-grid {
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+}
+:root .app-shell .methods-page :is(.ccd-selector label, .ccd-ranges > div, .spectral-toggle-grid > label:not(.field)) {
+  border-color: var(--ui-border);
+  background: var(--ui-soft);
+}
+:root .app-shell .methods-page :is(.ccd-selector label.selected, .ccd-ranges > div.active) {
+  border-color: var(--ui-accent);
+  background: var(--ui-selected);
+}
+:root .app-shell .methods-page :is(.ccd-selector strong, .ccd-ranges strong, .spectral-toggle-grid strong) {
+  color: var(--ui-text);
+  font-size: 13px;
+}
+:root .app-shell .methods-page :is(.ccd-selector small, .ccd-ranges span, .spectral-toggle-grid small, .rule-note) {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+:root .app-shell .methods-page .angle-table th {
+  color: var(--ui-muted);
+  font-size: 12px;
+  padding-top: 8px;
+  padding-bottom: 10px;
+  background: var(--ui-soft);
+}
+:root .app-shell .methods-page .angle-table td {
+  border-color: var(--ui-border);
+}
+:root .app-shell .methods-page :is(.method-save-footer, .spectral-savebar) {
+  padding: 12px 16px;
+  gap: 12px;
+  border-color: var(--ui-border);
+  background: var(--surface);
+  box-shadow: 0 4px 16px #14263b14;
+  flex-wrap: wrap;
+}
+:root .app-shell .methods-page :is(.method-save-footer span, .spectral-savebar span) {
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+:root .app-shell .methods-page .method-issues :is(div, li, code, span) {
+  color: var(--ui-danger);
+  font-size: 13px;
+}
+:root .app-shell .methods-page .method-issues > div {
+  flex-wrap: wrap;
+}
+:root .app-shell .methods-page .method-issues li {
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+}
+:root .app-shell .methods-page .spectral-workbench {
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+}
+.methods-page :is(.spectral-filter-actions, .spectral-preview-heading) button {
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--ui-border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ui-accent);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.methods-page :is(.spectral-filter-actions, .spectral-preview-heading) button:hover {
+  border-color: var(--ui-accent);
+  background: var(--ui-selected);
+}
+:root .app-shell .methods-page .spectral-list-surface {
+  position: static;
+  padding: 16px;
+}
+:root .app-shell .methods-page .spectral-list-surface[hidden] {
+  display: none;
+}
+:root .app-shell .methods-page .spectral-workbench.list-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root .app-shell .methods-page .spectral-heading {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.spectral-search-filters {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.spectral-search-field { position: relative; }
+.spectral-search-field svg {
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  transform: translateY(-50%);
+  color: var(--ui-muted);
+  pointer-events: none;
+}
+.methods-page .spectral-search-field input { padding-inline-start: 28px; }
+.spectral-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 8px;
+}
+.spectral-filter-grid label { color: var(--ui-muted); font-size: 12px; }
+.methods-page .spectral-search-filters :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 29px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ui-text);
+  font-size: 12px;
+}
+.spectral-filter-grid select { display: block; padding-inline: 4px; }
+.spectral-search-field input::placeholder { color: var(--ui-muted); }
+.spectral-filter-actions,
+.spectral-preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.spectral-selected-hidden { color: var(--ui-warning); }
+.spectral-batch-preview {
+  margin-top: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: var(--ui-selected);
+  color: var(--ui-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.spectral-preview-heading strong { color: var(--ui-text); }
+.spectral-batch-preview p { margin: 3px 0 0; }
+.spectral-line-item-row {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+}
+.spectral-line-item-row input { inline-size: 15px; block-size: 15px; margin: 0; accent-color: var(--ui-accent); }
+.spectral-line-list .spectral-list-empty { margin: 6px 0; color: var(--ui-muted); font-size: 12px; }
+:root .app-shell .methods-page .spectral-batch-preview + .spectral-line-list {
+  max-height: clamp(112px, calc(100vh - 535px), 610px);
+}
+:root .app-shell .methods-page .spectral-line-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: clamp(112px, calc(100vh - 430px), 610px);
+  overflow-y: auto;
+}
+:root .app-shell .methods-page .spectral-editor-surface > .surface-heading {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+:root .app-shell .methods-page .spectral-editor-surface > .surface-heading > .line-toolbar {
+  margin-left: auto;
+}
+:root .app-shell .methods-page .spectral-list-toggle {
+  font-size: 12px;
+  min-height: 32px;
+  padding: 6px 9px;
+}
+:root .app-shell .methods-page .spectral-workbench > .auth-error {
+  grid-column: 1 / -1;
+}
+:root .app-shell .methods-page .spectral-line-card {
+  min-height: 54px;
+  background: var(--ui-soft);
+  border-color: var(--ui-border);
+}
+:root .app-shell .methods-page .spectral-sortbar {
+  flex-wrap: wrap;
+  background: var(--ui-soft);
+  margin-top: 8px;
+  padding-block: 4px;
+  gap: 6px;
+}
+:root .app-shell .methods-page .spectral-sortbar :is(span, button) {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+:root .app-shell .methods-page .spectral-sortbar button {
+  min-height: 30px;
+  background: var(--surface);
+  border-color: var(--ui-control-border);
+}
+:root .app-shell .methods-page .line-badges {
+  max-width: 88px;
+}
+:root .app-shell .methods-page .line-badges i {
+  font-size: 12px;
+  color: var(--ui-muted);
+  background: var(--surface);
+}
+:root .app-shell .methods-page .line-badges i.critical {
+  color: var(--ui-warning);
+  background: var(--ui-warning-bg);
+}
+:root .app-shell .methods-page .line-badges i.off {
+  color: var(--ui-danger);
+  background: var(--ui-danger-bg);
+}
+:root .app-shell .methods-page :is(.baseline-notice, .print-fact-note) {
+  font-size: 12px;
+  color: var(--ui-muted);
+  border-color: var(--ui-border);
+  background: var(--ui-soft);
+}
+:root .app-shell .methods-page .spectral-section-title > strong {
+  color: var(--ui-text);
+  font-size: 14px;
+}
+:root .app-shell .methods-page .spectral-section-title > :is(span, strong i) {
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+:root .app-shell .methods-page .spectral-editor-surface .spectral-form-grid input.numeric-input {
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+:root .app-shell .methods-page .spectral-exposure-block input.numeric-input { inline-size: min(100%, 16ch); }
+:root .app-shell .methods-page .detectability-card.detectable {
+  color: var(--ui-success);
+  background: var(--ui-success-bg);
+}
+:root .app-shell .methods-page .detectability-card.undetectable {
+  color: var(--ui-danger);
+  background: var(--ui-danger-bg);
+}
+:root .app-shell .methods-page .detectability-card.checking {
+  color: var(--ui-accent);
+  background: var(--ui-selected);
+}
+:root .app-shell .methods-page .detectability-card :is(strong, span, code) {
+  color: inherit;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+:root
+  .app-shell
+  .methods-page
+  :is(
+    .print-jobs-heading span,
+    .print-jobs-heading strong,
+    .print-job strong,
+    .print-job small,
+    .print-job code,
+    .preview-actions > span,
+    .print-job .job-status,
+    .empty-job
+  ) {
+  color: var(--ui-muted);
+  font-size: 12px;
+}

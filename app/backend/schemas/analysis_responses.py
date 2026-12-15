@@ -1,17 +1,113 @@
 """Public sample admission, analysis progress, and result snapshots."""
 
 from typing import Any, Literal
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 from .acquisition_responses import AcquisitionBandSummary, SampleKind
 from .analysis import AnalysisMeasurementCalibration, AnalysisSampleNumber
-from .responses import OpenResponse
+from .methods import MethodResponse, MethodVersion
+from .responses import JsonNumber, OpenResponse
 from .system import SettingsAnalysis, SettingsIntensityOutput
 
 CalculationProfile = Literal["legacy_2_0_2", "modern_v1"]
 AnalysisStatus = Literal["draft", "running", "paused", "completed", "cancelled", "failed"]
 FitMode = Literal["linear", "quadratic", "cubic", "spline"]
 CoordinateType = Literal["normal", "logarithmic"]
+
+
+class AnalysisFileEntry(AnalysisSampleNumber, OpenResponse):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+
+class AnalysisNumberFileResponse(OpenResponse):
+    entries: list[AnalysisFileEntry]
+
+
+# Daily calibration returns the service snapshot with original timestamp strings.
+# Repeating the same save can omit changed_line_id entirely.
+class AnalysisCalibrationVersion(MethodVersion):
+    model_config = ConfigDict(extra="allow", strict=True, json_schema_serialization_defaults_required=False)
+    created_at: str
+
+
+class AnalysisSavedCalibration(MethodResponse):
+    model_config = ConfigDict(extra="allow", strict=True, json_schema_serialization_defaults_required=False)
+    latest_version: int
+    version: AnalysisCalibrationVersion
+    published_version: AnalysisCalibrationVersion | None
+    created_at: str
+    updated_at: str
+
+
+class AnalysisCalibrationPosition(OpenResponse):
+    line_id: str
+    line_type: str
+    element: str
+    theoretical_wavelength_nm: JsonNumber
+    stored_wavelength_nm: JsonNumber
+    measured_wavelength_nm: JsonNumber
+    theoretical_point: JsonNumber
+    stored_point: JsonNumber
+    measured_point: JsonNumber
+    ccd_index: int
+    found: bool
+    offset_points: JsonNumber = None
+    turn_index: int = None
+    angle_deg: JsonNumber = None
+
+
+class AnalysisCalibrationPreview(OpenResponse):
+    run_id: int
+    sample_position: int
+    method_version_id: int
+    source_key: str
+    positions: list[AnalysisCalibrationPosition]
+    save_allowed: bool
+    measurement_ready: bool
+
+
+class AnalysisLegacyReference(OpenResponse):
+    line_id: str
+    theoretical_point: JsonNumber
+    offset_points: JsonNumber
+    coefficients: tuple[JsonNumber, JsonNumber, JsonNumber] = Field(strict=False)
+    gap_points: list[JsonNumber]
+    points_per_ccd: int
+
+
+class AnalysisSpectrumBand(OpenResponse):
+    ccd_index: int
+    turn_index: int = None
+    angle_deg: JsonNumber = None
+    mean_sha256: str
+    source_mean_sha256: str = None
+    mean_points: list[JsonNumber]
+    observation_frame_count: int
+    wavelengths_nm: list[JsonNumber | None] = None
+
+
+class AnalysisSpectrumLine(OpenResponse):
+    id: str
+    element: str
+    line_type: str | None = None
+    wavelength_nm: JsonNumber
+    ccd_index: int
+    turn_index: int = None
+    angle_deg: JsonNumber = None
+    point: JsonNumber
+    exposure_interval: tuple[int, int] | None = Field(strict=False)
+
+
+class AnalysisSpectrumResponse(OpenResponse):
+    run_id: int
+    sample_position: int
+    sample_name: str
+    acquisition_sample_id: int
+    selected_line_id: str | None
+    exposure_interval: tuple[int, int] | None = Field(strict=False)
+    legacy_reference: AnalysisLegacyReference = None
+    bands: list[AnalysisSpectrumBand]
+    lines: list[AnalysisSpectrumLine]
 
 
 class AnalysisSampleOption(OpenResponse):

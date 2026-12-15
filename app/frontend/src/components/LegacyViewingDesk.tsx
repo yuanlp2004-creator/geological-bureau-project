@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import './legacy-viewing.css'
 
 /** Size the viewing desk between its real top edge and the existing information panel. */
 export function LegacyViewingDesk({children}:{children:ReactNode}) {

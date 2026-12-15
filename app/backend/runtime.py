@@ -24,8 +24,7 @@ from .modules.sample_queues import SampleQueueService
 from .modules.spectrum_migration import SpectrumMigrationService
 from .modules.result_migration import ResultMigrationService
 from .modules.spectrum_viewer import SpectrumViewerService
-from .modules.devices import DeviceError, DeviceService
-from .modules.devices.ownership import DeviceOwnership
+from .modules.devices import DeviceError, DeviceOwnership, DeviceService
 from .modules.dispersion import DispersionService
 from .modules.acquisition import AcquisitionService
 from .modules.acquisition_import import AcquisitionRecordImporter

@@ -1,0 +1,111 @@
+.toast {
+  position: fixed;
+  right: 28px;
+  bottom: 24px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, calc(100vw - 56px));
+  padding: 11px 12px;
+  border: 1px solid;
+  border-radius: 7px;
+  box-shadow: 0 9px 24px rgba(29, 49, 67, 0.13);
+  font-size: 11px;
+}
+.toast > svg {
+  flex: 0 0 auto;
+}
+.toast > span {
+  min-width: 0;
+  line-height: 1.45;
+}
+.toast.success {
+  color: #365b51;
+  border-color: #c9e8db;
+  background: #f2fbf7;
+}
+.toast.info {
+  color: #345f8d;
+  border-color: #c9dff4;
+  background: #f1f7fe;
+}
+.toast.warning {
+  color: #8b652f;
+  border-color: #ecd8b5;
+  background: #fff8ec;
+}
+.toast.error {
+  color: #9f4f49;
+  border-color: #efc8c4;
+  background: #fff3f2;
+}
+.toast button {
+  display: grid;
+  place-items: center;
+  margin-left: 7px;
+  color: currentColor;
+  opacity: 0.68;
+  background: transparent;
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.error-page {
+  min-height: 100vh;
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 30px;
+  background: #eef2f6;
+}
+.error-panel {
+  width: min(460px, 100%);
+  padding: 34px;
+  border: 1px solid #e5d8cc;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 18px 45px rgba(57, 48, 38, 0.08);
+  text-align: center;
+}
+.error-icon {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 20px;
+  color: #b47535;
+  border-radius: 50%;
+  background: #fff3e4;
+}
+.error-panel h1 {
+  margin: 10px 0;
+  color: #34465a;
+  font-size: 23px;
+}
+.error-panel p {
+  margin: 0 auto 22px;
+  color: #8695a3;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.error-code {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f4;
+  color: #99a5b0;
+  font-size: 10px;
+}
+.error-code code {
+  color: #66798a;
+  font-family: 'DM Sans', monospace;
+  font-size: 9px;
+}

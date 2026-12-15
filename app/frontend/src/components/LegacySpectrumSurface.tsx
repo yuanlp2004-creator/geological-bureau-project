@@ -2,7 +2,6 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } fro
 import { observeSpectrumPlotFrame, type SpectrumContextHandler, type SpectrumPlotCurve, type SpectrumPlotCursor } from './SpectrumPlot'
 import { findNearestDatumIndex } from './canvasSpectrumRenderer'
 import { legacyGray } from './legacyObservation'
-import './legacy-viewing.css'
 
 type Props = {
   title?: ReactNode

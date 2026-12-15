@@ -1,0 +1,46 @@
+:root {
+  font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
+  color: #192a3d;
+  background: #eef2f6;
+  font-synthesis: none;
+  --navy: #11243b;
+  --navy-2: #1b3652;
+  --ink: #192a3d;
+  --muted: #718095;
+  --line: #dfe6ee;
+  --surface: #fff;
+  --blue: #236cdf;
+  --action-blue: #205fc8;
+  --action-blue-hover: #194da4;
+  --cyan: #20a8ac;
+  --green: #1d9872;
+  --amber: #de9141;
+  --violet: #7a68b3;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-width: 0;
+  background: #eef2f6;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  border: 0;
+  cursor: pointer;
+}
+/* Editing uses the caret and the field's own border. */
+:where(input:not([type]), input:is([type='text'], [type='search'], [type='password'],
+  [type='email'], [type='number'], [type='tel'], [type='url']), textarea):focus {
+  outline: none;
+}
+:where(button, select, summary, a[href], input:is([type='checkbox'], [type='radio'],
+  [type='range'], [type='file'])):focus-visible {
+  outline: 1px solid var(--ui-accent, var(--blue));
+  outline-offset: -2px;
+}

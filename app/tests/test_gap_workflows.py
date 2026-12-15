@@ -118,7 +118,7 @@ def test_wdt_manual_calibration_catalogue_and_atomic_audit(tmp_path):
     assert service.get_task(task["id"])["calibrations"][0]["archived"]
 
 
-def test_legacy_sample_adapter_preserves_means_and_rejects_method_mismatch(tmp_path):
+def _legacy_analysis_source(tmp_path):
     database = seed_database(tmp_path / "legacy.sqlite3")
     source, geometry, layout_id = _source_and_layout(database, analysis_input=True)
     now = utc_now()
@@ -162,6 +162,11 @@ def test_legacy_sample_adapter_preserves_means_and_rejects_method_mismatch(tmp_p
             list(source.values()),
         ).lastrowid
     analysis = Runtime(AppConfig(data_dir=tmp_path), database=database).analysis_service()
+    return database, analysis, version, identifier, source
+
+
+def test_legacy_sample_adapter_preserves_means_and_rejects_method_mismatch(tmp_path):
+    database, analysis, version, identifier, source = _legacy_analysis_source(tmp_path)
     result = analysis.import_legacy_sources([identifier], version)
     with database.read() as db:
         bands = db.execute(
@@ -234,3 +239,61 @@ def test_migrated_standard_indices_keep_original_name(tmp_path, source_name, exp
         sample = db.execute("SELECT * FROM acquisition_samples WHERE id=?", (imported["sample_ids"][0],)).fetchone()
         assert sample["sample_name_original"] == source_name and sample["sample_name"] == expected
         assert sample["sample_kind"] == "standard"
+
+
+def test_legacy_headers_stream_repeats_rollback_and_skip_duplicate_buffers(tmp_path, monkeypatch):
+    from backend.modules.spectrum_migration import SpectrumSources
+
+    db, analysis, version, first, source = _legacy_analysis_source(tmp_path)
+    damaged = {**source, "record_index": 4, "mean_blob": b"short"}
+    with db.write() as connection:
+        second = connection.execute(
+            f"INSERT INTO spectrum_bands ({','.join(damaged)}) VALUES ({','.join('?' for _ in damaged)})",
+            list(damaged.values()),
+        ).lastrowid
+
+    reads = []
+    original_get = SpectrumSources.get
+
+    def observed_get(self, identifier):
+        assert self._db.in_transaction
+        # The previous repeat must be written before loading the next frame buffers.
+        written = self._db.execute("SELECT count(*) FROM acquisition_sample_bands").fetchone()[0]
+        reads.append((identifier, written))
+        return original_get(self, identifier)
+
+    monkeypatch.setattr(SpectrumSources, "get", observed_get)
+    with pytest.raises(AnalysisError) as missing:
+        analysis.import_legacy_sources([first, second + 50000], version)
+    assert missing.value.code == "spectrum_record_not_found" and missing.value.status_code == 404
+    assert not reads
+    with pytest.raises(AnalysisError) as failure:
+        analysis.import_legacy_sources([second, first], version)
+    assert failure.value.code == "analysis_legacy_data_invalid"
+    assert reads == [(first, 0), (second, source["ccd_count"])]
+    with db.write() as connection:
+        for table in ("acquisition_tasks", "acquisition_samples", "acquisition_sample_bands"):
+            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+        connection.execute("UPDATE spectrum_bands SET mean_blob=? WHERE id=?", (source["mean_blob"], second))
+    reads.clear()
+    result = analysis.import_legacy_sources([second, first], version)
+    assert len(result["sample_ids"]) == 2
+    assert reads == [(first, 0), (second, source["ccd_count"])]
+
+    def forbid_buffers(action, table, column, *_):
+        if action == sqlite3.SQLITE_READ and table == "spectrum_bands" and column.endswith("_blob"):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    connect = db.connect
+
+    def header_connection():
+        connection = connect()
+        connection.set_authorizer(forbid_buffers)
+        return connection
+
+    monkeypatch.setattr(db, "connect", header_connection)
+    assert analysis.import_legacy_sources([first, second], version) == result
+    with db.read() as connection:
+        headers = SpectrumSources(connection).analysis_headers([second, first] * 500)
+        assert [row["id"] for row in headers] == [second, first] * 500

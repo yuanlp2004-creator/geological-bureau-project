@@ -29,7 +29,6 @@
 :root .app-shell .dispersion-page[data-view='curve'] .inspector-icon-tools { justify-content:flex-start; }
 :root .app-shell .dispersion-page[data-view='curve'] .inspector-icon-tools .inspector-icon-button { width:28px; min-width:28px; min-height:28px; height:28px; padding:3px; }
 :root .app-shell .dispersion-page[data-view='curve'] .inspector-icon-tools .spectroscopy-action-icon { width:16px; height:16px; }
-:root .app-shell .spectrum-viewer-page .spectrum-controls { padding-top:0; }
 @media (max-width:1100px) {
   :root .app-shell .spectrum-viewer-layout { grid-template-columns:190px minmax(0,1fr); gap:10px; }
   :root .app-shell :is(.spectrum-records,.spectrum-workbench) { padding:12px; }

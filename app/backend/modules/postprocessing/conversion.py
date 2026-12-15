@@ -8,7 +8,7 @@ import uuid
 from typing import Any, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from ..methods import MethodService
+from ..methods import MethodService, OpticalCatalog
 from ...db import Database, utc_now
 from .errors import PostProcessingError
 from .serialization import _json, _sha
@@ -19,7 +19,7 @@ from ..acquisition_import import (
     ImportedBand,
 )
 from ..acquisition import AcquisitionError
-from ..acquisition.preparation import evaporation_bands
+from ..acquisition import evaporation_bands
 from .repository import PostProcessingRepository
 
 
@@ -57,7 +57,7 @@ class ConversionService:
     def _target_layout(
         self, db: sqlite3.Connection, layout_id: int, source_points: int, selected: list[int] | None
     ) -> tuple[sqlite3.Row, list[int]]:
-        layout = db.execute("SELECT * FROM ccd_layouts WHERE id=?", (layout_id,)).fetchone()
+        layout = OpticalCatalog(db).layout(layout_id)
         if layout is None:
             raise PostProcessingError("postprocessing_layout_not_found", "目标 CCD 布局不存在", status_code=404)
         if int(layout["points_per_ccd"]) != source_points:

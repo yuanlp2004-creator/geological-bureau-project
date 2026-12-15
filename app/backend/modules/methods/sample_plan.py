@@ -1,6 +1,7 @@
 """Resolve physical sample turns from a published method, never transport groups."""
 import math
 
+from .lines import canonical_lines, exposure_interval
 from .errors import MethodDomainError
 
 
@@ -18,8 +19,6 @@ def monitoring_spec(lines):
 
 
 def fixed_monitoring(methods, connection, snapshot, layout_id, selected):
-    from ..spectral_lines import canonical_lines
-
     conditions = snapshot.payload.get('conditions', {})
     if not conditions.get('dispersion_calibration_id'):
         return monitoring_spec([])
@@ -56,8 +55,6 @@ def configured_angles(conditions):
 
 
 def sample_plan(methods, connection, snapshot):
-    from ..spectral_lines import canonical_lines, exposure_interval
-
     conditions = snapshot.payload.get('conditions', {})
     exposures = list(configured_angles(conditions))
     selected = conditions.get('selected_ccds', [])

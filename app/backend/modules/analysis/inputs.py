@@ -1,21 +1,13 @@
 from __future__ import annotations
 from .candidate import calculate_candidate, validate_internal_standard
-import hashlib
 import json
 import sqlite3
-import struct
 from typing import Any
+from ..calculation_profile import calculation_profile
 from ..methods import MethodService, MethodDomainError
 from ..spectral_lines import exposure_interval, method_standard_names
 from .errors import AnalysisError
 from .rules import _operational_lines
-
-
-def calculation_profile(conditions: dict[str, Any]) -> str:
-    explicit = conditions.get("calculation_profile")
-    if explicit in {"legacy_2_0_2", "modern_v1"}:
-        return str(explicit)
-    return "legacy_2_0_2" if conditions.get("storage_profile") == "legacy_specdirect_202" else "modern_v1"
 
 
 def _analysis_sample_kind(row: dict[str, Any], name: str, standards: set[str]) -> str:

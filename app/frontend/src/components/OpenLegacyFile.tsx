@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircle2, FolderOpen, X } from 'lucide-react'
 import { request } from '../api/client'
-import './open-legacy-file.css'
 
 export type LegacyOpened = {
   format: string; run_id: string; reused: boolean; source_sha256: string

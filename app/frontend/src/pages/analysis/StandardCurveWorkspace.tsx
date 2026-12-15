@@ -7,7 +7,6 @@ import { CurveChart, curveChartLimits } from './CurveChart'
 import { CurveResiduals } from './CurveResiduals'
 import { SampleAnalysisValue } from './SampleAnalysisValue'
 import { canToggleCurvePoint, computeCurveKpis, formatCurveNumber as displayNumber, relativeErrorTier } from './standardCurveModel'
-import './standard-curve.css'
 
 export const fitModes = {
   linear: '直线函数',

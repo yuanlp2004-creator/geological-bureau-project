@@ -1,19 +1,19 @@
 from __future__ import annotations
 from contextlib import ExitStack, nullcontext
 from functools import partial
-import hashlib
 import json
 import sqlite3
 import threading
 from typing import Any
-from uuid import uuid4
 from ...db import Database, utc_now
-from ..devices import (AcqSimulatorAdapter, SerialAcqAdapter, create_device_adapter, monitor_capture,
-                       AcquisitionState, DeviceError, ReplayRequest, simulate_signal)
-from ..devices.capture_sequence import CaptureSequence
-from ..devices.ownership import CaptureDevice
-from ..devices.motor_turn import prepare_motor_turn, requires_motor
+from ..devices import (
+    AcqSimulatorAdapter, AcquisitionState, CaptureDevice, CaptureSequence, DeviceError,
+    ReplayRequest, SerialAcqAdapter, create_device_adapter, monitor_capture, prepare_motor_turn,
+    requires_motor, simulate_signal,
+)
 from .calibration import CalibrationService
+from .drafts import DispersionDrafts
+from .observation import DispersionObservations
 from .repository import DispersionRepository
 from .values import DispersionError, DispersionState, _finite, _json, _task_command, _task_scope
 
@@ -30,7 +30,9 @@ class DispersionService:
         self._locks_guard = threading.Lock()
         self._adapters: dict[int, AcqSimulatorAdapter | SerialAcqAdapter] = {}
         self.repository = DispersionRepository(database)
+        self.observations = DispersionObservations(self.repository)
         self.calibrations = CalibrationService(database)
+        self.drafts = DispersionDrafts(self.repository, self.calibrations)
         self._exit_gate = exit_gate
         self._on_frame_saved = on_frame_saved
         self._on_serial_notice = on_serial_notice
@@ -42,110 +44,10 @@ class DispersionService:
                     capture_turn=None, retest_source: dict[str, Any] | None = None,
                     next_band_name: str | None = None) -> dict[str, Any]:
         with (self.database.write() if connection is None else nullcontext(connection)) as db:
-            layout = self.repository._resolve_layout(db, payload.get("ccd_layout_id", "default"))
-            profile = self.repository._profile(db, int(payload.get("device_profile_id", 1)))
-            frame_count = int(payload.get("frame_count", 3))
-            dark_count = int(payload.get("dark_frame_count", 0))
-            pre_seconds = _finite(payload.get("pre_excitation_seconds", 3), "pre_excitation_seconds")
-            period = _finite(payload.get("sampling_period_seconds", 1), "sampling_period_seconds")
-            from ...services import AppService
-            gap_error = AppService(self.database).get_settings()['analysis']['dispersion_allow_gap_error_um']
-            residual_limit = _finite(payload.get("residual_limit_points") or gap_error / float(layout['point_width']), "residual_limit_points")
-            if frame_count < 1 or frame_count > 255 or dark_count < 0 or dark_count > 20:
-                raise DispersionError("dispersion_condition_invalid", "燃烧帧数或暗帧数超出范围")
-            if pre_seconds < 0 or pre_seconds > 600 or period <= 0 or period > 60 or residual_limit <= 0:
-                raise DispersionError("dispersion_condition_invalid", "采集条件超出范围")
-            selected = payload.get("ccd_indices") or self.repository._layout_indices(layout)
-            try:
-                selected = [int(value) for value in selected]
-            except (TypeError, ValueError) as exc:
-                raise DispersionError("ccd_indices_invalid", "CCD 索引必须是整数") from exc
-            allowed = self.repository._layout_indices(layout)
-            if not selected or len(selected) != len(set(selected)) or any(value not in allowed for value in selected):
-                raise DispersionError(
-                    "ccd_indices_invalid", "CCD 选择必须是当前布局的唯一子集", details={"allowed": allowed}
-                )
-            if profile["transport"] == "serial" and not set(selected).issubset(json.loads(profile["ccd_indices_json"])):
-                raise DispersionError("ccd_profile_selection_invalid", "真实采集不能选择设备档案中未安装的CCD")
-            method_id = payload.get("method_id")
-            method_version = payload.get("method_version")
-            if method_id is not None:
-                query = "SELECT id, version FROM method_versions WHERE method_id=? AND state='published'"
-                args: tuple[Any, ...] = (int(method_id),)
-                if method_version is not None:
-                    query += " AND version=?"
-                    args += (int(method_version),)
-                query += " ORDER BY version DESC LIMIT 1"
-                method_row = db.execute(query, args).fetchone()
-                if method_row is None:
-                    raise DispersionError("method_revision_not_found", "未找到可绑定的已发布方法修订", status_code=404)
-                method_version = int(method_row["version"])
-            now = utc_now()
-            # Keep the original input defaults alongside the validated effective values in the task columns.
-            inputs = retest_source['condition'] if retest_source else payload
-            condition = {
-                key: inputs.get(key)
-                for key in (
-                    "sample",
-                    "seed",
-                    "frame_count",
-                    "dark_frame_count",
-                    "pre_excitation_seconds",
-                    "sampling_period_seconds",
-                    "residual_limit_points",
-                )
-            }
-            if next_band_name is not None:
-                condition['band_name'] = next_band_name
-            elif retest_source and ('band_name' in inputs or capture_turn and capture_turn['multiple']):
-                # An unstarted angle has an empty name. Do not treat it as a group-wide override.
-                condition['band_name'] = inputs.get('band_name', '')
-            if payload.get("preheat"):
-                condition.update(preheat=True, preheat_source_task_id=payload["preheat_source_task_id"])
-            if capture_turn:
-                condition['capture_turn'] = capture_turn
-                condition['reference_coefficients'] = capture_turn['reference_coefficients']
-            cursor = db.execute(
-                (
-                    "INSERT INTO dispersion_tasks(name, status, device_profile_id, ccd_layout_id, "
-                    "method_id, method_version, frame_count, dark_frame_count, "
-                    "pre_excitation_seconds, sampling_period_seconds, residual_limit_points, "
-                    "ccd_indices_json, condition_json, created_by, created_at, updated_at) VALUES "
-                    "(?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                ),
-                (
-                    str(payload.get("name", "S12 色散校准")).strip(),
-                    profile["id"],
-                    layout["id"],
-                    method_id,
-                    method_version,
-                    frame_count,
-                    dark_count,
-                    pre_seconds,
-                    period,
-                    residual_limit,
-                    _json(selected),
-                    _json(condition),
-                    actor_user_id,
-                    now,
-                    now,
-                ),
+            return self.drafts.insert(
+                db, payload, actor_user_id, capture_turn=capture_turn,
+                retest_source=retest_source, next_band_name=next_band_name,
             )
-            task_id = int(cursor.lastrowid)
-            if payload.get("source_record_id") is not None:
-                self.repository._import_wdt(db, task_id, layout, int(payload["source_record_id"]), actor_user_id)
-            for line in payload.get("lines", []):
-                self.calibrations._insert_line(db, task_id, layout, line, now)
-            self.repository._audit(
-                db,
-                actor_user_id,
-                "dispersion.task.create",
-                task_id,
-                {"ccd_layout_id": layout["id"], "frame_count": frame_count, "dark_frame_count": dark_count,
-                 **({'previous_band_task_id' if next_band_name is not None else 'retest_source_task_id': retest_source['id']}
-                    if retest_source else {})},
-            )
-            return self.repository._task_dict(task_id, db)
 
     def retest(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         """Recreate the entire formal group as drafts without reserving or testing a device."""
@@ -158,55 +60,12 @@ class DispersionService:
     def _copy_capture_group(self, task_id: int, actor_user_id: int | None, *, band_name: str | None) -> dict[str, Any]:
         with self.database.write() as db:
             db.execute('BEGIN IMMEDIATE')
-            source = self.repository._task_dict(task_id, db)
-            ids = [item['id'] for item in source.get('capture_turns', [])] or [task_id]
-            tasks = [source if i == task_id else self.repository._task_dict(i, db) for i in ids]
-            if any(task['discarded_at'] for task in tasks):
-                raise DispersionError('dispersion_task_discarded', '该色散摄谱任务已删除', status_code=409)
-            native = task_id in ids and not any(t['condition'].get('preheat')
-                        or t['condition'].get('source_record_id') is not None or t['condition'].get('source_sha256')
-                        for t in tasks)
-            if band_name is not None:
-                if not native or not source.get('capture_turns') or any(t['status'] != 'completed' for t in tasks):
-                    raise DispersionError('dispersion_next_band_invalid', '请完成本组所有转角后再摄下一条色散谱带', status_code=409)
-            elif (not native or not any(t['status'] in {'stopped', 'failed'} for t in tasks)
-                    or any(t['status'] not in {'draft', 'completed', 'stopped', 'failed'} for t in tasks)):
-                raise DispersionError('dispersion_retest_invalid', '仅可重测已停止或失败的正式色散摄谱任务', status_code=409)
+            source, tasks = self.drafts.continuation_sources(db, task_id, band_name=band_name)
             ownership = self._hardware.ownership.snapshot()
             if (self._adapters or self.capture_is_active()
                     or (ownership and (ownership['state'] == 'stop_unconfirmed' or ownership['owner'] == 'dispersion'))):
                 raise DispersionError('dispersion_task_busy', '请先完成停机再重测', status_code=409)
-            shared = ('device_profile_id', 'ccd_layout_id', 'method_id', 'method_version')
-            if any(t[key] != source[key] for t in tasks for key in shared):
-                raise DispersionError('dispersion_retest_changed', '各转角的设备或方法不一致，请核对后新建任务', status_code=409)
-            name = source['name']
-            if band_name is None:
-                suffix = f"_重测{db.execute('SELECT MAX(id)+1 FROM dispersion_tasks').fetchone()[0]}"
-                name = name[:120 - len(suffix)] + suffix
-            group = uuid4().hex
-            fields = (*shared, 'ccd_indices', 'frame_count', 'dark_frame_count', 'pre_excitation_seconds',
-                      'sampling_period_seconds', 'residual_limit_points')
-            for index, task in enumerate(tasks):
-                turn = task.get('capture_turn')
-                if turn:
-                    turn = {**turn, 'group': group}
-                    if band_name is not None:
-                        turn.setdefault('band_series', task['capture_turn']['group'])
-                payload = {key: task[key] for key in fields}
-                # A wavelength can be reused, but a measured point belongs only to the old spectrum.
-                lines = [{key: line[key] for key in ('element', 'wavelength_nm', 'ccd_index')}
-                         for line in task['lines'] if line['wavelength_nm'] > 0]
-                draft = self.create_task({**payload, 'name': name, 'lines': lines}, actor_user_id, connection=db,
-                                         capture_turn=turn, retest_source=task, next_band_name=band_name)
-                expected = {**task['condition'], **({'capture_turn': turn} if turn else {})}
-                if band_name is not None:
-                    expected['band_name'] = band_name
-                elif turn and turn['multiple']:
-                    expected.setdefault('band_name', '')
-                if any(draft[key] != task[key] for key in fields) or draft['condition'] != expected:
-                    raise DispersionError('dispersion_retest_changed', '原色散条件已变化，请核对后新建任务', status_code=409)
-                if index == 0:
-                    first_id = draft['id']
+            first_id = self.drafts.copy_group(db, source, tasks, actor_user_id, band_name=band_name)
         return self.get_task(first_id)
 
     def get_task(self, task_id: int) -> dict[str, Any]:
@@ -731,103 +590,13 @@ class DispersionService:
         return self.repository.spectrum_records()
 
     def spectrum_snapshot(self, task_id: int, ccd: int) -> dict[str, Any]:
-        records = self.repository.spectrum_records(task_id)
-        if not records:
-            raise DispersionError("dispersion_spectrum_not_found", "色散谱图不存在", status_code=404)
-        record = records[0]
-        indices = record["ccd_indices"]
-        if not 0 <= ccd < len(indices):
-            raise DispersionError("dispersion_point_invalid", "CCD 超出当前谱带范围")
-        with self.database.read() as db:
-            layout = self.repository._context(task_id, db).layout
-            geometry = {"ccd_indices": indices, "ccd_count": len(indices), "points_per_ccd": layout["points_per_ccd"],
-                        "gap_points": json.loads(layout["gap_points_json"]), "point_width_um": layout["point_width"],
-                        "ws_cof": self.repository._reference_coefficients(db, layout)}
-        return {"record": record, "layout": geometry, "frames": self.frames(task_id, ccd_index=indices[ccd])}
+        return self.observations.spectrum_snapshot(task_id, ccd)
 
     def point_details(self, task_id: int, ccd: int, point: int | None, *, snapshot: dict | None = None) -> dict[str, Any]:
-        from base64 import b64encode
-        from struct import pack
-
-        if snapshot is None:
-            task = self.get_task(task_id)
-            frames = None
-        else:
-            task = snapshot['record'] | {'layout': snapshot['layout'], 'status': 'completed'}
-            frames = snapshot['frames']
-        points_per_ccd = task['layout']['points_per_ccd']
-        if ccd not in task['ccd_indices'] or (point is not None and not 0 <= point < points_per_ccd):
-            raise DispersionError('dispersion_point_invalid', '点位超出当前 CCD')
-        if frames is None:
-            frames = self.frames(task_id, ccd_index=ccd)
-        rows = []
-        frame_data = bytearray()
-        phase_counts = {}
-        for phase in ('burn', 'dark'):
-            integrations = [frame for frame in frames if frame['phase'] == phase]
-            expected = task['frame_count' if phase == 'burn' else 'dark_frame_count'] if task['status'] == 'completed' else len(integrations)
-            if [frame['frame_index'] for frame in integrations] != list(range(expected)):
-                raise DispersionError('dispersion_point_frames_missing', '当前谱带的分时帧不完整', status_code=409)
-            if any(len(frame['points']) != points_per_ccd for frame in integrations):
-                raise DispersionError('dispersion_point_layout_invalid', '分时帧与 CCD 布局不符')
-            if point is None:
-                for frame in integrations:
-                    frame_data.extend(pack(f'<{points_per_ccd}H', *frame['points']))
-            else:
-                rows.extend({'phase': phase, 'integration': frame['frame_index'] + 1, 'value': frame['points'][point]}
-                            for frame in integrations)
-            phase_counts[phase] = expected
-        if not (rows or frame_data):
-            raise DispersionError('dispersion_point_frames_missing', '当前谱带没有可读取的分时帧', status_code=409)
-        condition = task['condition']
-        ignition = condition.get('ignition', {})
-        sampling = task['sampling_period_seconds']
-        result = {
-            'record_id': f'dispersion:{task_id}', 'sample_name': task['name'], 'ccd_index': ccd,
-            'source_sha256': condition.get('source_sha256', ''),
-            'pre_excitation_seconds': ignition.get('pre_burn', task['pre_excitation_seconds']),
-            'burn_cycle_seconds': ignition.get('burn_cyc', sampling), 'dark_cycle_seconds': ignition.get('dark_cyc', sampling),
-            'burn_count': phase_counts['burn'], 'dark_count': phase_counts['dark'],
-        }
-        if point is None:
-            return {**result, 'point_count': points_per_ccd, 'frames_base64': b64encode(frame_data).decode('ascii')}
-        result.update(point_index=point, wavelength_nm=None, rows=rows)
-        result['sha256'] = hashlib.sha256(_json(result).encode('utf-8')).hexdigest()
-        return result
+        return self.observations.point_details(task_id, ccd, point, snapshot=snapshot)
 
     def observation_spectrum(self, task_id: int, ccd: int, start: int, end: int, *, snapshot: dict | None = None) -> dict:
-        from ..acquisition import AcquisitionService
-
-        task = self.get_task(task_id) if snapshot is None else snapshot['record'] | {
-            'layout': snapshot['layout'], 'status': 'completed'}
-        if ccd not in task['ccd_indices'] or not 1 <= start <= end <= task['frame_count']:
-            raise DispersionError('dispersion_observation_range_invalid', '请选择有效的 CCD 和曝光区间')
-        frames = self.frames(task_id, ccd_index=ccd) if snapshot is None else snapshot['frames']
-        burns = [frame for frame in frames if frame['phase'] == 'burn' and start - 1 <= frame['frame_index'] < end]
-        darks = [frame for frame in frames if frame['phase'] == 'dark']
-        if [frame['frame_index'] for frame in burns] != list(range(start - 1, end)):
-            raise DispersionError('dispersion_observation_frames_missing', '所选区间的燃烧帧尚未完整保存')
-        complete = task['status'] == 'completed'
-        if complete and [frame['frame_index'] for frame in darks] != list(range(task['dark_frame_count'])):
-            raise DispersionError('dispersion_observation_frames_missing', '当前谱带缺少完整的空白帧', status_code=409)
-        used_frames = burns + darks if complete else burns
-        if any(len(frame['points']) != task['layout']['points_per_ccd'] for frame in used_frames):
-            raise DispersionError('dispersion_observation_points_invalid', '已保存谱帧与 CCD 布局不符')
-        if complete:
-            ignition = task['condition'].get('ignition', {})
-            period = task['sampling_period_seconds']
-            points = AcquisitionService.measurement_interval({
-                'burn_cycle_seconds': ignition.get('burn_cyc', period),
-                'dark_cycle_seconds': ignition.get('dark_cyc', period),
-            }, [frame['points'] for frame in burns], [frame['points'] for frame in darks])
-        else:
-            points = [sum(values) / len(burns) for values in zip(*(frame['points'] for frame in burns))]
-        return {
-            'task_id': task_id, 'label': task['condition'].get('band_name', task['name']),
-            'point_width_um': task['layout']['point_width_um'],
-            'ccd': ccd, 'exposure': [start, end], 'points': points,
-            'frame_sha256': [frame['points_sha256'] for frame in used_frames],
-        }
+        return self.observations.observation_spectrum(task_id, ccd, start, end, snapshot=snapshot)
 
     def record_observation_print(self, task_id: int, details: dict, actor: int) -> None:
         with self.database.write() as db:

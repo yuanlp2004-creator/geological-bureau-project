@@ -14,7 +14,6 @@ import { SpectrumPointPanel, useSpectrumPointFollow } from './SpectrumPointPanel
 import { limitSpectrumRange, spectrumAxisZoomState, spectrumZoomLevels, stepSpectrumRange, ZOOM_IN, ZOOM_OUT, type SpectrumAxis, type SpectrumViewRange } from './spectrumZoom'
 import { physicalPointPixels, screenPixelWidth, ScreenWidthContext } from './screenCalibration'
 import { captureViewport, type CaptureZoom, type CaptureScale } from './captureZoom'
-import './spectrum-inspector.css'
 
 export type { SpectrumViewRange } from './spectrumZoom'
 type Range = SpectrumViewRange

@@ -5,16 +5,12 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from typing import Any
-from ..methods import _json
+from ...serialization import json_sha256 as _sha256_json
 from .errors import LegacyMigrationError
 
 
 def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
-
-
-def _sha256_json(value: Any) -> str:
-    return _sha256_bytes(_json(value).encode("utf-8"))
 
 
 def _source_snapshot(path: Path) -> dict[str, Any]:

@@ -230,6 +230,26 @@ test('idle diagnostics alone cannot confirm a reported motor stop failure, but a
   assert.equal(store.getSnapshot().status, 'connected_idle')
 })
 
+test('only same-task stop can interrupt resume, even if the late resume receipt fails', async () => {
+  for (const failed of [false, true]) {
+    const { store, reads } = setup()
+    const paused = { ...serialCapture, state: 'paused', transport: 'simulator', port: null }
+    await answer(reads, store.startSession(alice), { ...diagnostics(), ownership: paused })
+    const resume = acquire(store, 'dispersion', 'capture_resume', 7, 21)
+    reject(store, 'sample-acquisition', 'capture_stop', 7, 21)
+    reject(store, 'dispersion', 'capture_stop', 7, 22)
+    assert.equal(store.getSnapshot().operation, resume)
+    const stop = acquire(store, 'dispersion', 'capture_stop', 7, 21)
+    reject(store, 'dispersion', 'capture_stop', 7, 21)
+    if (failed) store.failOperation(resume, new Error('恢复响应失败'))
+    else assert.equal(store.completeOperation(resume, { capture: null }), false)
+    assert.equal(store.getSnapshot().operation, stop)
+    assert.equal(store.completeOperation(stop, { capture: null }), true)
+    assert.equal(store.getSnapshot().status, 'idle')
+    assert.equal(store.blockedReason(), null)
+  }
+})
+
 test('capture stop recovery is isolated by owner and task ID even when diagnostics look idle', async () => {
   const { store, reads } = setup()
   await answer(reads, store.startSession(alice), { ...diagnostics(), ownership: serialCapture })

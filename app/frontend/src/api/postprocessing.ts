@@ -1,22 +1,14 @@
-/** postprocessing requests and models; moved without changing payloads or responses. */
-import { request } from './client'
+import { request, type DeclaredFields } from './client'
 import type { AnalysisCurvePoint, AnalysisCurveSnapshot } from './analysis'
+import type * as Contract from './coreResponses.generated'
 
-export type PostProcessingRecord = {
-  id: string
-  kind: 'raw'
-  format: 'edt' | 'cmt'
-  source_sha256: string
-  record_index: number
-  sample_name: string | null
-  band_name: string | null
-  measure_time: string | null
-  frame_count: number
-  ccd_count: number
-  points_per_ccd: number
-  ccd_indices: number[]
-  ignition: Record<string, number>
-}
+export type PostProcessingRecord = Contract.PostProcessingRecord
+// The prepared-import view displays both converted records and native evaporation tasks.
+type PreparedRecord = Pick<PostProcessingRecord,
+  'id' | 'source_sha256' | 'record_index' | 'sample_name' | 'band_name' | 'measure_time'
+  | 'frame_count' | 'ccd_count' | 'points_per_ccd' | 'ccd_indices'> & {
+    ignition: Contract.FullTimeIgnition & { burn_count: number }
+  }
 
 export type PreparedTarget = {
   id: string; name: string; storage_mode: 'averaged' | 'full_interval'; method_version_id: number | null
@@ -31,7 +23,7 @@ export type PreparedImportOptions = {
   sources: Array<{ sha256: string; name: string; path: string | null; record_count: number }>
   acquisition_sources?: Array<{ task_id: number; name: string; record_count: number; angle_deg: number | null }>
   targets: PreparedTarget[]
-  records: Array<PostProcessingRecord | (Omit<PostProcessingRecord, 'kind' | 'format'> & {
+  records: Array<PreparedRecord & (Pick<PostProcessingRecord, 'kind' | 'format'> | {
     kind: 'sample'; format: 'acquisition'; viewer_group: string
   })>
   saved_dispersion: { method_version_id: number; updated_at: string } | null
@@ -44,88 +36,22 @@ export type PreparedImportInput = {
   expected_target_revision?: number; expected_method_version_id: number
 }
 
-export type PostProcessingRecalculationOptions = {
-  methods: Array<{ method_version_id: number; method_id: number; version: number; name: string
-    legacy_modified_at?: string | { value?: string } | null }>
-  sources: Array<{
-    id: string
-    kind: 'result' | 'sample'
-    format?: string
-    task_id?: number
-    repeat_index?: number
-    label: string
-    source_sha256: string | null
-    method_id?: number | null
-    method_version_id?: number | null
-    method_match_status?: string | null
-    measure_time?: string | null
-  }>
-  curve_snapshots: Array<{
-    id: number
-    line_id: string
-    fit_mode: AnalysisCurveSnapshot['fit_mode']
-    coordinate_type: AnalysisCurveSnapshot['coordinate_type']
-    result_sha256: string
-    method_version_id: number
-    calculation_profile: 'legacy_2_0_2' | 'modern_v1'
-    method_name: string
-    method_version: number
-    element?: string
-    wavelength_nm?: number
-  }>
-}
+export type PostProcessingRecalculationOptions = Contract.PostProcessingRecalculationOptions
 
 export type RecalculationCurveDraft = Pick<AnalysisCurveSnapshot, 'fit_mode' | 'coordinate_type'> & {
   points: Array<Pick<AnalysisCurvePoint, 'point_index' | 'active' | 'adjusted_intensity'>>
 }
 
-export type RecalculationCurveDetail = {
-  line_id: string
-  element: string
-  wavelength_nm: number
-  unit: string
-  decimal_places?: number
-  snapshot: AnalysisCurveSnapshot
-}
+export type RecalculationCurveDetail = Contract.RecalculationCurveDetail
+export type PostProcessingInterval = Contract.PostProcessingInterval
+export type PostProcessingExport = Contract.PostProcessingExport
 
-export type PostProcessingInterval = {
-  id: string
-  source_sha256: string
-  measure_time: string | null
-  ccd: number
-  phase: string
-  start_frame: number
-  end_frame: number
-  frame_count: number
-  points_per_ccd: number
-  frames: Array<{ frame_index: number; adc: number[]; sha256: string }>
-  mean: { values: number[]; sha256: string }
-}
-
-export type PostProcessingRun = {
-  id: string
-  status: string
-  input_sha256: string
-  source_record_ids?: string[]
-  source_hashes?: string[]
-  sample_ids?: number[]
-  task_ids?: number[]
-  result?: Record<string, unknown> & { sources?: Array<{ lines?: Array<{
-    line_id: string; sample_name: string; quantitative_signal: number; calculated_value: number; curve_snapshot_id: number
-  }> }> }
-  report: Record<string, unknown>
-  result_sha256?: string
-}
-
-export type PostProcessingExport = {
-  id: string
-  status: string
-  input_sha256: string
-  path: string
-  content_sha256: string
-  byte_length: number
-  report: Record<string, unknown>
-}
+// The history view can show either kind of receipt. Each request keeps its precise type.
+type Conversion = DeclaredFields<Contract.PostProcessingConversion>
+type Recalculation = DeclaredFields<Contract.PostProcessingRecalculation>
+export type PostProcessingRun = Pick<Conversion | Recalculation, 'id' | 'input_sha256' | 'status' | 'report'>
+  & Partial<Pick<Conversion, 'source_record_ids' | 'source_hashes' | 'sample_ids' | 'task_ids'>>
+  & Partial<Pick<Recalculation, 'result' | 'result_sha256'>>
 
 export const postprocessingApi = {
   preparedImportOptions: (token: string, source?: string) => request<PreparedImportOptions>(
@@ -139,7 +65,7 @@ export const postprocessingApi = {
     '/api/v1/postprocessing/prepared-dispersion', { method: 'POST', headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({ source_sha256, expected_method_version_id }) }),
   postprocessingEdtRecords: (token: string) =>
-    request<{ records: PostProcessingRecord[] }>('/api/v1/postprocessing/edt-records', {
+    request<Contract.PostProcessingRecords>('/api/v1/postprocessing/edt-records', {
       headers: { Authorization: `Bearer ${token}` }
     }),
   postprocessingRecalculationOptions: (token: string) =>
@@ -171,7 +97,7 @@ export const postprocessingApi = {
     )
   },
   postprocessingConversions: (token: string) =>
-    request<{ runs: PostProcessingRun[] }>('/api/v1/postprocessing/conversions', {
+    request<Contract.PostProcessingConversions>('/api/v1/postprocessing/conversions', {
       headers: { Authorization: `Bearer ${token}` }
     }),
   convertPostprocessingEdt: (
@@ -186,13 +112,13 @@ export const postprocessingApi = {
       name?: string
     }
   ) =>
-    request<PostProcessingRun>('/api/v1/postprocessing/conversions', {
+    request<Contract.PostProcessingConversion>('/api/v1/postprocessing/conversions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload)
     }),
   postprocessingRecalculations: (token: string) =>
-    request<{ runs: PostProcessingRun[] }>('/api/v1/postprocessing/recalculations', {
+    request<Contract.PostProcessingRecalculations>('/api/v1/postprocessing/recalculations', {
       headers: { Authorization: `Bearer ${token}` }
     }),
   recalculatePostprocessing: (
@@ -207,7 +133,7 @@ export const postprocessingApi = {
       allow_older_method?: boolean
     }
   ) =>
-    request<PostProcessingRun>('/api/v1/postprocessing/recalculations', {
+    request<Contract.PostProcessingRecalculation>('/api/v1/postprocessing/recalculations', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload)

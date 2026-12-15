@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { Capability } from '../../api'
 import { isAvailablePermission, isCompatibilityPermission, selectablePermissions } from './permissionChoices'
-import './permissions.css'
 
 const groups: Record<string, string> = {
   settings: '分析与屏幕参数', 'runtime-events': '运行信息', users: '用户管理', roles: '角色管理', audit: '审计记录',

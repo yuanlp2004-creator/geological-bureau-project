@@ -8,7 +8,6 @@ import { unreadAlerts } from '../stores/shellLayoutStoreCore'
 import { RenderProfiler } from './RenderProfiler'
 import { formatTime } from './dateFormat'
 import { categoryLabel, severityLabel } from './eventLabels'
-import './message-panel.css'
 
 type Channel = 'general' | 'communication'
 type Level = 'detailed' | 'default' | 'brief'

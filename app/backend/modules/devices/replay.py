@@ -14,6 +14,7 @@ import struct
 import unicodedata
 import zlib
 
+from ..wavelength import ccd_left_step, wavelength_or_none
 from .values import DeviceError
 
 LIBRARY = Path("simulator/field-v1.sqlite3")
@@ -81,16 +82,15 @@ class Request:
 def _endpoints(geometry, indices):
     if not geometry or len(geometry.get("ws_cof", ())) < 3:
         return ()
-    a, b, c = geometry["ws_cof"][:3]
     gaps = geometry.get("gap_points", ())
     result = []
     for index in indices:
-        start = index * 2048 + sum(gaps[:index])
+        start = ccd_left_step(index, 2048, gaps)
         for step in (start, start + 2047):
-            disc = b*b - 4*a*(c - step)
-            if disc < 0 or (not a and not b):
+            wave = wavelength_or_none(step, geometry["ws_cof"])
+            if wave is None:
                 return ()
-            result.append((math.sqrt(disc) - b) / (2*a) if a else (step - c) / b)
+            result.append(wave)
     return tuple(result)
 
 

@@ -155,8 +155,10 @@ export async function setViewerDisplayMode(scope, mode) {
 }
 
 export async function openViewerPlotMenu(scope) {
+  // A display mode switch mounts the canvas before the new record is ready.
+  await waitForSpectrumInk(scope)
   const chart = scope.locator('svg.spectrum-plot .plot-background').first()
-  await chart.click({ button: 'right', position: { x: 40, y: 35 }, force: true })
+  await chart.click({ button: 'right', position: { x: 40, y: 35 } })
   const menu = scope.page().getByRole('menu', { name: '谱图菜单', exact: true })
   await menu.waitFor()
   return menu

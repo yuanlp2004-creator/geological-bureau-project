@@ -9,6 +9,8 @@ import struct
 from typing import Any
 
 from ...db import Database
+from ..methods import OpticalCatalog
+from .catalog import DeviceProfiles
 from .values import DeviceError
 
 
@@ -54,7 +56,7 @@ class LegacyMercuryService:
                 profile["protocol_status"] = (
                     "synthetic_spectrum_only" if profile["transport"] == "simulator" else "deferred_external"
                 )
-            layouts = [self._layout(row) for row in db.execute("SELECT * FROM ccd_layouts ORDER BY id").fetchall()]
+            layouts = [self._layout(row) for row in OpticalCatalog(db).layouts()]
             active = [
                 dict(row)
                 for row in db.execute(
@@ -87,8 +89,8 @@ class LegacyMercuryService:
                 details={"session_id": session_id},
                 status_code=404,
             )
-        profile = db.execute("SELECT * FROM device_profiles WHERE id=?", (session["device_profile_id"],)).fetchone()
-        layout_row = db.execute("SELECT * FROM ccd_layouts WHERE id=?", (session["ccd_layout_id"],)).fetchone()
+        profile = DeviceProfiles(db).by_id(session["device_profile_id"])
+        layout_row = OpticalCatalog(db).layout(session["ccd_layout_id"])
         if profile is None or layout_row is None:
             raise DeviceError(
                 "mercury_configuration_missing", "mercury session references missing device or layout", status_code=409

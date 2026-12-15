@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SpectrumPointDetails, type PointDetailsTarget } from './SpectrumPointDetails'
-import './spectrum-point-panel.css'
 
 const LEAVE_DELAY = 300
 

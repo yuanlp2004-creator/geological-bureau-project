@@ -46,10 +46,16 @@ export async function checkPages(page, checks) {
   }
   await navigate(lifecycle)
   const selector = page.getByLabel('选择编辑方法')
-  await selector.locator('option').first().waitFor({ state: 'attached' })
+  await selector.locator('option:not([value=""])').first().waitFor({ state: 'attached' })
   const selectedId = Number(await selector.inputValue())
   assert.ok(selectedId > 0)
-  await page.getByLabel('说明').fill('R5 browser saved description')
+  // The validation message is rendered in the same label as the field caption.
+  const numeric = page.getByTestId('methods-page').locator('label.field')
+    .filter({ has: page.getByText('预激时间 (s)', { exact: true }) }).locator('input')
+  const original = await call(page, `/api/v1/methods/${selectedId}`)
+  const seconds = original.version.conditions.pre_excitation_seconds === 4 ? 5 : 4
+  await numeric.fill(String(seconds))
+  await numeric.press('Tab')
   const saved = page.waitForResponse(
     (r) => r.request().method() === 'POST' && r.url().endsWith(`/api/v1/methods/${selectedId}/save`)
   )
@@ -59,8 +65,14 @@ export async function checkPages(page, checks) {
     const { api } = await import('/src/api/index.ts')
     return (await api.methods(sessionStorage.getItem('geospectrum.token'))).find((m) => m.id === id)
   }, selectedId)
-  assert.equal(before.description, 'R5 browser saved description')
-  const numeric = page.getByLabel('预激时间 (s)', { exact: true })
+  assert.equal(before.version.conditions.pre_excitation_seconds, seconds)
+  assert.notEqual(before.version.content_sha256, original.version.content_sha256)
+  assert.equal(before.description, original.description)
+  let writes = 0
+  const countSave = request => {
+    if (request.method() === 'POST' && request.url().endsWith(`/api/v1/methods/${selectedId}/save`)) writes++
+  }
+  page.on('request', countSave)
   await numeric.fill('')
   await numeric.press('Enter')
   await page.getByRole('button', { name: '保存', exact: true }).click()
@@ -72,13 +84,16 @@ export async function checkPages(page, checks) {
   }, selectedId)
   assert.equal(after.latest_version, before.latest_version)
   assert.equal(after.version.content_sha256, before.version.content_sha256)
-  await numeric.fill('3')
+  page.off('request', countSave)
+  assert.equal(writes, 0)
+  await numeric.fill(String(seconds))
   await numeric.press('Tab')
   await page.reload()
   await page.waitForFunction(() => !document.querySelector('.auth-form') && !!document.querySelector('.sidebar'))
   await navigate(lifecycle)
   await page.locator('[data-testid="methods-page"][data-navigation-view="conditions"]').waitFor()
-  assert.equal(await page.getByLabel('说明').inputValue(), 'R5 browser saved description')
+  assert.equal(Number(await numeric.inputValue()), seconds)
+  assert.equal(Number(await selector.inputValue()), selectedId)
   checks.push('R5: three method views, real save/reload, blank numeric rejection without a new version')
 
   const visited = [],

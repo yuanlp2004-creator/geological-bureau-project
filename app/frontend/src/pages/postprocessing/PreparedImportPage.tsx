@@ -5,7 +5,6 @@ import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { formatMeasureTime } from './formatting'
-import './prepared-import.css'
 
 type Props = { token: string; currentMethod: CurrentMethodState | null; canWrite: boolean
   onToast: (message: string) => void; onViewSpectra: (group: string, recordId?: string) => void }

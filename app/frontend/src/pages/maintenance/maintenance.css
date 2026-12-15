@@ -1,0 +1,54 @@
+.app-shell .maintenance-basic {
+  padding: 20px;
+}
+.app-shell .maintenance-basic > .surface-heading {
+  padding-bottom: 12px;
+}
+.app-shell .maintenance-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.app-shell .maintenance-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 16px 24px;
+  padding: 20px 0;
+  border-top: 1px solid var(--ui-border);
+}
+.app-shell .maintenance-task:last-child {
+  padding-bottom: 0;
+}
+.app-shell .maintenance-task-content {
+  min-width: 0;
+}
+.app-shell .maintenance-task h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: var(--ui-text);
+}
+.app-shell .maintenance-task p {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.app-shell .maintenance-task .field {
+  display: block;
+  margin-top: 12px;
+}
+.app-shell .maintenance-backup-directory {
+  max-width: 680px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+.app-shell .maintenance-task > button {
+  min-width: 116px;
+  white-space: nowrap;
+}
+.app-shell .maintenance-simple .maintenance-row strong {
+  overflow-wrap: anywhere;
+}

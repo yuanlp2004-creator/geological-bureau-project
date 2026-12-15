@@ -12,7 +12,7 @@ from .serialization import _json, _sha
 from .algorithms import repeat_statistics
 from .repository import AnalysisRepository
 from .rules import _qc_group_publishable
-from ..acquisition import AcquisitionService
+from ..acquisition import AcquisitionService, SampleQueries
 
 
 class QualityService:
@@ -53,7 +53,7 @@ class QualityService:
             " lr.result_sha256 AS source_sha256, ars.sample_name, ars.position AS sample_position,"
             " s.repeat_index, s.sample_kind, s.task_id AS acquisition_task_id FROM analysis_line_results lr "
             "JOIN analysis_run_samples ars ON ars.run_id=lr.run_id AND ars.position=lr.sample_position "
-            "JOIN acquisition_samples s ON s.id=ars.acquisition_sample_id "
+            f"JOIN {SampleQueries.REPEATS_SQL} s ON s.id=ars.acquisition_sample_id "
             "WHERE lr.run_id=? AND lr.line_type='analysis' ORDER BY s.task_id, lr.line_position, s.repeat_index",
             (run_id,),
         ).fetchall()

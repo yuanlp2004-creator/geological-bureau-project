@@ -1,15 +1,5 @@
-"""稳定 JSON 编码与内容哈希，保持既有快照格式。"""
+"""Stable names used by analysis snapshots and existing result readers."""
 
-from __future__ import annotations
+from ...serialization import json_sha256 as _sha, stable_json as _json
 
-import hashlib
-import json
-from typing import Any
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-
-
-def _sha(value: Any) -> str:
-    return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
+__all__ = ["_json", "_sha"]

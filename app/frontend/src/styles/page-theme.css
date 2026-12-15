@@ -1,0 +1,257 @@
+/* Shared light, dark and compact values for refined pages and the method switcher. */
+:is(.refined-page, .page-heading-switcher) {
+  --ui-text: #23374d;
+  --ui-muted: #53677d;
+  --ui-soft: #f5f8fc;
+  --ui-border: #d8e2ec;
+  --ui-control-border: #8193a7;
+  --ui-accent: var(--action-blue);
+  --ui-selected: #edf4ff;
+  --ui-success: #176b50;
+  --ui-success-bg: #eaf7f0;
+  --ui-warning: #895719;
+  --ui-warning-bg: #fff4e2;
+  --ui-danger: #a53636;
+  --ui-danger-bg: #fff2f1;
+  --ui-space: 20px;
+  --ui-control: 36px;
+  --ui-field-gap: 6px;
+  --ui-form-row-gap: 12px;
+  --ink: var(--ui-text);
+  --muted: var(--ui-muted);
+  --line-strong: var(--ui-control-border);
+  --surface-soft: var(--ui-soft);
+  font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+}
+:root[data-theme='dark'] :is(.refined-page, .page-heading-switcher) {
+  --ui-text: #e2ebf5;
+  --ui-muted: #afbed0;
+  --ui-soft: #122235;
+  --ui-border: #3d5168;
+  --ui-control-border: #71869f;
+  --ui-accent: #9ac2ff;
+  --ui-selected: #203e61;
+  --ui-success: #95e0be;
+  --ui-success-bg: #183d34;
+  --ui-warning: #f0cc91;
+  --ui-warning-bg: #47361f;
+  --ui-danger: #ffb4b0;
+  --ui-danger-bg: #47282d;
+}
+:root[data-density='compact'] .refined-page {
+  --ui-space: 16px;
+  --ui-control: 32px;
+}
+
+/* Shared hierarchy. The explicit scope also wins over the legacy dark overrides. */
+:root .app-shell .refined-page {
+  max-width: 1840px;
+  padding: 24px 28px 40px;
+  color: var(--ui-text);
+}
+:root .app-shell .refined-page :is(.hero-row, .page-intro) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 24px;
+}
+:root .app-shell .refined-page :is(.hero-row, .page-intro) > div:first-child {
+  min-width: 0;
+}
+:root .app-shell .refined-page h1 {
+  margin: 0 0 6px;
+  color: var(--ui-text);
+  font-size: 24px;
+  line-height: 1.4;
+}
+:root .app-shell .refined-page :is(.hero-row, .page-intro) p {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+:root .app-shell .refined-page :is(.hero-actions, .page-intro-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+:root .app-shell .refined-page .surface {
+  border-color: var(--ui-border);
+  border-radius: 8px;
+  box-shadow: none;
+}
+:root .app-shell .refined-page .surface-heading {
+  gap: 12px;
+  align-items: center;
+}
+:root .app-shell .refined-page .surface-heading h2 {
+  margin: 0;
+  font-size: 17px;
+  color: var(--ui-text);
+}
+:root
+  .app-shell
+  .refined-page
+  :is(.primary-button, .secondary-button, .tool-button, .segmented-control button, .icon-button) {
+  min-height: var(--ui-control);
+  font-size: 13px;
+  border-radius: 6px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+:root .app-shell .refined-page :is(.primary-button, .secondary-button) {
+  padding: 0 14px;
+  box-shadow: none;
+}
+:root .app-shell .refined-page .primary-button {
+  color: #fff;
+  background: var(--action-blue);
+}
+:root .app-shell .refined-page .primary-button:hover:not(:disabled) {
+  background: var(--action-blue-hover);
+}
+:root .app-shell .refined-page :is(.secondary-button, .tool-button, .icon-button) {
+  color: var(--ui-text);
+  border: 1px solid var(--ui-control-border);
+  background: var(--surface);
+}
+:root .app-shell .refined-page :is(.secondary-button, .tool-button, .icon-button):hover:not(:disabled) {
+  color: var(--ui-accent);
+  background: var(--ui-selected);
+  border-color: var(--ui-accent);
+}
+:root .app-shell .refined-page .icon-button {
+  width: var(--ui-control);
+  height: var(--ui-control);
+}
+:root .app-shell .refined-page .icon-button.danger {
+  color: var(--ui-danger);
+}
+:root .app-shell .refined-page button:disabled {
+  cursor: not-allowed;
+  box-shadow: none;
+}
+:root .app-shell .refined-page :is(.field > span, .toggle-row strong) {
+  color: var(--ui-text);
+  font-size: 13px;
+}
+:root .app-shell .refined-page .field > span {
+  margin-bottom: var(--ui-field-gap);
+}
+:root .app-shell .refined-page :is(input:not([type='checkbox']), select, textarea) {
+  min-width: 0;
+  min-height: var(--ui-control);
+  color: var(--ui-text);
+  border-color: var(--ui-control-border);
+  background: var(--surface);
+  font-size: 14px;
+}
+:root .app-shell .refined-page :is(input:not([type='checkbox']), select) {
+  height: var(--ui-control);
+}
+:root .app-shell .refined-page textarea {
+  line-height: 1.6;
+}
+:root .app-shell .refined-page input.numeric-input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+:root .app-shell .refined-page .field-with-action {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+:root .app-shell .refined-page .field-with-action > :is(input, output) {
+  flex: 1;
+  min-width: 0;
+  border-radius: 6px;
+}
+:root .app-shell .refined-page .field-with-action > output {
+  display: flex;
+  align-items: center;
+  min-height: var(--ui-control);
+  padding: 0 10px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-soft);
+  color: var(--ui-text);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+:root .app-shell .refined-page .field-with-action > button {
+  flex: 0 0 auto;
+  min-height: var(--ui-control);
+  border-radius: 6px;
+  white-space: nowrap;
+}
+:root .app-shell .refined-page :is(input, select, textarea):disabled {
+  color: var(--ui-muted);
+  background: var(--ui-soft);
+}
+:root .app-shell .refined-page :is(input, textarea)::placeholder {
+  color: var(--ui-muted);
+}
+:root .app-shell .refined-page .field small {
+  color: var(--ui-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+:root .app-shell .refined-page input.numeric-input:invalid {
+  border-color: var(--ui-danger);
+  background: var(--ui-danger-bg);
+}
+:root .app-shell .refined-page .field .numeric-input-error {
+  color: var(--ui-danger);
+}
+:root .app-shell .refined-page :is(.auth-error, .method-issues) {
+  color: var(--ui-danger);
+  border-color: var(--ui-danger);
+  background: var(--ui-danger-bg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+:root
+  .app-shell
+  .refined-page
+  :is(
+    .count-badge,
+    .version-chip,
+    .issue-chip,
+    .current-chip,
+    .ready-badge,
+    .protocol-ok,
+    .protocol-pending,
+    .protocol-error,
+    .live-pill
+  ) {
+  font-size: 12px;
+  line-height: 1.5;
+}
+:root
+  .app-shell
+  .refined-page
+  :is(.current-chip, .version-chip.published, .ready-badge, .protocol-ok, .live-pill.online) {
+  color: var(--ui-success);
+  background: var(--ui-success-bg);
+}
+:root .app-shell .refined-page :is(.version-chip.draft, .ready-badge.pending, .protocol-pending) {
+  color: var(--ui-warning);
+  background: var(--ui-warning-bg);
+}
+:root .app-shell .refined-page :is(.issue-chip, .protocol-error, .live-pill.offline) {
+  color: var(--ui-danger);
+  background: var(--ui-danger-bg);
+}
+:root .app-shell .refined-page :is(.count-badge, .empty-state, .method-empty) {
+  color: var(--ui-muted);
+  background: var(--ui-soft);
+}
+:root .app-shell .refined-page :is(.empty-state small, .method-empty p) {
+  font-size: 12px;
+}

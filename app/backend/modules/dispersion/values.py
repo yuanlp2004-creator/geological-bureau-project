@@ -1,5 +1,4 @@
 from __future__ import annotations
-import json
 import math
 import sqlite3
 import threading
@@ -8,6 +7,9 @@ from functools import wraps
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+
+from ...errors import DomainError
+from ...serialization import stable_json as _json
 
 
 class DispersionState(str, Enum):
@@ -22,27 +24,8 @@ class DispersionState(str, Enum):
     STOPPED = "stopped"
 
 
-class DispersionError(ValueError):
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        details: dict[str, Any] | None = None,
-        status_code: int = 422,
-    ):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.details = details or {}
-        self.status_code = status_code
-
-    def detail(self) -> dict[str, Any]:
-        return {"code": self.code, "message": self.message, "details": self.details}
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+class DispersionError(DomainError):
+    pass
 
 
 def _finite(value: Any, field: str) -> float:

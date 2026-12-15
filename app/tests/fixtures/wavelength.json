@@ -1,0 +1,21 @@
+[
+  { "case": "legacy fit rising", "coefficients": [-1.9224427853984071e-16, 5, -1000], "point": 500, "nm": 300 },
+  { "case": "legacy fit falling", "coefficients": [1.9224427853984071e-16, -5, 2750], "point": 1250, "nm": 300 },
+  { "case": "linear decreasing", "coefficients": [0, -2, 1000], "point": 400, "nm": 300 },
+  { "case": "cancellation above linear threshold", "coefficients": [1e-12, 5, -1000], "point": 500.00000009, "nm": 300 },
+  { "case": "quadratic negative B", "coefficients": [1, -500, 60000], "point": 0, "nm": 300 },
+  { "case": "quadratic negative A", "coefficients": [-0.01, 10, -2000], "point": 100, "nm": 300 },
+  { "case": "double root", "coefficients": [1, -600, 90000], "point": 0, "nm": 300 },
+  { "case": "zero B and step", "coefficients": [1, 0, 0], "point": 0, "nm": 0 },
+  {
+    "case": "default CCD 5 with fractional gaps and point",
+    "coefficients": [0.09324149042367935, 138.15292358398438, -40272.38671875, 0.0052640484645962715, 249.77330017089844, 328.06829833984375],
+    "ccd": 4, "gaps": [700.6428833007812, 700.6428833007812, 700.6428833007812, 700.6428833007812, 700.6428833007812],
+    "point": 123.25, "nm": 307.9685410207173
+  },
+  { "case": "short raw export", "coefficients": [0.001, 1.0, 0.1], "point": 0, "nm": -0.10001000200049459, "exact": true },
+  { "case": "constant", "coefficients": [0, 0, 100], "point": 100, "nm": null },
+  { "case": "outside domain", "coefficients": [1, 0, 1], "point": 0, "nm": null },
+  { "case": "tiny coefficients outside domain", "coefficients": [1e-16, 1e-12, 1], "point": 0, "nm": null },
+  { "case": "incomplete", "coefficients": [1, 2], "point": 0, "nm": null }
+]

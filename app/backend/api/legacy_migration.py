@@ -8,13 +8,12 @@ from ..schemas.legacy_migration import (
     LegacyMigrationCommitRequest,
 )
 from ..auth import Session
-from ..modules.legacy_migration import LegacyMigrationError
+from ..modules.legacy_migration import LegacyMigrationError, OPEN_RULES, open_legacy_file
 from ..modules.legacy_sources import discover_sources
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission, require_session
-from .errors import translate_errors
+from .errors import http_error, translate_errors
 from ..schemas.legacy_open import LegacyOpenRequest
-from ..modules.legacy_migration.opening import OPEN_RULES, open_legacy_file
 from ..modules.result_migration import ResultMigrationError
 from ..modules.dispersion import DispersionError
 
@@ -41,26 +40,22 @@ def open_workspace_file(payload: LegacyOpenRequest, session: Session = Depends(r
                                   for identifier in result['record_ids']]
         return result
     except (LegacyMigrationError, ResultMigrationError, DispersionError) as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
+        raise http_error(exc) from exc
     except OSError as exc:
         raise HTTPException(status_code=400, detail={'code': 'legacy_open_unreadable', 'message': '无法读取所选旧文件或同目录配置'}) from exc
 
 
 @router.get('/api/v1/legacy-migration/runs/{run_id}/preferences', tags=['legacy-migration'])
 def preview_preferences(run_id: str, _: Session = Depends(require_permission('migration.read')), *, runtime: Runtime=Depends(get_runtime)) -> dict:
-    with translate_errors(LegacyMigrationError, legacy_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.legacy_migration_service().configuration_preferences(run_id)
 
 
 @router.post('/api/v1/legacy-migration/runs/{run_id}/preferences', tags=['legacy-migration'])
 def apply_preferences(run_id: str, session: Session = Depends(require_permission('migration.write')),
     _: Session = Depends(require_permission('settings.write')), *, runtime: Runtime=Depends(get_runtime)) -> dict:
-    with translate_errors(LegacyMigrationError, legacy_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.legacy_migration_service().configuration_preferences(run_id,session.user_id,apply=True)
-
-
-def legacy_migration_error(exc: LegacyMigrationError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
 
 
 @router.get("/api/v1/legacy-migration/sources", tags=["legacy-migration"])
@@ -70,7 +65,7 @@ def discover_method_sources(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(LegacyMigrationError, legacy_migration_error):
+    with translate_errors(LegacyMigrationError):
         return discover_sources("methods", root)
 
 
@@ -88,7 +83,7 @@ def stage_legacy_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(LegacyMigrationError, legacy_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.legacy_migration_service().stage(
             payload.mtd_path, payload.cfg_path, payload.opt_path, session.user_id
         )
@@ -108,7 +103,7 @@ def list_legacy_migration_runs(
 def get_legacy_migration_run(
     run_id: str, _: Session = Depends(require_permission("migration.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict:
-    with translate_errors(LegacyMigrationError, legacy_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.legacy_migration_service().get(run_id)
 
 
@@ -119,5 +114,5 @@ def commit_legacy_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(LegacyMigrationError, legacy_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.legacy_migration_service().commit(payload.run_id, session.user_id)

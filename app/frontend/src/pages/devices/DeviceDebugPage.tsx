@@ -5,7 +5,6 @@ import { AcquisitionPage } from './AcquisitionPage'
 import { SoftwareParameters } from './SoftwareParameters'
 import { DeviceParameters } from './DeviceParameters'
 import { hardwareLockStore } from '../../stores/hardwareLockStore'
-import './device-debug.css'
 
 type Tab = 'device' | 'alignment'
 type Props = {

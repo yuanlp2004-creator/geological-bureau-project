@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from ..schemas.spectrum_migration import (
     SpectrumMigrationStageRequest,
     SpectrumMigrationCommitRequest,
@@ -26,12 +26,8 @@ def evaporation_records(_: Session = Depends(require_permission('acquisition.rea
 @router.get('/api/v1/spectrum-migration/evaporation-records/{identifier}/curve', tags=['spectrum-migration'])
 def evaporation_curve(identifier: int, _: Session = Depends(require_permission('acquisition.read')),
                       runtime: Runtime = Depends(get_runtime)) -> dict:
-    with translate_errors(LegacyMigrationError, spectrum_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.spectrum_migration_service().evaporation_curve(identifier)
-
-
-def spectrum_migration_error(exc: LegacyMigrationError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
 
 
 @router.get("/api/v1/spectrum-migration/sources", tags=["spectrum-migration"])
@@ -41,7 +37,7 @@ def discover_spectrum_sources(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(LegacyMigrationError, spectrum_migration_error):
+    with translate_errors(LegacyMigrationError):
         return discover_sources("spectra", root)
 
 
@@ -59,7 +55,7 @@ def stage_spectrum_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(LegacyMigrationError, spectrum_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.spectrum_migration_service().stage(payload.path, session.user_id)
 
 
@@ -80,7 +76,7 @@ def get_spectrum_migration_run(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(LegacyMigrationError, spectrum_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.spectrum_migration_service().get(run_id)
 
 
@@ -91,5 +87,5 @@ def commit_spectrum_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(LegacyMigrationError, spectrum_migration_error):
+    with translate_errors(LegacyMigrationError):
         return runtime.spectrum_migration_service().commit(payload.run_id, session.user_id)

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
-import './context-menu.css'
 
 export type MenuItem = { label: string; hint?: string; run?: () => void; checked?: boolean; disabled?: boolean; children?: MenuGroup[] }
 export type MenuGroup = MenuItem[]

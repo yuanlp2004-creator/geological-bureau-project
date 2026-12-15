@@ -3,7 +3,7 @@ import uuid
 from typing import Any
 from ...db import Database, utc_now
 from ..legacy_migration import LegacyMigrationError
-from ..methods import _json
+from ...serialization import stable_json as _json
 from .parsing import SpectrumParser
 from .records import _run_dict
 

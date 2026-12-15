@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
-import struct
 from typing import Any
 from .errors import AnalysisError
+from .curve_math import _float32, evaluate_fit
+from .legacy_curves import evaluate_legacy_curve, fit_legacy_curve
 
 
 MIN_SIGNAL = 1e-5
@@ -13,10 +14,6 @@ MIN_SIGNAL = 1e-5
 FIT_MODES = {"linear": 1, "quadratic": 2, "cubic": 3, "spline": 3}
 
 COORDINATE_TYPES = {"normal", "logarithmic"}
-
-
-def _float32(value: float) -> float:
-    return struct.unpack("<f", struct.pack("<f", float(value)))[0]
 
 
 def _legacy_floor(value: float) -> float:
@@ -93,7 +90,6 @@ def fit_curve(
     *, calculation_profile: str = "modern_v1",
 ) -> dict[str, Any]:
     if calculation_profile == "legacy_2_0_2":
-        from .legacy_curves import fit_legacy_curve
         return fit_legacy_curve(x_values, y_values, mode, coordinate_type)
     if mode not in FIT_MODES:
         raise AnalysisError("analysis_curve_fit_mode_invalid", "拟合方式无效", status_code=422)
@@ -154,35 +150,8 @@ def fit_curve(
 
 def evaluate_curve(fit: dict[str, Any], x_value: float, coordinate_type: str = "normal") -> float:
     if fit.get("calculation_profile") == "legacy_2_0_2":
-        from .legacy_curves import evaluate_legacy_curve
         return evaluate_legacy_curve(fit, float(x_value))
-    x = float(x_value)
-    if coordinate_type == "logarithmic":
-        if x <= 0:
-            raise AnalysisError("analysis_curve_log_nonpositive", "对数坐标不能计算非正强度")
-        x = math.log(x)
-    if fit["kind"] == "polynomial":
-        c0, c1, c2, c3 = (float(value) for value in fit["coefficients"])
-        result = x * (x * (x * c3 + c2) + c1) + c0
-    else:
-        xs = [float(value) for value in fit["x"]]
-        ys = [float(value) for value in fit["y"]]
-        second = [float(value) for value in fit["second_derivatives"]]
-        index = 0
-        while index < len(xs) - 2 and x > xs[index + 1]:
-            index += 1
-        h = x - xs[index]
-        span = xs[index + 1] - xs[index]
-        dy = (ys[index + 1] - ys[index]) / span
-        slope = (second[index + 1] - second[index]) / span
-        result = ys[index] + h * (
-            dy + (x - xs[index + 1]) * (second[index + 1] + 2.0 * second[index] + h * slope) / 6.0
-        )
-    if coordinate_type == "logarithmic":
-        result = math.exp(result)
-    if not math.isfinite(result):
-        raise AnalysisError("analysis_curve_result_invalid", "拟合结果不是有限数字")
-    return result
+    return evaluate_fit(fit, x_value, coordinate_type)
 
 
 def legacy_gaussian(values: list[float]) -> dict[str, float | int | bool | None]:

@@ -6,6 +6,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .responses import ContractResponse, OpenResponse
+
+MethodStatus = Literal["active", "paused", "deleted"]
+MethodVersionState = Literal["draft", "published"]
+LineType = Literal["baseline", "analysis", "internal_standard", "positioning"]
+InternalStandardMode = Literal["none", "background", "line"]
+PeakMode = Literal["max_single_point", "gaussian"]
+FitMode = Literal["linear", "quadratic", "cubic", "spline"]
+CoordinateType = Literal["normal", "logarithmic"]
+
 
 class MethodCondition(BaseModel):
     """Editable method conditions.
@@ -70,14 +80,32 @@ class MethodActionRequest(BaseModel):
     method_id: int | None = None
 
 
-class MethodVersion(BaseModel):
+class MethodOutput(ContractResponse):
+    # These existing endpoints serialize defaults, including null and empty arrays.
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+
+class MethodValidationIssue(OpenResponse):
+    field: str
+    code: str
+    message: str
+
+
+class MethodStoredLine(OpenResponse):
+    # canonical_lines always provides these, even for old and invalid drafts.
+    # Editable baseline values mirror the original conditions, including errors.
+    order: int
+    reference_baseline: bool
+
+
+class MethodVersion(MethodOutput):
     legacy_imported: bool = False
     id: int
     version: int
-    state: Literal["draft", "published"]
+    state: MethodVersionState
     conditions: dict[str, Any]
-    lines: list[dict[str, Any]] = Field(default_factory=list)
-    validation_errors: list[dict[str, Any]]
+    lines: list[MethodStoredLine] = Field(default_factory=list)
+    validation_errors: list[MethodValidationIssue]
     content_sha256: str
     created_at: datetime
 
@@ -103,7 +131,7 @@ class SpectralLineInput(BaseModel):
     new_line_angle_deg: float | None = Field(default=None, ge=0, le=360, exclude=True)
     model_config = ConfigDict(extra="forbid")
 
-    line_type: Literal["baseline", "analysis", "internal_standard", "positioning"] = "analysis"
+    line_type: LineType = "analysis"
     element: str = Field(min_length=1, max_length=20)
     wavelength_nm: float
     actual_wavelength_nm: float | None = None
@@ -112,14 +140,14 @@ class SpectralLineInput(BaseModel):
     priority: int = 0
     background_line_id: str | None = None
     alignment_line_id: str | None = None
-    internal_standard_mode: Literal["none", "background", "line"] = "none"
+    internal_standard_mode: InternalStandardMode = "none"
     internal_standard_line_id: str | None = None
     scan_width_points: int = 9
     background_offset_points: int = 0
-    peak_mode: Literal["max_single_point", "gaussian"] = "max_single_point"
+    peak_mode: PeakMode = "max_single_point"
     peak_width_points: int = 1
-    fit_mode: Literal["linear", "quadratic", "cubic", "spline"] = "linear"
-    coordinate_type: Literal["normal", "logarithmic"] = "normal"
+    fit_mode: FitMode = "linear"
+    coordinate_type: CoordinateType = "normal"
     unit: str = Field(default="ug/g", min_length=1, max_length=32)
     value_kind: Literal["content", "concentration"] = "content"
     decimal_places: int = 2
@@ -195,13 +223,13 @@ class MethodPrintRequest(MethodRenderRequest):
     printer_name: str | None = Field(default=None, min_length=1, max_length=255)
 
 
-class MethodResponse(BaseModel):
+class MethodResponse(MethodOutput):
     changed_line_id: str | None = None
     id: int
     name: str
     description: str
     work_type: str
-    status: str
+    status: MethodStatus
     current_version: int | None
     latest_version: int | None
     version: MethodVersion | None = None
@@ -211,12 +239,12 @@ class MethodResponse(BaseModel):
     updated_at: datetime
 
 
-class MethodCurrentResponse(BaseModel):
+class MethodCurrentResponse(MethodOutput):
     method_id: int | None
     version: int | None
     work_type: str | None
     title: str | None
-    status: str | None
+    status: MethodStatus | None
     action_state: str
     actions: dict[str, bool]
     method: MethodResponse | None = None

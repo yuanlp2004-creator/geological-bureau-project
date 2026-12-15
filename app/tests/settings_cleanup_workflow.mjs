@@ -61,29 +61,42 @@ export async function checkSettingsCleanup(page, result, output) {
     assert.deepEqual(await call(page, '/api/v1/settings'), original)
     check('备份页无诊断和日志设置；目录草稿在失败后保留，重试备份及校验成功且不改分析参数')
 
-    await openDeviceSettings(page)
-    const wait = page.getByLabel('暂停等待时间（ms）', { exact: true })
+    const panel = await openDeviceSettings(page)
+    // The software form mounts before the device profile reads have finished.
+    const device = panel.getByRole('form', { name: '设备参数', exact: true })
+    await device.waitFor()
+    const software = panel.getByRole('form', { name: '软件参数', exact: true })
+    const wait = software.getByLabel('暂停等待时间（ms）', { exact: true })
+    const saveSoftware = software.getByRole('button', { name: '保存软件参数', exact: true })
     await wait.fill('240')
-    const rejectSettings = route => route.request().method() === 'PATCH'
-      ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: '分析参数暂时不可用（验证）' }) }) : route.continue()
+    const failure = '分析参数暂时不可用（验证）'
+    const attempted = []
+    const rejectSettings = route => {
+      if (route.request().method() !== 'PATCH') return route.continue()
+      attempted.push(route.request().postDataJSON())
+      return route.fulfill({ status: 503, json: { detail: failure } })
+    }
     await page.route('**/api/v1/settings', rejectSettings)
     try {
-      await page.getByRole('button', { name: '保存软件参数', exact: true }).click()
-      await page.getByText('分析参数暂时不可用（验证）', { exact: true }).waitFor()
+      await saveSoftware.click()
+      const alert = software.getByRole('alert')
+      await alert.waitFor()
+      assert.equal(await alert.innerText(), failure)
+      assert.deepEqual(attempted, [{ analysis: { ...original.analysis, wait_time_ms: 240 } }])
       assert.equal(await wait.inputValue(), '240')
       assert.deepEqual(await call(page, '/api/v1/settings'), original)
     } finally { await page.unroute('**/api/v1/settings', rejectSettings) }
     const save = page.waitForResponse(response => response.url().endsWith('/api/v1/settings') && response.request().method() === 'PATCH')
-    await page.getByRole('button', { name: '保存软件参数', exact: true }).click()
+    await saveSoftware.click()
     const saved = await save
     assert.equal(saved.status(), 200)
-    assert.deepEqual(Object.keys(saved.request().postDataJSON()), ['analysis'])
+    assert.deepEqual(saved.request().postDataJSON(), attempted[0])
     const afterAnalysis = await call(page, '/api/v1/settings')
     assert.equal(afterAnalysis.analysis.wait_time_ms, 240)
     assert.deepEqual(afterAnalysis, { ...original, analysis: { ...original.analysis, wait_time_ms: 240 } })
     check('四项分析参数保留；保存失败保留草稿，重试只提交分析参数且不覆盖其他设置')
 
-    const simulator = page.getByRole('checkbox', { name: '模拟设备（用于测试）', exact: true })
+    const simulator = device.getByRole('checkbox', { name: '模拟设备（用于测试）', exact: true })
     if (!(await simulator.isChecked())) await simulator.click()
     await page.getByText('当前使用模拟器，曲线为模拟数据，不连接真实仪器。', { exact: true }).waitFor()
     const screen = page.getByLabel('屏幕宽度（cm）', { exact: true })

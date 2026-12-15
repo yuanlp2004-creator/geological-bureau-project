@@ -1,160 +1,14 @@
-/** dispersion requests and models; moved without changing payloads or responses. */
-import { request, requestRaw } from './client'
-import { connectionTestTimeoutMs, type DeviceEvent } from './devices'
+import { request, requestRaw, type DeclaredFields } from './client'
+import type * as Contract from './coreResponses.generated'
+import { connectionTestTimeoutMs } from './devices'
 import type { SpectrumPrintOptions } from './spectrumViewer'
 
-export type DispersionState =
-  | 'draft'
-  | 'pre_excitation'
-  | 'burn'
-  | 'dark'
-  | 'paused'
-  | 'stopping'
-  | 'completed'
-  | 'failed'
-  | 'stopped'
-
-export type DispersionLine = {
-  id: number
-  task_id: number
-  element: string
-  wavelength_nm: number
-  ccd_index: number
-  expected_position: number | null
-  located_position: number | null
-  saved_position: number | null
-  position_state: 'pending' | 'located' | 'saved'
-  position_source: string | null
-  position_frame_id: number | null
-  adjustment_points: number
-  created_at: string
-  updated_at: string
-}
-
-export type DispersionCalibrationVersion = {
-  legacy_results?: {
-    quadratic_coefficient: number; linear_coefficient: number; intercept: number
-    wave_per_step: number | null; wavelength_range: [number, number]; step_range: [number, number]; maximum_error: number
-    rows: Array<{line_id:number; measured_position:number; predicted_position:number; step_error:number}>
-  } | null
-  display_name?: string
-  archived?: boolean
-  id: number
-  name: string
-  version: number
-  state: 'draft' | 'published' | 'superseded'
-  calibration_id: number | null
-  ccd_layout_id: number
-  source_task_id: number | null
-  coefficients: number[]
-  residuals: Array<{
-    line_id: number
-    element: string
-    wavelength_nm: number
-    ccd_index: number
-    measured_position: number
-    predicted_position: number
-    residual_points: number
-  }>
-  wavelength_min: number
-  wavelength_max: number
-  residual_rms: number
-  residual_max: number
-  point_count: number
-  residual_limit_points: number
-  publishable: boolean
-  inputs_current?: boolean
-  created_at: string
-}
-
-export type DispersionTask = {
-  active_capture_id?: number
-  positioning?: boolean
-  position_controlled?: boolean
-  capture_turn?: import('./acquisition').CaptureTurn
-  capture_turns?: import('./acquisition').CaptureTurnPage[]
-  id: number
-  name: string
-  status: DispersionState
-  paused_from: string | null
-  device_profile_id: number
-  ccd_layout_id: number
-  method_id: number | null
-  method_version: number | null
-  frame_count: number
-  dark_frame_count: number
-  pre_excitation_seconds: number
-  sampling_period_seconds: number
-  residual_limit_points: number
-  ccd_indices: number[]
-  condition: Record<string, unknown>
-  adapter_session_id: string | null
-  burn_frames_captured: number
-  dark_frames_captured: number
-  last_frame_index: number | null
-  last_event: DeviceEvent | null
-  failure_code: string | null
-  failure_message: string | null
-  lines: DispersionLine[]
-  legacy_lines?: Array<{line_id:number; ccd_index:number; point_index:number|null; measured_step:number|null}>
-  frame_summary: Array<{ phase: 'burn' | 'dark'; frame_count: number; last_frame_index: number }>
-  calibrations: DispersionCalibrationVersion[]
-  layout: {
-    id: number
-    name: string
-    frame_count: number
-    ccds_per_frame: number
-    points_per_ccd: number
-    ccd_indices: number[]
-    point_width_um: number
-    gap_points: number[]
-  }
-  profile: { id: number; name: string; transport: string; screen_width_mm?: number; screen_resolution_px?: number }
-  created_at: string
-  updated_at: string
-}
-
-export type DispersionFrame = {
-  id: number
-  task_id: number
-  phase: 'burn' | 'dark'
-  frame_index: number
-  ccd_index: number
-  points: number[]
-  sha256: string
-  headers: number[]
-  byte_length: number
-  virtual_time_ms: number
-  captured_at: string
-}
-
-export type DispersionOptions = {
-  gap_limits_um?: [number, number]
-  preliminary_defaults?: import('./system').PreliminaryConditions
-  legacy_sources?: Array<{ id: number; sample_name: string; band_name: string; band_id?:number;source_sha256?:string;source_filename?:string;record_index?:number;measure_time?:string }>
-  ccd_layouts: Array<{
-    id: number
-    name: string
-    frame_count: number
-    ccds_per_frame: number
-    points_per_ccd: number
-    point_width_um: number
-    ccd_indices: number[]
-    wavelength_min: number
-    wavelength_max: number
-  }>
-  calibration_versions: DispersionCalibrationVersion[]
-  device_profiles: Array<{
-    id: number
-    name: string
-    transport: string
-    frame_count: number
-    ccds_per_frame: number
-    points_per_ccd: number
-    ccd_indices: number[]
-  }>
-  states: DispersionState[]
-}
+export type DispersionTask = DeclaredFields<Contract.CoreResponse<'GET /api/v1/dispersion/tasks/{task_id}'>>
+export type DispersionState = DispersionTask['status']
+export type DispersionLine = Contract.DispersionLineResponse
+export type DispersionCalibrationVersion = Contract.DispersionCalibrationResponse
+export type DispersionFrame = Contract.DispersionFrameResponse
+export type DispersionOptions = Contract.CoreResponse<'GET /api/v1/dispersion/options'>
 
 export const dispersionApi = {
   deleteDispersionTask: (token: string, taskId: number) =>
@@ -165,7 +19,7 @@ export const dispersionApi = {
   createDispersionSession: (token: string, payload: import('./acquisition').PreliminaryCaptureCreate) => request<DispersionTask>('/api/v1/dispersion/capture-sessions', {
     method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
   dispersionCoordinate: (token: string, taskId: number, wavelength: number) =>
-    request<{ccd_index:number;point_index:number}>(`/api/v1/dispersion/tasks/${taskId}/coordinate?wavelength_nm=${wavelength}`, {
+    request<Contract.DispersionCoordinateResponse>(`/api/v1/dispersion/tasks/${taskId}/coordinate?wavelength_nm=${wavelength}`, {
       headers: { Authorization: `Bearer ${token}` }
     }),
   addDispersionPoint: (token: string, taskId: number, ccd: number, point: number) =>
@@ -181,7 +35,7 @@ export const dispersionApi = {
       method: 'PATCH', headers: { Authorization: `Bearer ${token}` }
     }),
   saveDispersionDefaults: (token: string, payload: import('./system').PreliminaryConditions) =>
-    request<import('./system').PreliminaryConditions>('/api/v1/dispersion/defaults', {
+    request<Contract.DispersionDefaultsResponse>('/api/v1/dispersion/defaults', {
       method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload)
     }),
   saveDispersionCurve: (token: string, id: number, name: string) =>
@@ -193,7 +47,7 @@ export const dispersionApi = {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }
     }),
   manageDispersionCalibration: (token: string, id: number, action: string, name?: string) =>
-    request(
+    request<Contract.DispersionManagementResponse>(
       `/api/v1/dispersion/calibrations/${id}/manage?${new URLSearchParams({ action, ...(name ? { name } : {}) })}`,
       { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
     ),
@@ -262,7 +116,7 @@ export const dispersionApi = {
       { headers: { Authorization: `Bearer ${token}` } }
     ),
   dispersionObservationSpectrum: (token: string, taskId: number, ccd: number, start: number, end: number) =>
-    request<{ points: number[] }>(`/api/v1/dispersion/tasks/${taskId}/observation-spectrum?ccd=${ccd}&exposure_start=${start}&exposure_end=${end}`,
+    request<Contract.DispersionObservationResponse>(`/api/v1/dispersion/tasks/${taskId}/observation-spectrum?ccd=${ccd}&exposure_start=${start}&exposure_end=${end}`,
       { headers: { Authorization: `Bearer ${token}` } }),
   printDispersionObservation: async (token: string, taskId: number, payload: Partial<SpectrumPrintOptions> & {
     ccd: number; exposure_start: number; exposure_end: number; x_min: number; x_max: number; y_min: number; y_max: number
@@ -281,7 +135,7 @@ export const dispersionApi = {
       body: JSON.stringify(payload)
     }),
   deleteDispersionLine: (token: string, taskId: number, lineId: number) =>
-    request<{ id: number; deleted: boolean }>(`/api/v1/dispersion/tasks/${taskId}/lines/${lineId}`, {
+    request<Contract.DispersionLineDeletion>(`/api/v1/dispersion/tasks/${taskId}/lines/${lineId}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` }
     }),
@@ -291,7 +145,7 @@ export const dispersionApi = {
       headers: { Authorization: `Bearer ${token}` }
     }),
   locateAllDispersionLines: (token: string, taskId: number, legacyWindow = false) =>
-    request<{ located: DispersionLine[]; errors: Array<Record<string, unknown>>; all_succeeded: boolean }>(
+    request<Contract.DispersionLocationsResponse>(
       `/api/v1/dispersion/tasks/${taskId}/lines/locate-all?legacy_window=${legacyWindow}`,
       { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
     ),
@@ -327,7 +181,7 @@ export const dispersionApi = {
       headers: { Authorization: `Bearer ${token}` }
     }),
   bindDispersionCalibration: (token: string, calibrationVersionId: number, methodId: number, methodVersion?: number) =>
-    request<Record<string, unknown>>(`/api/v1/dispersion/calibrations/${calibrationVersionId}/bind`, {
+    request<Contract.DispersionBindingResponse>(`/api/v1/dispersion/calibrations/${calibrationVersionId}/bind`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({ method_id: methodId, method_version: methodVersion })

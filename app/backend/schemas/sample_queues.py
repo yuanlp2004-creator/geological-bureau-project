@@ -3,6 +3,8 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
+from .responses import OpenResponse
+
 
 class SampleQueueItemInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -44,3 +46,35 @@ class SampleQueueImport(BaseModel):
 class SampleQueueSelection(BaseModel):
     model_config = ConfigDict(extra='forbid')
     queue_id: int | None = Field(default=None, ge=1)
+
+
+class SampleQueueItemResponse(OpenResponse):
+    id: int
+    queue_id: int
+    position: int
+    source_name: str
+    pre_name: str
+    post_name: str | None
+    repeats: int
+    expanded_bands: int
+    spectrum_hash: str | None
+    created_at: str
+    updated_at: str
+
+
+class SampleQueueResponse(OpenResponse):
+    id: int
+    name: str
+    name_length: Literal[10, 12, 20]
+    status: Literal["draft", "ready", "completed"]
+    source_sha256: str | None
+    created_by: int | None
+    record_count: int
+    expanded_bands: int
+    items: list[SampleQueueItemResponse]
+    created_at: str
+    updated_at: str
+
+
+class ImportedSampleQueueResponse(SampleQueueResponse):
+    source_sha256: str

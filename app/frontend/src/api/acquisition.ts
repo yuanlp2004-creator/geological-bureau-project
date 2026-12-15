@@ -232,7 +232,7 @@ export const acquisitionApi = {
     }),
 
   interveneAcquisitionTask: (token: string, taskId: number, payload: AcquisitionIntervention) =>
-    request<AcquisitionTask>(`/api/v1/acquisitions/tasks/${taskId}/intervene`, {
+    request<Contract.AcquisitionInterventionResponse>(`/api/v1/acquisitions/tasks/${taskId}/intervene`, {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload)
     }),
   acquisitionFrames: (token: string, taskId: number, params = '') =>

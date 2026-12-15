@@ -1,7 +1,7 @@
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
 import { PageFileActions } from '../../components/PageFileActions'
 import { Activity, Download, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { api, type SpectrumRecord, type SpectrumRecordSummary } from '../../api'
 import { ExposureIntervalInput } from '../../components/ExposureIntervalInput'
@@ -14,30 +14,21 @@ import { SpectrumPointPanel, useSpectrumPointFollow } from '../../components/Spe
 import { LegacyViewingDesk } from '../../components/LegacyViewingDesk'
 import { LegacySpectrumSurface } from '../../components/LegacySpectrumSurface'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
-import type { SpectrumCalibrationPosition, SpectrumFileSummary, SpectrumSampleNumbers } from '../../api/spectrumViewer'
+import type { SpectrumCalibrationPosition } from '../../api/spectrumViewer'
 import { SpectrumSampleNumbersDialog } from '../../components/SpectrumSampleNumbersDialog'
 import type { SpectralLine } from '../../api/methods'
 import { parseCcdCoordinate } from '../../components/legacyObservation'
 import { ViewerDialog } from './ViewerDialog'
 import { limitSpectrumRange } from '../../components/spectrumZoom'
-import { buildWorkbenchScopeKey, type SpectrumViewerSnapshot } from '../../stores/workbenchStore'
-import { useSpectrumRestoration } from './useSpectrumRestoration'
-import { useSpectrumRequest, type SettledSpectrumRequest } from './useSpectrumRequest'
+import { buildWorkbenchScopeKey } from '../../stores/workbenchStore'
+import { groupKey } from './spectrumCatalog'
+import { useSpectrumCatalog } from './useSpectrumCatalog'
+import { useSpectrumDetails } from './useSpectrumDetails'
+import { SpectrumMultiTable } from './SpectrumMultiTable'
+import { SpectrumFileDialog, SpectrumPrintDialog, type SpectrumPrintSettings } from './SpectrumDialogs'
+import { useSpectrumRequest } from './useSpectrumRequest'
 import { useSpectrumOutput } from './useSpectrumOutput'
 import { useSpectrumViewport } from './useSpectrumViewport'
-
-const groupKey = (item: SpectrumRecordSummary) => item.file_group_key || (item.task_id ? `task:${item.task_id}` : `${item.kind}:${item.source_sha256}`)
-const matchingBand = (record: SpectrumRecordSummary | undefined, angle: number) =>
-  Math.max(0, record?.turn_bands?.findIndex(band => Math.abs(band.angle_deg - angle) <= 1e-6) ?? -1)
-const compareRecords = (a: SpectrumRecordSummary, b: SpectrumRecordSummary) =>
-  (a.turn_index ?? 0) - (b.turn_index ?? 0) || (a.repeat_index ?? a.record_index) - (b.repeat_index ?? b.record_index)
-
-type SampleNumberMap = Record<string, SpectrumSampleNumbers['records'][number]>
-
-function displaySampleNumber<T extends { id: string; sample_name?: string | null }>(record: T, numbers: SampleNumberMap): T {
-  const label = numbers[record.id]
-  return label ? { ...record, sample_name: label.sample_name, sample_no: label.sample_no } : record
-}
 
 type ViewerProps = {
   token: string; onToast: (message: string) => void; onClose?: () => void; actionsTarget?: HTMLElement | null
@@ -46,9 +37,6 @@ type ViewerProps = {
 }
 
 type ViewerOperation = 'files' | 'print' | 'numbering' | 'clear-numbering'
-
-const defaultMode = (record: SpectrumRecordSummary): SpectrumViewerSnapshot['mode'] =>
-  record.kind !== 'result' ? 'mean' : record.matrix_kind === 'peak_back' ? 'peak' : 'value'
 
 export function SpectrumViewerPage(props: ViewerProps) {
   const scopeKey = props.userId === undefined ? null : buildWorkbenchScopeKey({
@@ -60,44 +48,26 @@ export function SpectrumViewerPage(props: ViewerProps) {
 
 function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spectra', initialFileGroup = '', initialRecordId,
   canExport = false, canNumberSamples = false, canUseSampleFiles = false, currentMethodVersionId, userId, scopeKey }: ViewerProps & { scopeKey: string | null }) {
-  const hasExplicitTarget = Boolean(initialFileGroup || initialRecordId)
-  const [useInitialTarget, setUseInitialTarget] = useState(hasExplicitTarget)
-  const [showRecords,setShowRecords]=useState(true)
-  const [fileGroup,setFileGroup]=useState(initialFileGroup)
-  const [fileSources,setFileSources]=useState<SpectrumFileSummary[]>([])
-  const [fileNames,setFileNames]=useState<Record<string,string>>({})
-  const [multiMode,setMultiMode]=useState<'auto'|'single'|'multi'>('auto')
+  const catalog = useSpectrumCatalog({ token, viewing, scopeKey, userId, initialFileGroup, initialRecordId, onToast })
+  const { selection, dispatch, hasExplicitTarget, ready: hasSettledList, busy: listBusy, revision: listRevision,
+    records: visibleRecords, selected, filePicker } = catalog
+  const { currentGroup, filters: { sourceKind, search, angleFilter } } = filePicker
+  const { restoreApplied, isSessionCurrent, cancelRestore, takeViewport, persist } = catalog.restoration
+  const { selectedId, priorityId, overlayIds, multiMode, rangeSelection, showRecords, recordLocked,
+    ccd, line, mode, exposureStart, exposureEnd } = selection
+  const setCcd = (ccd: number) => dispatch({ type: 'band', ccd })
   const [dialog,setDialog]=useState<{ name: ViewerOperation; owner: string | null } | null>(null)
   const [methodLines,setMethodLines]=useState<SpectralLine[]>([])
   const [loadedMethodVersionId, setLoadedMethodVersionId] = useState<number>()
   const [acknowledgedNotice, setAcknowledgedNotice] = useState('')
   const [openedByOperator, setOpenedByOperator] = useState(hasExplicitTarget)
-  const [rangeSelection, setRangeSelection] = useState<string[]>([])
   const [viewLine,setViewLine]=useState('')
-  const [detailError,setDetailError]=useState('')
-  const [pageRecords, setPageRecords] = useState<SpectrumRecordSummary[]>([])
-  const [sampleNumbers, setSampleNumbers] = useState<SampleNumberMap>({})
-  const [sourceKind, setSourceKind] = useState('all')
-  const [search, setSearch] = useState('')
-  const [listRevision, setListRevision] = useState(0)
-  const [settledList, setSettledList] = useState<SettledSpectrumRequest | null>(null)
-  const [records, setRecords] = useState<SpectrumRecordSummary[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [overlayIds, setOverlayIds] = useState<string[]>([])
-  const [details, setDetails] = useState<Record<string, SpectrumRecord>>({})
-  const [priorityId, setPriorityId] = useState<string | null>(null)
-  const [ccd, setCcd] = useState(0)
-  const [line, setLine] = useState(0)
-  const [mode, setMode] = useState<'mean' | 'peak' | 'back' | 'value'>('mean')
-  const [angleFilter, setAngleFilter] = useState<string>('all')
-  const [[exposureStart, exposureEnd], setExposure] = useState<[number, number]>([1, 1])
   const [calibrations, setCalibrations] = useState<Record<string, {
     shift?: number; positions: Record<string, SpectrumCalibrationPosition>
   }>>({})
   const [calibrating, setCalibrating] = useState(false)
   const [cursor, setCursor] = useState<SpectrumPlotCursor | null>(null)
   const [locked, setLocked] = useState(false)
-  const [recordLocked,setRecordLocked] = useState(false)
   const [locateValue, setLocateValue] = useState('')
   const pendingCoordinate = useRef<{ recordId: string; ccd: number; point: number } | null>(null)
   const pendingLine = useRef<{ recordId: string; lineId: string } | null>(null)
@@ -106,238 +76,24 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const [priorityLine, setPriorityLine] = useState(true)
   const menu = useContextMenu<{ owner: string; point: SpectrumPlotCursor | null; marker?: string }>()
   const fileMenu = useContextMenu<null>()
-  const [printScope, setPrintScope] = useState<'visible' | 'ccd'>('visible')
-  const [printLayers, setPrintLayers] = useState<Array<'curve' | 'grayscale'>>(['curve'])
-  const [printScale, setPrintScale] = useState<'fit_long' | 'fit_short' | 'ccd_10x'>('fit_long')
-  const [printPaper, setPrintPaper] = useState<'A4' | 'A3' | 'Letter'>('A4')
-  const [listBusy, setListBusy] = useState(false)
-  const [detailBusy, setDetailBusy] = useState(false)
   const [openingFile, setOpeningFile] = useState(false)
-  const [settledDetail, setSettledDetail] = useState<SettledSpectrumRequest | null>(null)
-  const openingRequestedGroup = Boolean(useInitialTarget && initialFileGroup && fileGroup === initialFileGroup &&
-    sourceKind === 'all' && !search && angleFilter === 'all')
-  const openingRequestedRecord = Boolean(useInitialTarget && initialRecordId && !initialFileGroup && !fileGroup &&
-    sourceKind === 'all' && !search && angleFilter === 'all')
-  const listQuery = JSON.stringify([token, viewing, fileGroup, sourceKind, search, angleFilter, listRevision])
-
-  const restoreFilters = useCallback((snapshot: SpectrumViewerSnapshot) => {
-    setFileGroup(snapshot.fileGroup)
-    setSourceKind(snapshot.sourceKind)
-    setSearch(snapshot.search)
-    setAngleFilter(snapshot.angleFilter)
-  }, [])
-  const { queryReady, restoreApplied, isSessionCurrent, cancelRestore, matchList, hasPendingViewport, takeViewport, persist }
-    = useSpectrumRestoration(scopeKey, userId, hasExplicitTarget, restoreFilters)
-  const { begin: beginList, invalidate: invalidateList } = useSpectrumRequest(listQuery, isSessionCurrent)
-
-  const loadRecords = useCallback(async () => {
-    if (!queryReady) return
-    const isCurrent = beginList()
-    if (!isCurrent()) return
-    setListBusy(true)
-    try {
-      const scope=viewing==='evaporation'?'evaporation':'all', angle=angleFilter==='all'?undefined:Number(angleFilter)
-      const files=await api.spectrumFiles(token,scope,sourceKind,search,angle)
-      if (!isCurrent()) return
-      let chosen=files.find(item=>item.key===fileGroup)??(openingRequestedGroup || openingRequestedRecord ? undefined : files[0])
-      let requestedId = openingRequestedGroup || openingRequestedRecord ? initialRecordId : undefined
-      if (!chosen && openingRequestedGroup && fileGroup.startsWith('task:')) {
-        const matching = await api.spectrumRecords(token, sourceKind, angle, 0, search, scope, fileGroup)
-        if (!isCurrent()) return
-        const first = matching.find(item => item.id === requestedId) ?? matching.sort(compareRecords)[0]
-        if (first) {
-          chosen = files.find(item => item.key === groupKey(first))
-          requestedId ??= first.id
-        }
-      }
-      if (openingRequestedRecord && requestedId) {
-        for (let offset = 0; !chosen; offset += 100) {
-          const page = await api.spectrumRecords(token, sourceKind, angle, offset, requestedId, scope)
-          if (!isCurrent()) return
-          const match = page.find(item => item.id === requestedId)
-          if (match) chosen = files.find(item => item.key === groupKey(match))
-          if (match || page.length < 100) break
-        }
-      }
-      const next:SpectrumRecordSummary[]=[]
-      if(chosen){
-        for(let offset=0;;offset+=100){
-          const page=await api.spectrumRecords(token,sourceKind,angle,offset,search,scope,chosen.key)
-          if (!isCurrent()) return
-          next.push(...page)
-          if(page.length<100)break
-        }
-      }
-      if (!isCurrent()) return
-      const filtered = viewing==='evaporation' ? next.filter(item=>item.format==='edt'||item.task_kind==='evaporation') : next
-      const firstRecord = [...filtered].sort(compareRecords)[0]
-      const freshIds = new Set(next.map(item => item.id))
-      setFileSources(files)
-      setPageRecords(filtered)
-      setRecords(current => [...current.filter(item => !freshIds.has(item.id)), ...next])
-      setSampleNumbers(current => Object.fromEntries(Object.entries(current).filter(([id]) => !freshIds.has(id))))
-      setSettledList({ query: listQuery, isCurrent })
-      const restoring = matchList(filtered, firstRecord)
-      if (restoring) {
-        const { snapshot, restored, record, missing } = restoring
-        if (missing) onToast(record
-          ? '原选中谱图记录已不存在，已切换至首条记录'
-          : '原选中谱图记录已不存在，当前没有可查看的记录')
-        setSelectedId(record?.id ?? null)
-        if (restored) {
-          const ids = new Set(filtered.map(item => item.id))
-          const maxExposure = Math.max(1, restored.burn_count ?? 1)
-          const start = Math.min(snapshot.exposureStart, maxExposure)
-          setOverlayIds(snapshot.overlayIds.filter(id => ids.has(id)))
-          setPriorityId(snapshot.priorityId && ids.has(snapshot.priorityId) ? snapshot.priorityId : restored.id)
-          setMultiMode(snapshot.multiMode)
-          setShowRecords(snapshot.showRecords)
-          setRecordLocked(snapshot.recordLocked)
-          setCcd(Math.min(snapshot.ccd, Math.max(0, (restored.ccd_count ?? 1) - 1)))
-          setLine(snapshot.line)
-          setMode(snapshot.mode)
-          setExposure([start, Math.max(start, Math.min(snapshot.exposureEnd, maxExposure))])
-        } else {
-          setPriorityId(record?.id ?? null)
-          if (record) {
-            setMode(defaultMode(record))
-            setExposure([1, Math.max(1, record.burn_count ?? 1)])
-          }
-        }
-        return
-      }
-      const first = requestedId
-        ? filtered.find(item => item.id === requestedId)?.id ?? null
-        : firstRecord?.id ?? null
-      if (angle !== undefined) {
-        const initial = filtered.find(item => item.id === selectedId) ?? filtered.find(item => item.id === first)
-        setCcd(matchingBand(initial, angle))
-        setViewLine('')
-      }
-      setSelectedId(current => filtered.some(item=>item.id===current) ? current : first)
-      setPriorityId(current => filtered.some(item=>item.id===current) ? current : first)
-    } catch (error) {
-      if (isCurrent()) onToast(error instanceof Error ? error.message : '无法读取谱图记录')
-    } finally {
-      if (isCurrent()) setListBusy(false)
-    }
-  }, [queryReady, token, onToast, sourceKind, angleFilter, search, viewing, fileGroup, openingRequestedGroup, openingRequestedRecord, initialRecordId, listQuery, beginList, matchList])
-
-  useLayoutEffect(() => {
-    void loadRecords()
-  }, [loadRecords])
-  const selected = records.find((item) => item.id === selectedId) ?? null
-  const raw = selected != null && selected.kind !== 'result'
-  const selectedBand = selected?.turn_bands?.[ccd]
-  const storageMode = selectedBand?.storage_mode ?? selected?.storage_mode
-  const exposureEnabled = raw && (selectedBand ? storageMode === 'full_interval' : Boolean(selected?.available?.burn))
-  useEffect(()=>{
-    if (hasPendingViewport(selectedId)) return
-    setOverlayIds([]);setViewLine('')
-    if (selected) setMode(defaultMode(selected))
-    setExposure([1, Math.max(1, selected?.burn_count ?? 1)])
-  },[selectedId])
-
-  const displayIds = useMemo(() => {
-    if (!selectedId) return []
-    if (!raw) return [selectedId]
-    return Array.from(new Set([selectedId, ...overlayIds])).slice(0, 8)
-  }, [selectedId, overlayIds, raw])
-  const hasSettledList = settledList?.query === listQuery && settledList.isCurrent()
+  const multiTableScroll = useRef(0)
   const referencedMethod = currentMethodVersionId ?? loadedMethodVersionId
   const rawReference = Object.values(calibrations[`${selectedId}:`]?.positions ?? {}).find(position => position.reference)
   const methodVersionId = selected?.kind === 'raw' && selected.format !== 'wdt' ? referencedMethod : undefined
   const referencePointDelta = methodVersionId ? -(rawReference?.offset_points ?? 0) : 0
-  const detailQuery = JSON.stringify([listQuery, methodVersionId, referencePointDelta, hasSettledList, displayIds, ccd, line, raw, exposureEnabled, exposureStart, exposureEnd])
-  const { begin: beginDetail, invalidate: invalidateDetail } = useSpectrumRequest(detailQuery, isSessionCurrent)
+  const { query: detailQuery, ready: hasSettledDetail, busy: detailBusy, error: detailError, reload: loadDetails,
+    active, details, displayIds, selectedBand, raw, storageMode, exposureEnabled,
+  } = useSpectrumDetails(token, catalog, methodVersionId, referencePointDelta, onToast)
   const { begin: beginCalibration, invalidate: invalidateCalibration } = useSpectrumRequest(detailQuery, isSessionCurrent)
-  const hasSettledDetail = settledDetail?.query === detailQuery && settledDetail.isCurrent()
-
-  const loadDetails = useCallback(async () => {
-    if (!hasSettledList || !displayIds.length) {
-      setDetailBusy(false)
-      setDetailError('')
-      return
-    }
-    const isCurrent = beginDetail()
-    if (!isCurrent()) return
-    invalidateCalibration()
-    setCalibrating(false)
-    setDetailBusy(true);setDetails({});setDetailError('');setCursor(null);setLocked(false)
-    try {
-      const loaded = await Promise.all(
-        displayIds.map(async (id) => {
-          const summary = records.find((item) => item.id === id)
-          const nextCcd = Math.max(0, Math.min((summary?.ccd_count ?? 1) - 1, ccd))
-          const useFrames = exposureEnabled && summary?.turn_bands?.[nextCcd]?.storage_mode !== 'averaged'
-          const params = {
-            ccd: nextCcd,
-            line,
-            detail: 'summary' as const, methodVersionId, referenceOffsetPoints: referencePointDelta,
-            intensityMode: summary?.kind==='raw'?'legacy_2_0_2' as const:'stored' as const,
-            exposureStart: raw && useFrames ? exposureStart : undefined,
-            exposureEnd: raw && useFrames ? exposureEnd : undefined
-          }
-          const record = await api.spectrum(token, id, params)
-          if (record.id !== id) throw new Error('返回的谱图记录与选择不一致')
-          return [id, record] as const
-        })
-      )
-      if (!isCurrent()) return
-      const coordinateKinds = new Set(
-        loaded.map(([, item]) => item.coordinate_system ?? (item.kind === 'raw' ? 'legacy_wavelength' : 'result_index'))
-      )
-      if (coordinateKinds.size > 1) throw new Error('叠加来源的坐标和单位不可比，请取消叠加后分别查看')
-      setDetails(Object.fromEntries(loaded))
-      setSettledDetail({ query: detailQuery, isCurrent })
-      setCursor(null)
-      setLocked(false)
-    } catch (error) {
-      if (isCurrent()) {setDetailError(error instanceof Error ? error.message : '无法读取谱图数据');onToast(error instanceof Error ? error.message : '无法读取谱图数据')}
-    } finally {
-      if (isCurrent()) setDetailBusy(false)
-    }
-    return isCurrent()
-  }, [token, onToast, methodVersionId, referencePointDelta, displayIds, records, ccd, line, raw, exposureEnabled, exposureStart, exposureEnd, detailQuery, hasSettledList, beginDetail, invalidateCalibration])
   useLayoutEffect(() => {
-    void loadDetails()
-  }, [loadDetails])
+    setCursor(null)
+    setLocked(false)
+  }, [detailQuery])
+  useEffect(() => {
+    if (!catalog.restoration.hasPendingViewport(selectedId)) setViewLine('')
+  }, [selectedId, angleFilter])
 
-  const loadedActive = selectedId && settledDetail?.query === detailQuery ? (details[selectedId] ?? null) : null
-  const active = useMemo(() => loadedActive && (loadedActive.kind==='result'||loadedActive.ccd?.position===ccd)
-    ? displaySampleNumber(loadedActive, sampleNumbers) : null, [loadedActive, ccd, sampleNumbers])
-  const selectedGroupKey = fileSources.some(item => item.key === fileGroup) ? fileGroup : selected ? groupKey(selected) : ''
-  const requestedGroupMissing = (openingRequestedGroup || openingRequestedRecord) && !selectedGroupKey
-  const currentGroup = selectedGroupKey || (requestedGroupMissing ? '' : fileSources[0]?.key ?? '')
-  const visibleRecords = useMemo(() => pageRecords.filter(item => groupKey(item) === currentGroup)
-    .map(item => displaySampleNumber(item, sampleNumbers)).sort(compareRecords), [pageRecords, currentGroup, sampleNumbers])
-  const displayedRecords = useMemo(() => records.map(item => displaySampleNumber(item, sampleNumbers)), [records, sampleNumbers])
-  const multiTableScroll = useRef(0)
-  const attachMultiTable = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return
-    node.scrollTop = multiTableScroll.current
-    const step = (direction: number) => {
-      const rowHeight = node.querySelector<HTMLTableRowElement>('tbody tr')?.offsetHeight
-      if (rowHeight) node.scrollTop = (Math.round(node.scrollTop / rowHeight) + direction) * rowHeight
-    }
-    const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || !event.deltaY) return
-      event.preventDefault()
-      step(Math.sign(event.deltaY))
-    }
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-      event.preventDefault()
-      step(event.key === 'ArrowUp' ? -1 : 1)
-    }
-    node.addEventListener('wheel', wheel, { passive: false })
-    node.addEventListener('keydown', keydown)
-    return () => {
-      node.removeEventListener('wheel', wheel)
-      node.removeEventListener('keydown', keydown)
-    }
-  }, [])
-  const groups=fileSources
   const sampleView = viewing === 'spectra' && (selected?.format === 'cdt' || selected?.format === 'cmt' || selected?.task_kind === 'sample')
   const isFullTimeSample = selected?.format === 'cmt' || (selected?.task_kind === 'sample' && storageMode === 'full_interval')
   const multiView = sampleView && (multiMode === 'multi' || (multiMode === 'auto' && (selected?.format === 'cdt' || isFullTimeSample)))
@@ -385,7 +141,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     restoreViewport, setAxisRange, zoomView, resetX, resetY, pan, boxSelect, nativeX, pixelScale,
     screenProfiles, screenProfileId, setScreenProfileId,
   } = useSpectrumViewport({
-    token, active, raw, multiView, selectedId, displayIds, details, records: displayedRecords, priorityId, mode,
+    token, active, raw, multiView, selectedId, displayIds, details, records: visibleRecords, priorityId, mode,
     referenceShift, clearCursor, onToast,
   })
   const { xMin: xStart, xMax: xEnd, yMin: yStart, yMax: yEnd } = view
@@ -404,13 +160,13 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   }, [selectedId, selectedGroup, ccd, line, mode])
 
   useLayoutEffect(() => {
-    if (!hasSettledList || (selectedId ? !active || !hasSettledDetail : pageRecords.length > 0 || hasExplicitTarget)) return
+    if (!hasSettledList || (selectedId ? !active || !hasSettledDetail : visibleRecords.length > 0 || hasExplicitTarget)) return
     persist({
       fileGroup: currentGroup, sourceKind, search, angleFilter, selectedId, overlayIds, priorityId,
       multiMode, showRecords, recordLocked, ccd, line, mode, exposureStart, exposureEnd,
       ...viewState, fixedView, followPoint, viewLine, locateValue
     })
-  }, [scopeKey, userId, hasSettledList, hasSettledDetail, active, pageRecords, hasExplicitTarget, restoreApplied, currentGroup, sourceKind,
+  }, [scopeKey, userId, hasSettledList, hasSettledDetail, active, visibleRecords, hasExplicitTarget, restoreApplied, currentGroup, sourceKind,
     search, angleFilter, selectedId, overlayIds, priorityId, multiMode, showRecords, recordLocked, ccd, line, mode,
     exposureStart, exposureEnd, viewState, fixedView, followPoint, viewLine, locateValue])
 
@@ -434,53 +190,29 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       const end = visibleRecords.findIndex(item => item.id === record.id)
       const ids = visibleRecords.slice(Math.min(anchor, end), Math.max(anchor, end) + 1).map(item => item.id)
       if (ids.length > 8) return onToast('最多可同时查看 8 条谱带')
-      setMultiMode('multi')
-      setRangeSelection(ids)
+      dispatch({ type: 'range', ids })
       return
     }
-    setRangeSelection([])
     if (additive && sampleView) {
-      setMultiMode('multi')
-      toggleOverlay(record.id)
+      if (selectedId && record.id.split(':')[0] !== selectedId.split(':')[0])
+        return onToast('叠加来源的坐标和单位不可比，请分别查看')
+      if (record.id !== selectedId && !overlayIds.includes(record.id) && overlayIds.length >= 7)
+        return onToast('最多可同时查看 8 条谱带')
+      dispatch({ type: 'overlay', id: record.id })
       return
     }
     pendingCoordinate.current = null
     pendingLine.current = priorityLine && viewLine && selectedGroup === groupKey(record) && record.id !== selectedId
       ? { recordId: record.id, lineId: viewLine } : null
-    setOverlayIds([])
-    setSelectedId(record.id)
-    setPriorityId(record.id)
-    setCcd(fixedView && record.kind !== 'result' && selectedGroup === groupKey(record)
-      ? Math.min(ccd, Math.max(0, (record.ccd_count ?? 1) - 1)) : matchingBand(record, Number(angleFilter)))
-    setLine(0)
-    setMode(defaultMode(record))
+    dispatch({ type: 'select', record, preserveBand: fixedView && selectedGroup === groupKey(record), angle: Number(angleFilter) })
   }
-  const changeFile = (group: string) => {
-    cancelRestore()
-    setRangeSelection([])
+  const changeFile = (group: string, opened?: { sha: string; path: string }) => {
     setAcknowledgedNotice('')
     setOpenedByOperator(true)
-    setUseInitialTarget(false)
-    // Explicitly reopening a file also refreshes its paginated catalog.
-    invalidateList()
-    invalidateDetail()
-    setListRevision(value => value + 1)
-    setPageRecords([])
-    setDetails({})
-    setDetailError('')
-    setSelectedId(null)
-    setPriorityId(null)
-    setOverlayIds([])
-    setCursor(null)
-    setLocked(false)
-    setMultiMode('auto')
-    setCcd(0)
-    setLine(0)
-    setMode('mean')
     pendingCoordinate.current = null
     pendingLine.current = null
     multiTableScroll.current = 0
-    setFileGroup(group)
+    catalog.openFile(group, opened)
   }
   const moveRecord = (delta: number) => {
     if (!selectedId || !visibleRecords.length) return
@@ -495,45 +227,21 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         setViewLine('')
         setCcd(next)
       }
-    } else setLine((current) => Math.max(0, Math.min((active.line_count ?? 1) - 1, current + delta)))
-  }
-  const toggleOverlay = (id: string) => {
-    if (id === selectedId) return
-    if (selectedId && id.split(':')[0] !== selectedId.split(':')[0])
-      return onToast('叠加来源的坐标和单位不可比，请分别查看')
-    if (!overlayIds.includes(id) && overlayIds.length >= 7)
-      return onToast('最多可同时查看 8 条谱带')
-    setOverlayIds((current) =>
-      current.includes(id)
-        ? current.filter((item) => item !== id)
-        : current.length < 7 ? [...current, id] : current
-    )
+    } else dispatch({ type: 'line', line: Math.max(0, Math.min((active.line_count ?? 1) - 1, line + delta)) })
   }
   const changeViewMode = () => {
-    setRangeSelection([])
-    setMultiMode(multiView ? 'single' : 'multi')
+    dispatch({ type: 'view', multi: !multiView })
     setTool('crosshair')
     clearCursor()
-    if (multiView) {
-      setOverlayIds([])
-      setPriorityId(selectedId)
-    }
   }
   const loadMulti = () => {
-    if (rangeSelection.length > 1) {
-      setOverlayIds(rangeSelection.filter(id => id !== selectedId))
-      setRangeSelection([])
-      setPriorityId(selectedId)
-      setTool('crosshair')
-      return
-    }
-    if (displayIds.length < 2 || rangeSelection.length === 1) {
+    if (rangeSelection.length === 1 || (!rangeSelection.length && displayIds.length < 2)) {
       onToast('当前只选定了单个记录，按住 Shift 选择连续记录，或按住 Ctrl 逐条选择')
       return
     }
-    setPriorityId(selectedId)
+    dispatch({ type: 'loadMulti' })
     setTool('crosshair')
-    void loadDetails()
+    if (!rangeSelection.length) loadDetails()
   }
   const locateDatum = (curve: SpectrumPlotCurve, datum: SpectrumPlotCurve['data'][number]) => {
     const half = fullXSpan / Math.max(4, zoomX) / 2
@@ -592,7 +300,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     xMax: nativeX(xEnd),
     referenceShift, referenceOffsetPoints: record.reference_offset_points, intensityMode: record.intensity_mode
   }), path => `当前可见范围已保存：${path}`)
-  const printVisible = () => canExport && active && !busy && saveOutput(active, 'pdf', record => api.printSpectrumPdf(token, record.id, {
+  const printVisible = ({ printScope, printLayers, printScale, printPaper }: SpectrumPrintSettings) => canExport && active && !busy && saveOutput(active, 'pdf', record => api.printSpectrumPdf(token, record.id, {
     print_scope: raw ? printScope : 'visible',
     intensity_mode: record.intensity_mode,
     print_layers: raw ? printLayers : ['curve'],
@@ -761,7 +469,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       if (curve && datum) { pendingCoordinate.current = null; locateDatum(curve, datum) }
     } else setCcd(position)
     if (item.exposure_start_frame && item.exposure_end_frame && exposureEnabled) {
-      setExposure([item.exposure_start_frame, item.exposure_end_frame])
+      dispatch({ type: 'exposure', start: item.exposure_start_frame, end: item.exposure_end_frame })
     }
   }
   useEffect(() => {
@@ -857,27 +565,6 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       setLocked(false)
     } else setLocked(value => !value)
   }
-  const plottedCurves = new Map(curves.map(curve => [curve.id, curve]))
-  const multiTable = multiView && (
-    <div className="legacy-multi-point-table" role="region" aria-label="多样品同点强度" tabIndex={0}
-      ref={attachMultiTable} onScroll={event => { multiTableScroll.current = event.currentTarget.scrollTop }}>
-      <table className="legacy-view-table">
-        <thead><tr><th>记录号</th><th>样品编号</th><th>样品序号</th><th>积分强度</th></tr></thead>
-        <tbody>{(displayIds.length > 1 ? visibleRecords.filter(record => plottedCurves.has(record.id)) : visibleRecords).map(record => {
-          const curve = plottedCurves.get(record.id)
-          const sameCcd = details[record.id]?.ccd?.index === active?.ccd?.index
-          const datum = cursor && sameCcd ? curve?.data.find(item => item.point.point_index === cursor.datum.point.point_index) : null
-          const choose = () => curve ? setPriorityId(record.id) : selectRecord(record)
-          return <tr key={record.id} aria-selected={record.id === (priorityId ?? selectedId)} onClick={choose}>
-            <td>{record.band_id ?? record.record_index}</td>
-            <td>{record.sample_name ?? ''}</td>
-            <td>{record.sample_no === 0 ? '' : record.sample_no ?? (record.repeat_index == null ? '—' : record.repeat_index + 1)}</td>
-            <td data-record-id={record.id}>{datum?.y.toFixed(6) ?? ''}</td>
-          </tr>
-        })}</tbody>
-      </table>
-    </div>
-  )
   return <div className="page-content spectrum-viewer-page legacy-viewing-page" data-viewing={viewing} data-source-sha={active?.source_sha256??''} data-file-group={currentGroup} data-testid={viewing==='evaporation'?'evaporation-spectrum-page':'spectrum-viewer-page'}>
     {active?.method_notice && !openedByOperator && <p role="status" className="spectral-notice">{active.method_notice}</p>}
     {active?.method_notice && openedByOperator && acknowledgedNotice !== noticeKey && <ViewerDialog width={480} title="谱文件与当前方法不符" onClose={() => setAcknowledgedNotice(noticeKey)}>
@@ -888,17 +575,13 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     {fileMenu.target && <ContextMenu target={fileMenu.target} close={fileMenu.close} label="谱文件菜单" groups={[[
       { label: '选择谱文件', disabled: recordLocked, run: () => setOperation('files') },
       ...(sampleView ? [{ label: multiView ? '切换单样品查看' : '切换多样品查看', disabled: busy, run: changeViewMode }] : []),
-      ...(!showRecords ? [{ label: '显示样品列表', run: () => setShowRecords(true) }] : [])
+      ...(!showRecords ? [{ label: '显示样品列表', run: () => dispatch({ type: 'list', visible: true }) }] : [])
     ]]} />}
     <PageFileActions target={actionsTarget}>
       <OpenLegacyFile onBusyChange={setOpeningFile} token={token} purpose={viewing==='evaporation'?'evaporation':'spectra'} label={viewing==='evaporation'?'打开蒸发文件':'打开谱文件'} disabled={busy||recordLocked} onOpened={(result,path)=>{
-        setFileNames(current=>({...current,[result.source_sha256]:path.split(/[\\/]/).pop()||path}))
-        setSourceKind('raw')
-        setSearch(result.source_sha256)
-        setAngleFilter('all')
-        changeFile(`raw:${result.source_sha256}`)
+        changeFile(`raw:${result.source_sha256}`, { sha: result.source_sha256, path })
       }}/><button className="secondary-button" disabled={!canExport||!active||busy} onClick={()=>void exportVisible()}><Download size={14}/>导出</button>
-      <button className="secondary-button" disabled={busy} onClick={()=>setListRevision(value => value + 1)}><RefreshCw size={14}/>刷新</button>
+      <button className="secondary-button" disabled={busy} onClick={catalog.refresh}><RefreshCw size={14}/>刷新</button>
     </PageFileActions>
     <LegacyViewingDesk>
       <div ref={shortcuts} className="legacy-view-top" role="toolbar" aria-label="谱线与曝光操作" tabIndex={showRecords ? undefined : 0}
@@ -910,7 +593,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
           title="输入波长、点位或 CCD,点位，按回车定位" onChange={event=>setLocateValue(event.target.value)}
           onKeyDown={event=>{if(event.key==='Enter'&&locateValue.trim()){event.preventDefault();locate()}}}/></label>
         {showExposure&&<label>曝光区间:<ExposureIntervalInput key={selectedId} start={exposureStart} end={exposureEnd}
-          max={maxExposure} restoreInvalidOnEnter={viewing === 'evaporation'} disabled={busy||!exposureEnabled} onCommit={(start, end) => setExposure([start, end])}/></label>}
+          max={maxExposure} restoreInvalidOnEnter={viewing === 'evaporation'} disabled={busy||!exposureEnabled} onCommit={(start, end) => dispatch({ type: 'exposure', start, end })}/></label>}
         <span className="legacy-toolbar-separator" aria-hidden="true"/>
         {raw && <>
           <SpectroscopyToolButton icon="sample-input" label="录入样品编号" disabled={!sampleNumberingEnabled}
@@ -922,17 +605,17 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         </>}
         <span className="legacy-toolbar-separator" aria-hidden="true"/>
         <SpectroscopyToolButton icon="close" label="关闭谱图查看" disabled={!onClose || (!multiView && calibrating)} onClick={onClose}/>
-        {!raw&&active?.matrix_kind==='peak_back'&&<label>显示<select aria-label="结果数据显示" value={mode} onChange={event=>setMode(event.target.value as typeof mode)}><option value="peak">峰值</option><option value="back">背景</option></select></label>}
+        {!raw&&active?.matrix_kind==='peak_back'&&<label>显示<select aria-label="结果数据显示" value={mode} onChange={event=>dispatch({ type: 'mode', mode: event.target.value as typeof mode })}><option value="peak">峰值</option><option value="back">背景</option></select></label>}
       </div>
       <div className={`legacy-view-body spectrum-viewer-layout${showRecords?'':' left-hidden'}`}>
         {showRecords&&<SpectrumRecordList key={currentGroup} token={token} listRevision={listRevision} currentMethodVersionId={currentMethodVersionId} visibleRecords={visibleRecords} selectedId={selectedId} displayIds={rangeSelection.length ? rangeSelection : displayIds} selectRecord={selectRecord} recordLocked={recordLocked}
           bandStorageMode={selectedBand?.storage_mode}
           evaporation={viewing==='evaporation'} loadMulti={multiView ? loadMulti : undefined}
           canLockRecords={sampleView && visibleRecords.some(record => Boolean(record.sample_name))}
-          toggleLock={()=>setRecordLocked(value=>!value)}
+          toggleLock={()=>dispatch({ type: 'lock', locked: !recordLocked })}
           onEditSampleNumbers={sampleNumberingEnabled ? () => setOperation('numbering') : undefined}
           onClearSampleNumbers={sampleNumberingEnabled ? () => setOperation('clear-numbering') : undefined}
-          onHide={()=>setShowRecords(false)} onContextMenu={openFileMenu}/>}
+          onHide={()=>dispatch({ type: 'list', visible: false })} onContextMenu={openFileMenu}/>}
         <section className="legacy-view-center spectrum-workbench">
           {detailError?<div className="auth-error" role="alert">{detailError}<button onClick={()=>void loadDetails()}>重试读取</button></div>:!active?<div className="method-empty"><Activity size={24}/><p>{busy?'正在读取谱图…':'选择一条谱图记录'}</p></div>:<>
               <SpectrumViewToolbar
@@ -960,7 +643,11 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
             curves={curves} xMin={xStart} xMax={xEnd} yMin={yStart} yMax={yEnd} cursor={cursor} locked={locked} tool={tool} onCursor={setCursor} onToggleLock={pickPlotPoint}
             onPointerPresence={follow.plotPresence}
             onPan={pan} onBox={boxSelect}
-            onSpectrumContext={openSpectrumMenu} showGrayscale={raw} upperTable={raw && multiView ? multiTable : undefined}>
+            onSpectrumContext={openSpectrumMenu} showGrayscale={raw} upperTable={raw && multiView ?
+              <SpectrumMultiTable visibleRecords={visibleRecords} details={details} active={active}
+                overlay={displayIds.length > 1} curves={curves} cursor={cursor} priorityId={priorityId ?? selectedId}
+                setPriorityId={id => dispatch({ type: 'priority', id })} selectRecord={selectRecord}
+                multiTableScroll={multiTableScroll} /> : undefined}>
                 <SpectrumPlot fitContainer stretch fractionalX={!pointCoordinates && xSpan < 5}
                   curves={curves}
                   xStart={xStart}
@@ -999,39 +686,11 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     </LegacyViewingDesk>
     {(operation === 'numbering' || operation === 'clear-numbering') &&
       <SpectrumSampleNumbersDialog token={token} canUseFiles={canUseSampleFiles} group={currentGroup} mode={operation === 'numbering' ? 'edit' : 'clear'}
-        onSaved={snapshot => {
-          setSampleNumbers(current => ({ ...current, ...Object.fromEntries(snapshot.records.map(item => [item.record_id, item])) }))
-          setRecordLocked(false)
-          onToast('样品编号已保存')
-        }} onClose={closeOperation}/>}
-    {operation&&operation!=='numbering'&&operation!=='clear-numbering'&&
-      <ViewerDialog width={operation === 'files' ? 640 : 540} title={{files:'选择谱文件',print:'显示与打印'}[operation]} onClose={closeOperation}>
-      {operation==='files'&&<div className="viewer-dialog-fields spectrum-file-fields">
-        <label>谱文件<select aria-label="当前谱文件" value={currentGroup} disabled={busy||recordLocked} onChange={event=>{
-          if(event.target.value===currentGroup)return
-          changeFile(event.target.value)
-          closeOperation()
-        }}>
-          {requestedGroupMissing ? <option value="" disabled>{busy ? '正在读取谱图' : '所选谱图已不可用'}</option>
-            : !groups.length && <option value="">尚无谱文件</option>}
-          {groups.map((item,index)=><option key={item.key} value={item.key}>{item.task_name||fileNames[item.source_sha256]||item.source_filename||`${item.format.toUpperCase()} 文件 ${index + 1}`} · {item.record_count} 条</option>)}
-        </select></label>
-        <label>来源<select aria-label="谱图来源" value={sourceKind} disabled={busy} onChange={event=>{cancelRestore();setSourceKind(event.target.value)}}>
-          <option value="all">全部</option><option value="raw">原始谱图</option><option value="result">旧结果</option><option value="sample">新采集样品</option>
-        </select></label>
-        <label>检索<input aria-label="检索谱图" value={search} onChange={event=>{cancelRestore();setSearch(event.target.value)}}/></label>
-        <label>转角<input aria-label="检索转角" value={angleFilter==='all'?'':angleFilter} onChange={event=>{cancelRestore();setAngleFilter(event.target.value||'all')}}/></label>
-      </div>}
-      {operation==='print'&&<>
-        <div className="viewer-dialog-fields spectrum-print-fields">
-          {raw&&<label>屏幕比例档案<select aria-label="屏幕比例档案" value={screenProfileId} onChange={event=>setScreenProfileId(Number(event.target.value))}>{screenProfiles.map(profile=><option key={profile.id} value={profile.id}>{profile.name} · {profile.screen_width_mm} mm / {profile.screen_resolution_px} px</option>)}</select></label>}
-          <label>打印范围<select aria-label="CCD 打印范围" value={printScope} disabled={!raw} onChange={event=>setPrintScope(event.target.value as typeof printScope)}><option value="visible">当前图像</option><option value="ccd">当前 CCD</option></select></label>
-          <label>打印内容<select aria-label="CCD 打印内容" value={printLayers.join(',')} disabled={!raw} onChange={event=>setPrintLayers(event.target.value.split(',') as typeof printLayers)}><option value="curve">峰形</option><option value="grayscale">灰度谱带</option><option value="grayscale,curve">灰度与峰形</option></select></label>
-          <label>打印比例<select aria-label="CCD 打印比例" value={printScale} disabled={!raw} onChange={event=>setPrintScale(event.target.value as typeof printScale)}><option value="fit_long">纸张宽边</option><option value="fit_short">纸张窄边</option><option value="ccd_10x">十倍 CCD</option></select></label>
-          <label>纸型<select aria-label="CCD 打印纸型" value={printPaper} onChange={event=>setPrintPaper(event.target.value as typeof printPaper)}><option>A4</option><option>A3</option><option>Letter</option></select></label>
-        </div>
-        <div className="viewer-dialog-actions"><button className="primary-button" disabled={!canExport||!active||busy} onClick={()=>void printVisible()}>保存谱图 PDF</button></div>
-      </>}
-    </ViewerDialog>}
+        onSaved={catalog.applyNumbers} onClose={closeOperation}/>}
+    {operation === 'files' && <SpectrumFileDialog picker={filePicker} busy={busy} recordLocked={recordLocked}
+      changeFile={changeFile} onClose={closeOperation} />}
+    <SpectrumPrintDialog open={operation === 'print'} raw={raw} disabled={!canExport || !active || busy}
+      screenProfiles={screenProfiles} screenProfileId={screenProfileId} setScreenProfileId={setScreenProfileId}
+      onPrint={printVisible} onClose={closeOperation} />
   </div>
 }

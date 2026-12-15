@@ -1,0 +1,89 @@
+@media (max-width: 1180px) {
+  .page-content {
+    padding-left: 26px;
+    padding-right: 26px;
+  }
+  .workspace-grid {
+    grid-template-columns: 1fr;
+  }
+  .secondary-column {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .protocol-surface {
+    min-height: 0;
+  }
+}
+@media (max-width: 1280px) {
+  .auth-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.pulse.offline {
+  background: #d96861;
+  box-shadow: 0 0 0 4px rgba(217, 104, 97, 0.12);
+}
+.ready-badge.pending {
+  color: #9a6a2e;
+  background: #fff4e5;
+}
+.stat-card.red .stat-icon {
+  color: #b65750;
+  background: #fff0ef;
+}
+.status-dot.offline {
+  background: #d96861;
+}
+
+:root[data-density='compact'] .sidebar {
+  padding-top: 18px;
+  padding-bottom: 13px;
+}
+:root[data-density='compact'] .brand {
+  padding-bottom: 17px;
+}
+:root[data-density='compact'] .sidebar-section-label {
+  margin-top: 17px;
+}
+:root[data-density='compact'] .nav-item {
+  min-height: 34px;
+}
+:root[data-density='compact'] .page-content {
+  padding-top: 24px;
+  padding-bottom: 34px;
+}
+:root[data-density='compact'] .stat-grid,
+:root[data-density='compact'] .workspace-grid,
+:root[data-density='compact'] .auth-grid {
+  gap: 11px;
+}
+:root[data-density='compact'] .stat-card {
+  min-height: 78px;
+  padding: 13px;
+}
+:root[data-density='compact'] .status-surface,
+:root[data-density='compact'] .message-surface,
+:root[data-density='compact'] .quick-surface,
+:root[data-density='compact'] .protocol-surface,
+:root[data-density='compact'] .settings-section,
+:root[data-density='compact'] .auth-section {
+  padding: 16px;
+}
+:root[data-density='compact'] .field-grid {
+  gap: 10px;
+  margin-top: 13px;
+}
+:root[data-density='compact'] .field input,
+:root[data-density='compact'] .field select {
+  height: 31px;
+}
+:root[data-density='compact'] .secondary-button,
+:root[data-density='compact'] .primary-button {
+  min-height: 32px;
+}
+:root[data-density='compact'] .message-row {
+  min-height: 43px;
+}
+:root[data-density='compact'] .auth-table td {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}

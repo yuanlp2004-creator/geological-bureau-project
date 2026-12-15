@@ -5,7 +5,6 @@ import {
   Save, Sigma, SlidersHorizontal, Usb, Users, Waves, Wrench, type LucideIcon
 } from 'lucide-react'
 import type { FunctionIconName } from './FunctionIcon'
-import './page-heading.css'
 
 const headingIcons: Record<FunctionIconName, LucideIcon> = {
   'new-method': FilePlus,

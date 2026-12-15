@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import math
 import struct
 import uuid
@@ -9,9 +10,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ..errors import DomainError
 from ..db import Database, utc_now
 from .legacy_migration import LegacyMigrationService
-from .methods import _json
+from ..serialization import stable_json as _json
 
 
 DAT_HEAD = 0x0A64
@@ -26,16 +28,9 @@ PARSER_VERSION = "s09-result-1"
 SUPPORTED_FORMATS = {"dat", "pdt"}
 
 
-class ResultMigrationError(ValueError):
+class ResultMigrationError(DomainError):
     def __init__(self, code: str, message: str, *, status_code: int = 400, details: dict[str, Any] | None = None):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status_code = status_code
-        self.details = details or {}
-
-    def detail(self) -> dict[str, Any]:
-        return {"code": self.code, "message": self.message, "details": self.details}
+        super().__init__(code, message, details=details, status_code=status_code)
 
 
 def _snapshot(path: Path) -> dict[str, Any]:
@@ -56,6 +51,22 @@ def _snapshot(path: Path) -> dict[str, Any]:
         "mtime_utc": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(timespec="milliseconds"),
         "sha256": hashlib.sha256(raw).hexdigest(),
     }
+
+
+class ResultSources:
+    """Transaction-bound queries for committed matrices, keeping lists free of blobs."""
+
+    FILES_SQL = "(SELECT id, source_sha256, format FROM result_matrices)"
+    INDEX_SQL = "(SELECT id, source_sha256, format, record_index, payload_json FROM result_matrices)"
+
+    def __init__(self, connection: sqlite3.Connection):
+        self._db = connection
+
+    def get(self, identifier: int) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM result_matrices WHERE id=?", (identifier,)).fetchone()
+
+    def latest(self, limit: int) -> list[sqlite3.Row]:
+        return self._db.execute(f"SELECT * FROM {self.INDEX_SQL} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
 
 class ResultMigrationService:

@@ -3,7 +3,6 @@ import { Download, Printer } from 'lucide-react'
 import { api, saveFile, type PrinterOption } from '../../api'
 import type { SpectrumPrintOptions } from '../../api/spectrumViewer'
 import { ViewerDialog } from '../spectra/ViewerDialog'
-import './capture-spectrum-print.css'
 
 type Props = {
   token: string

@@ -7,6 +7,8 @@ import struct
 import zlib
 from typing import Any
 from ...db import Database, utc_now
+from ..devices import DeviceProfiles
+from ..methods import OpticalCatalog
 from .codec import _pack_points, _unpack_points
 from .fitting import _calibration_position, validate_calibration_points
 from .values import DispersionError, DispersionState, _TaskContext, _json
@@ -61,8 +63,8 @@ class DispersionRepository:
             raise DispersionError(
                 "dispersion_task_not_found", "色散采集任务不存在", details={"task_id": task_id}, status_code=404
             )
-        layout = db.execute("SELECT * FROM ccd_layouts WHERE id=?", (task["ccd_layout_id"],)).fetchone()
-        profile = db.execute("SELECT * FROM device_profiles WHERE id=?", (task["device_profile_id"],)).fetchone()
+        layout = OpticalCatalog(db).layout(task["ccd_layout_id"])
+        profile = DeviceProfiles(db).by_id(task["device_profile_id"])
         if layout is None or profile is None:
             raise DispersionError(
                 "dispersion_configuration_missing", "采集任务引用的布局或设备档案不存在", status_code=409
@@ -74,10 +76,7 @@ class DispersionRepository:
 
     @staticmethod
     def _resolve_layout(db: sqlite3.Connection, reference: str | int) -> sqlite3.Row:
-        if isinstance(reference, int) or (isinstance(reference, str) and reference.isdigit()):
-            row = db.execute("SELECT * FROM ccd_layouts WHERE id=?", (int(reference),)).fetchone()
-        else:
-            row = db.execute("SELECT * FROM ccd_layouts WHERE name=?", (str(reference),)).fetchone()
+        row = OpticalCatalog(db).layout(reference)
         if row is None:
             raise DispersionError(
                 "ccd_layout_not_found", "未找到 CCD 布局", details={"ccd_layout_id": reference}, status_code=404
@@ -86,16 +85,12 @@ class DispersionRepository:
 
     @staticmethod
     def _profile(db: sqlite3.Connection, profile_id: int) -> sqlite3.Row:
-        row = db.execute("SELECT * FROM device_profiles WHERE id=? AND enabled=1", (profile_id,)).fetchone()
+        row = DeviceProfiles(db).by_id(profile_id, enabled_only=True)
         if row is None:
             raise DispersionError(
                 "device_profile_not_found", "未找到启用的设备档案", details={"profile_id": profile_id}, status_code=404
             )
         return row
-
-    @staticmethod
-    def _layout_indices(layout: sqlite3.Row) -> list[int]:
-        return [int(value) for value in json.loads(layout["ccd_indices_json"] or "[]")]
 
     @staticmethod
     def _profile_dict(profile: sqlite3.Row) -> dict[str, Any]:
@@ -107,7 +102,7 @@ class DispersionRepository:
 
     @staticmethod
     def _geometry(layout: sqlite3.Row, ccd_index: int) -> tuple[float, int]:
-        indices = DispersionRepository._layout_indices(layout)
+        indices = OpticalCatalog.indices(layout)
         if ccd_index not in indices:
             raise DispersionError(
                 "ccd_index_invalid", "CCD 不在当前布局中", details={"ccd_index": ccd_index, "allowed": indices}
@@ -118,17 +113,11 @@ class DispersionRepository:
 
     @staticmethod
     def _default_coefficients(db: sqlite3.Connection, layout_id: int) -> list[float]:
-        row = db.execute(
-            "SELECT coefficients_json FROM dispersion_calibrations WHERE ccd_layout_id=? AND enabled=1 ORDER BY id LIMIT 1",
-            (layout_id,),
-        ).fetchone()
-        coefficients = json.loads(row[0]) if row else []
+        catalog = OpticalCatalog(db)
+        coefficients = catalog.reference_coefficients(layout_id)
         if len(coefficients) >= 3:
             return [float(value) for value in coefficients[:3]]
-        layout = db.execute(
-            "SELECT wavelength_min, wavelength_max, points_per_ccd, ccd_indices_json FROM ccd_layouts WHERE id=?",
-            (layout_id,),
-        ).fetchone()
+        layout = catalog.layout(layout_id)
         if layout is None or layout["wavelength_max"] <= layout["wavelength_min"]:
             raise DispersionError("calibration_reference_missing", "当前布局没有可用的色散参考")
         total = len(json.loads(layout["ccd_indices_json"] or "[]")) * int(layout["points_per_ccd"])
@@ -162,7 +151,7 @@ class DispersionRepository:
             "frame_count": context.layout["frame_count"],
             "ccds_per_frame": context.layout["ccds_per_frame"],
             "points_per_ccd": context.layout["points_per_ccd"],
-            "ccd_indices": self._layout_indices(context.layout),
+            "ccd_indices": OpticalCatalog.indices(context.layout),
             "point_width_um": context.layout['point_width'],
             "gap_points": json.loads(context.layout['gap_points_json']),
         }
@@ -225,12 +214,12 @@ class DispersionRepository:
     @staticmethod
     def spectrum_index_sql() -> str:
         """Published dispersion metadata and ordered frame digests without CCD payloads."""
-        return """SELECT t.id, t.name, t.completed_at, t.ccd_indices_json, t.condition_json,
+        return f"""SELECT t.id, t.name, t.completed_at, t.ccd_indices_json, t.condition_json,
                 t.frame_count, t.dark_frame_count, t.pre_excitation_seconds, t.sampling_period_seconds,
                 l.points_per_ccd, (SELECT group_concat(points_sha256, '') FROM (
                     SELECT points_sha256 FROM dispersion_task_frames WHERE task_id=t.id
                     ORDER BY phase, frame_index, ccd_index)) AS frame_hashes
-                FROM dispersion_tasks t JOIN ccd_layouts l ON l.id=t.ccd_layout_id
+                FROM dispersion_tasks t JOIN ({OpticalCatalog.LAYOUT_SIZES_SQL}) l ON l.id=t.ccd_layout_id
                 WHERE t.status='completed' AND t.discarded_at IS NULL
                   AND json_extract(t.condition_json, '$.source_record_id') IS NULL
                   AND (coalesce(json_extract(t.condition_json, '$.preheat'), 0)=0
@@ -238,23 +227,26 @@ class DispersionRepository:
                   AND EXISTS (SELECT 1 FROM dispersion_task_frames WHERE task_id=t.id)"""
 
     def spectrum_records(self, task_id: int | None = None) -> list[dict[str, Any]]:
-        sql = self.spectrum_index_sql()
         with self.database.read() as db:
-            rows = db.execute(sql) if task_id is None else db.execute(sql + " AND t.id=?", (task_id,))
-            result = []
-            for row in rows:
-                if row["frame_hashes"]:
-                    record = dict(row)
-                    record["ccd_indices"] = json.loads(record.pop("ccd_indices_json"))
-                    record["condition"] = json.loads(record.pop("condition_json") or "{}")
-                    record["source_sha256"] = hashlib.sha256(record.pop("frame_hashes").encode("ascii")).hexdigest()
-                    result.append(record)
-            return result
+            return self.read_spectra(db, task_id)
+
+    def read_spectra(self, db: sqlite3.Connection, task_id: int | None = None) -> list[dict[str, Any]]:
+        sql = self.spectrum_index_sql()
+        rows = db.execute(sql) if task_id is None else db.execute(sql + " AND t.id=?", (task_id,))
+        result = []
+        for row in rows:
+            if row["frame_hashes"]:
+                record = dict(row)
+                record["ccd_indices"] = json.loads(record.pop("ccd_indices_json"))
+                record["condition"] = json.loads(record.pop("condition_json") or "{}")
+                record["source_sha256"] = hashlib.sha256(record.pop("frame_hashes").encode("ascii")).hexdigest()
+                result.append(record)
+        return result
 
     def options(self) -> dict[str, Any]:
         with self.database.read() as db:
             layouts = []
-            for row in db.execute("SELECT * FROM ccd_layouts ORDER BY id").fetchall():
+            for row in OpticalCatalog(db).layouts():
                 layouts.append(
                     {
                         "id": row["id"],
@@ -263,7 +255,7 @@ class DispersionRepository:
                         "ccds_per_frame": row["ccds_per_frame"],
                         "points_per_ccd": row["points_per_ccd"],
                         "point_width_um": row["point_width"],
-                        "ccd_indices": self._layout_indices(row),
+                        "ccd_indices": OpticalCatalog.indices(row),
                         "wavelength_min": row["wavelength_min"],
                         "wavelength_max": row["wavelength_max"],
                     }
@@ -279,12 +271,7 @@ class DispersionRepository:
             legacy_sources = SpectrumMigrationService.source_records(db, ("wdt",))
             profiles = [
                 dict(row) | {"ccd_indices": json.loads(row["ccd_indices_json"] or "[]")}
-                for row in db.execute(
-                    (
-                        "SELECT id, name, transport, frame_count, ccds_per_frame, points_per_ccd, "
-                        "ccd_indices_json FROM device_profiles WHERE enabled=1 ORDER BY id"
-                    )
-                ).fetchall()
+                for row in DeviceProfiles(db).dispersion_options()
             ]
             return {
                 "legacy_sources": legacy_sources,
@@ -309,7 +296,7 @@ class DispersionRepository:
         gaps = json.loads(layout["gap_points_json"])
         if (
             geometry["points_per_ccd"] != layout["points_per_ccd"]
-            or any(index not in self._layout_indices(layout) for index in indices)
+            or any(index not in OpticalCatalog.indices(layout) for index in indices)
             or len(gaps) != len(geometry["gap_points"])
             or any(not math.isclose(a, b, abs_tol=1e-4) for a, b in zip(gaps, geometry["gap_points"]))
         ):
@@ -440,30 +427,36 @@ class DispersionRepository:
             )
 
     def frames(self, task_id: int, *, phase: str | None = None, ccd_index: int | None = None) -> list[dict[str, Any]]:
-        self._context(task_id)
+        with self.database.read() as db:
+            self._context(task_id, db)
+            return self.read_frames(db, task_id, phase=phase, ccd_index=ccd_index)
+
+    @staticmethod
+    def read_frames(
+        db: sqlite3.Connection, task_id: int, *, phase: str | None = None, ccd_index: int | None = None,
+    ) -> list[dict[str, Any]]:
         if phase is not None and phase not in {"burn", "dark"}:
             raise DispersionError("dispersion_phase_invalid", "帧阶段必须是 burn 或 dark", details={"phase": phase})
-        with self.database.read() as db:
-            query = "SELECT * FROM dispersion_task_frames WHERE task_id=?"
-            args: list[Any] = [task_id]
-            if phase:
-                query += " AND phase=?"
-                args.append(phase)
-            if ccd_index is not None:
-                query += " AND ccd_index=?"
-                args.append(ccd_index)
-            query += " ORDER BY phase, frame_index, ccd_index"
-            rows = []
-            for row in db.execute(query, args).fetchall():
-                item = dict(row)
-                item["points"] = _unpack_points(
-                    item.pop("points_blob"), int(item["points_count"]), item["points_sha256"], item["compression"]
-                )
-                item["sha256"] = item["raw_transfer_sha256"]
-                item["byte_length"] = item["raw_byte_length"]
-                item["headers"] = json.loads(item.pop("headers_json") or "[]")
-                rows.append(item)
-            return rows
+        query = "SELECT * FROM dispersion_task_frames WHERE task_id=?"
+        args: list[Any] = [task_id]
+        if phase:
+            query += " AND phase=?"
+            args.append(phase)
+        if ccd_index is not None:
+            query += " AND ccd_index=?"
+            args.append(ccd_index)
+        query += " ORDER BY phase, frame_index, ccd_index"
+        rows = []
+        for row in db.execute(query, args).fetchall():
+            item = dict(row)
+            item["points"] = _unpack_points(
+                item.pop("points_blob"), int(item["points_count"]), item["points_sha256"], item["compression"]
+            )
+            item["sha256"] = item["raw_transfer_sha256"]
+            item["byte_length"] = item["raw_byte_length"]
+            item["headers"] = json.loads(item.pop("headers_json") or "[]")
+            rows.append(item)
+        return rows
 
     def _calibration_view(self, db, row) -> dict[str, Any]:
         result = self._calibration_decode(row)

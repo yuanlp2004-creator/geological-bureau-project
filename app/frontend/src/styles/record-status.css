@@ -1,0 +1,134 @@
+/* Long values must always have a complete, discoverable representation. */
+.copyable-code {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  overflow: hidden;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: copy;
+}
+.copyable-code code {
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.copyable-code svg {
+  flex: 0 0 auto;
+  opacity: 0.55;
+}
+.copyable-code:hover svg,
+.copyable-code:focus-visible svg {
+  opacity: 1;
+}
+.full-list {
+  max-height: 330px;
+  overflow: auto;
+}
+.state-chip.completed,
+.state-chip.applied,
+.state-chip.rolled_back,
+.state-chip.located,
+.state-chip.confirmed,
+.state-chip.ready,
+.state-chip.published {
+  color: #267658;
+  border-color: #cde9dd;
+  background: #e9f8f1;
+}
+.state-chip.paused,
+.state-chip.stopped,
+.state-chip.stopping,
+.state-chip.pending,
+.state-chip.draft,
+.state-chip.deferred_external,
+.state-chip.manual_intervention {
+  color: #9a6a2e;
+  border-color: #ead7b9;
+  background: #fff4e5;
+}
+.state-chip.failed,
+.state-chip.error,
+.state-chip.safe_off,
+.state-chip.safety_stopped,
+.state-chip.not_found,
+.state-chip.cancelled,
+.state-chip.canceled {
+  color: #a34f49;
+  border-color: #efc8c4;
+  background: #fff0ef;
+}
+:root[data-theme='dark'] .state-chip.completed,
+:root[data-theme='dark'] .state-chip.applied,
+:root[data-theme='dark'] .state-chip.rolled_back,
+:root[data-theme='dark'] .state-chip.located,
+:root[data-theme='dark'] .state-chip.confirmed,
+:root[data-theme='dark'] .state-chip.ready,
+:root[data-theme='dark'] .state-chip.published {
+  color: #75d2ae;
+  border-color: #315947;
+  background: #17362c;
+}
+:root[data-theme='dark'] .state-chip.paused,
+:root[data-theme='dark'] .state-chip.stopped,
+:root[data-theme='dark'] .state-chip.stopping,
+:root[data-theme='dark'] .state-chip.pending,
+:root[data-theme='dark'] .state-chip.draft,
+:root[data-theme='dark'] .state-chip.deferred_external,
+:root[data-theme='dark'] .state-chip.manual_intervention {
+  color: #e9c991;
+  border-color: #654d2d;
+  background: #3b2d18;
+}
+:root[data-theme='dark'] .state-chip.failed,
+:root[data-theme='dark'] .state-chip.error,
+:root[data-theme='dark'] .state-chip.safe_off,
+:root[data-theme='dark'] .state-chip.safety_stopped,
+:root[data-theme='dark'] .state-chip.not_found,
+:root[data-theme='dark'] .state-chip.cancelled,
+:root[data-theme='dark'] .state-chip.canceled {
+  color: #efaaa4;
+  border-color: #70413d;
+  background: #3c211f;
+}
+:root[data-theme='dark'] .count-badge {
+  color: #c4d1dd;
+  background: #26394c;
+}
+:root[data-theme='dark'] .ready-badge.pending {
+  color: #e9c991;
+  background: #3b2d18;
+}
+:root[data-theme='dark'] .toast.success {
+  color: #b9e8d5;
+  border-color: #315947;
+  background: #17362c;
+}
+:root[data-theme='dark'] .toast.info {
+  color: #bdd9f4;
+  border-color: #345675;
+  background: #172e44;
+}
+:root[data-theme='dark'] .toast.warning {
+  color: #f0d2a5;
+  border-color: #6a5432;
+  background: #3b2d18;
+}
+:root[data-theme='dark'] .toast.error {
+  color: #f0beb9;
+  border-color: #70413d;
+  background: #3c211f;
+}
+
+.auth-table-wrap {
+  max-height: min(68vh, 720px);
+  overflow: auto;
+}

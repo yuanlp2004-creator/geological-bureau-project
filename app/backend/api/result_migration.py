@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from ..schemas.result_migration import (
     ResultMigrationStageRequest,
     ResultMigrationCommitRequest,
@@ -18,14 +18,6 @@ from .errors import translate_errors
 router = APIRouter()
 
 
-def legacy_migration_error(exc: LegacyMigrationError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
-
-
-def result_migration_error(exc: ResultMigrationError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
-
-
 @router.get("/api/v1/result-migration/sources", tags=["result-migration"])
 def discover_result_sources(
     root: str | None = Query(default=None, max_length=2048),
@@ -33,7 +25,7 @@ def discover_result_sources(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(LegacyMigrationError, legacy_migration_error):
+    with translate_errors(LegacyMigrationError):
         return discover_sources("results", root)
 
 
@@ -51,7 +43,7 @@ def stage_result_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(ResultMigrationError, result_migration_error):
+    with translate_errors(ResultMigrationError):
         return runtime.result_migration_service().stage(payload.path, session.user_id)
 
 
@@ -72,7 +64,7 @@ def get_result_migration_run(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(ResultMigrationError, result_migration_error):
+    with translate_errors(ResultMigrationError):
         return runtime.result_migration_service().get(run_id)
 
 
@@ -83,5 +75,5 @@ def commit_result_migration(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(ResultMigrationError, result_migration_error):
+    with translate_errors(ResultMigrationError):
         return runtime.result_migration_service().commit(payload.run_id, session.user_id)

@@ -1,0 +1,37 @@
+:root .app-shell .remaining-page .queue-context .field {
+  max-width: 720px;
+}
+:root .app-shell .remaining-page .sample-entry-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin-top: 16px;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+:root .app-shell .remaining-page .sample-entry-fields {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) minmax(0, 1fr) 120px;
+  align-items: start;
+  gap: 16px;
+}
+:root .app-shell .remaining-page .sample-entry-existing .sample-entry-fields {
+  grid-template-columns: 120px minmax(0, 1fr) 120px;
+}
+:root .app-shell .remaining-page .sample-entry-existing {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--ui-border);
+}
+:root .app-shell .remaining-page .sample-entry-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+@media (max-width: 900px) {
+  :root .app-shell .remaining-page :is(.sample-entry-fields, .sample-entry-existing .sample-entry-fields) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :root .app-shell .remaining-page .sample-entry-fields .small-field {
+    max-width: 120px;
+  }
+}

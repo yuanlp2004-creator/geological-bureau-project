@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, saveFile, type AcquisitionTask, type AnalysisRun, type SpectrumRecord } from '../../api'
 import { getAnalysisSpectrum, printAnalysisSpectrum, previewDailyCalibration, saveDailyCalibration, type AnalysisRepeatDefaults, type AnalysisSampleNumber, type AnalysisSampleOption, type AnalysisSpectrum, type CalibrationPreview, type ManualAnalysisPoints, type MeasurementCalibration } from '../../api/analysis'
 import { latestMeasurementResult } from '../../api/analysis'
+import { ccdLeftStep, stepToWavelength } from '../../components/wavelength'
 import { SpectrumInspector, type SpectrumViewRange } from '../../components/SpectrumInspector'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
@@ -46,14 +47,8 @@ function intervalLabel(interval: AnalysisSpectrum['exposure_interval']) {
 function projectWavelengths(band: AnalysisSpectrum['bands'][number] | undefined,
   reference: AnalysisSpectrum['legacy_reference'], offset: number | undefined) {
   if (!band || !reference || offset === undefined || offset === reference.offset_points) return band?.wavelengths_nm
-  const ccd = band.ccd_index
-  const [a, b, c] = reference.coefficients
-  const left = ccd * reference.points_per_ccd + reference.gap_points.slice(0, ccd).reduce((sum, gap) => sum + gap, 0)
-  return band.mean_points.map((_, point) => {
-    const step = left + point + offset
-    const wavelength = a === 0 ? (step - c) / b : (Math.sqrt(b * b - 4 * a * (c - step)) - b) / (2 * a)
-    return Number.isFinite(wavelength) ? wavelength : null
-  })
+  const left = ccdLeftStep(band.ccd_index, reference.points_per_ccd, reference.gap_points)
+  return band.mean_points.map((_, point) => stepToWavelength(left + point + offset, reference.coefficients))
 }
 
 // FmViewSingle/FmDockAwareSam: retain the original two tool rows and sample table.

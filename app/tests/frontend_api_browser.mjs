@@ -236,6 +236,10 @@ try {
     const { checkMethodConfirmation } = await import('./method_confirmation_workflow.mjs')
     await checkMethodConfirmation(page, checks)
   }
+  if (process.argv.includes('--method-save')) {
+    const { checkMethodSave } = await import('./method_save_workflow.mjs')
+    await checkMethodSave(page, analysisFixture, { checks, layouts: [] }, output)
+  }
   if (process.argv.includes('--standard-points-grid')) {
     const { checkStandardPointsGrid } = await import('./standard_points_workflow.mjs')
     const { removeImportMarker } = await checkStandardPointsGrid(page, checks)
@@ -312,11 +316,15 @@ try {
     const { checkPages } = await import('./frontend_pages_checks.mjs')
     await checkPages(page, checks)
   }
-  if (process.argv.includes('--pages')) {
+  if (process.argv.includes('--pages') || process.argv.includes('--request-races')) {
     const { checkRequestRaces } = await import('./frontend_request_races.mjs')
     await checkRequestRaces(page, checks)
+  }
+  if (process.argv.includes('--pages') || process.argv.includes('--postprocessing')) {
     const { checkPostprocessing } = await import('./frontend_postprocessing_checks.mjs')
     await checkPostprocessing(page, checks)
+  }
+  if (process.argv.includes('--pages') || process.argv.includes('--fixes')) {
     const { checkFixes } = await import('./frontend_fix_checks.mjs')
     await checkFixes(page, checks)
   }

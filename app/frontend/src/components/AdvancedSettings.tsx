@@ -1,5 +1,4 @@
 import { type ReactNode } from 'react'
-import './advanced-settings.css'
 
 export function AdvancedSettings({ title, children, className = '' }: {
   title: string

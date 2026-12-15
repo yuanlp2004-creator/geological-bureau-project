@@ -1,28 +1,30 @@
 import type { ReactElement } from 'react'
+import { pageOnDemand } from './pageOnDemand'
 import type { About, AnalysisRun, AuthUser, Capability, CurrentMethodState, Settings } from '../api'
 import type { NavigationEntry, Page } from '../navigation'
 import type { WorkbenchIdentity } from '../stores/workbenchStore'
 import type { GuardNavigation, RegisterDirtyGuard } from './navigationGuard'
 import { Workspace } from '../pages/workspace/WorkspacePage'
-import { MethodsPage } from '../pages/methods/MethodsPage'
 import type { MethodShortcutRequest } from '../pages/methods/methodShortcuts'
-import { MigrationWorkspace } from '../pages/migration/MigrationWorkspace'
-import { SpectrumViewerPage } from '../pages/spectra/SpectrumViewerPage'
-import { PreparedImportPage } from '../pages/postprocessing/PreparedImportPage'
-import { DataProcessingPage } from '../pages/postprocessing/DataProcessingPage'
 import type { ReportSource } from '../pages/reports/ReportBuilder'
-import { SampleQueuePage } from '../pages/sampleQueues/SampleQueuePage'
-import { DeviceDebugPage } from '../pages/devices/DeviceDebugPage'
-import { SpectroscopyWorkbench } from '../pages/acquisition/SpectroscopyWorkbench'
 import type { SpectroscopyMode } from '../pages/acquisition/spectroscopySession'
-import { EvaporationCurvesPage } from '../pages/acquisition/EvaporationCurvesPage'
-import { AnalysisPage } from '../pages/analysis/AnalysisPage'
 import { MaintenancePage } from '../pages/maintenance/MaintenancePage'
 import { HelpPage } from '../pages/help/HelpPage'
 import { AboutPage } from '../pages/about/AboutPage'
 import type { Updates } from '../platform/updates'
 import { UsersPage } from '../pages/auth/UsersPage'
 import { AuditPage } from '../pages/auth/AuditPage'
+
+const MethodsPage = pageOnDemand(() => import('../pages/methods/MethodsPage').then(m => m.MethodsPage))
+const MigrationWorkspace = pageOnDemand(() => import('../pages/migration/MigrationWorkspace').then(m => m.MigrationWorkspace))
+const SpectrumViewerPage = pageOnDemand(() => import('../pages/spectra/SpectrumViewerPage').then(m => m.SpectrumViewerPage))
+const PreparedImportPage = pageOnDemand(() => import('../pages/postprocessing/PreparedImportPage').then(m => m.PreparedImportPage))
+const DataProcessingPage = pageOnDemand(() => import('../pages/postprocessing/DataProcessingPage').then(m => m.DataProcessingPage))
+const SampleQueuePage = pageOnDemand(() => import('../pages/sampleQueues/SampleQueuePage').then(m => m.SampleQueuePage))
+const DeviceDebugPage = pageOnDemand(() => import('../pages/devices/DeviceDebugPage').then(m => m.DeviceDebugPage))
+const SpectroscopyWorkbench = pageOnDemand(() => import('../pages/acquisition/SpectroscopyWorkbench').then(m => m.SpectroscopyWorkbench))
+const EvaporationCurvesPage = pageOnDemand(() => import('../pages/acquisition/EvaporationCurvesPage').then(m => m.EvaporationCurvesPage))
+const AnalysisPage = pageOnDemand(() => import('../pages/analysis/AnalysisPage').then(m => m.AnalysisPage))
 
 export type WorkspaceTarget = {
   page: Page

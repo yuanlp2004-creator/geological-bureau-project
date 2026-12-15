@@ -43,9 +43,6 @@
 }
 :root .app-shell .remaining-page .task-context-actions { margin-left: auto; }
 :root .app-shell .remaining-page .task-context > strong { overflow-wrap: anywhere; }
-:root .app-shell .spectrum-query-panel { padding: 14px 18px; margin-bottom: 14px; }
-:root .app-shell .spectrum-query-panel .spectrum-query-toolbar { padding: 0; margin: 0; }
-:root .app-shell .spectrum-query-actions { display: flex; justify-content: flex-end; margin-bottom: 12px; }
 :root .app-shell .remaining-page .queue-context { display: block; }
 :root .app-shell .remaining-page .queue-context-controls {
   display: flex;

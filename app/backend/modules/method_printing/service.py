@@ -10,7 +10,8 @@ from ...db import Database, utc_now
 from ...schemas.system import SettingsPatch
 from ...schemas.methods import MethodPrintSettings
 from ...services import AppService
-from ..methods import MethodDomainError, MethodService, _json
+from ...serialization import stable_json as _json
+from ..methods import MethodDomainError, MethodService
 from ...printing import SystemPrinters, VIRTUAL_PDF_PRINTER, PrintCancelled
 from .document import MethodDocument
 from .settings import PrintSettings

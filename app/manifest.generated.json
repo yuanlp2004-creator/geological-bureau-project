@@ -418,7 +418,8 @@
       ],
       "dependencies": [
         "core",
-        "auth"
+        "auth",
+        "legacy-migration"
       ],
       "capabilities": [
         "legacy-source-discovery",
@@ -455,7 +456,8 @@
       ],
       "dependencies": [
         "core",
-        "auth"
+        "auth",
+        "legacy-migration"
       ],
       "capabilities": [
         "legacy-source-discovery",
@@ -500,7 +502,11 @@
         "result-migration",
         "acquisition",
         "methods",
-        "sample-queues"
+        "sample-queues",
+        "analysis",
+        "postprocessing",
+        "devices",
+        "dispersion"
       ],
       "capabilities": [
         "published-spectrum-query",
@@ -573,7 +579,8 @@
       ],
       "dependencies": [
         "core",
-        "auth"
+        "auth",
+        "methods"
       ],
       "capabilities": [
         "device-adapter-contract",
@@ -678,7 +685,8 @@
         "auth",
         "methods",
         "devices",
-        "spectrum-migration"
+        "spectrum-migration",
+        "legacy-migration"
       ],
       "capabilities": [
         "dispersion-acquisition-state",
@@ -900,7 +908,8 @@
         "methods",
         "acquisition",
         "spectrum-migration",
-        "spectrum-viewer"
+        "devices",
+        "legacy-migration"
       ],
       "capabilities": [
         "reference-correction",
@@ -984,7 +993,8 @@
         "result-migration",
         "methods",
         "analysis",
-        "acquisition"
+        "acquisition",
+        "legacy-migration"
       ],
       "capabilities": [
         "full-interval-view",
@@ -1060,7 +1070,7 @@
         "core",
         "auth",
         "analysis",
-        "postprocessing"
+        "result-migration"
       ],
       "capabilities": [
         "versioned-report-model",

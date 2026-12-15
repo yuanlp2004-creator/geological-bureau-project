@@ -1,0 +1,59 @@
+/* Record rail and the fitted spectrum plot. The legacy desk applies its own sizing later. */
+:root .app-shell .spectrum-viewer-page .spectrum-viewer-layout {
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 20px;
+}
+:root .app-shell .spectrum-viewer-page :is(.spectrum-records, .spectrum-workbench) {
+  padding: var(--ui-space);
+  min-height: 0;
+}
+:root .app-shell .spectrum-viewer-page .spectrum-records {
+  position: sticky;
+  top: 20px;
+}
+:root .app-shell .spectrum-viewer-page .spectrum-record-list {
+  display: flex;
+  max-height: 52vh;
+  overflow-y: auto;
+  gap: 8px;
+}
+:root .app-shell .spectrum-viewer-page .spectrum-record-row {
+  min-height: 74px;
+  border-color: var(--ui-border);
+  background: var(--ui-soft);
+}
+:root .app-shell .spectrum-viewer-page .spectrum-record-row.active {
+  border-color: var(--ui-accent);
+  background: var(--ui-selected);
+  box-shadow: inset 3px 0 var(--ui-accent);
+}
+:root .app-shell .spectrum-viewer-page .spectrum-record-list button {
+  grid-template-columns: 34px minmax(0, 1fr) 12px;
+  gap: 8px;
+  padding: 10px 8px;
+  font-size: 14px;
+}
+:root .app-shell .spectrum-viewer-page .spectrum-record-list small {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+/* Size the plot viewport; a fitted legacy plot takes its height from the workbench. */
+:root .app-shell .spectrum-viewer-page .spectrum-plot:where(:not(.spectrum-plot-stage > *)),
+:root .app-shell .spectrum-viewer-page .spectrum-plot-stage:where(:not(.legacy-peak-plot > *)) {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  aspect-ratio: 960 / 380;
+  --plot-background-color: var(--surface);
+}
+:root .app-shell .spectrum-viewer-page .spectrum-plot:where(:not(.spectrum-plot-stage > *)) > .plot-background {
+  fill: var(--surface);
+}
+:root .app-shell .spectrum-viewer-page .plot-label {
+  fill: var(--ui-muted);
+  font-size: 12px;
+}
+:root .app-shell .spectrum-viewer-page .plot-axis-title {
+  fill: var(--ui-text);
+  font-size: 12px;
+}

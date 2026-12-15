@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 from typing import NamedTuple
+
+from ..wavelength import ccd_left_step, step_to_wavelength, wavelength_to_step
 
 
 class LinePosition(NamedTuple):
@@ -115,7 +116,7 @@ class MethodGeometry:
         points = int(layout["points_per_ccd"])
         result: list[dict[str, float | int]] = []
         for ccd_index in indices:
-            left = ccd_index * points + sum(gaps[:ccd_index])
+            left = ccd_left_step(ccd_index, points, gaps)
             result.append(
                 {
                     "ccd_index": ccd_index,
@@ -125,24 +126,8 @@ class MethodGeometry:
             )
         return result
 
-    @staticmethod
-    def _wave_to_step(wave: float, coefficients: list[float]) -> float:
-        if len(coefficients) < 3:
-            raise ValueError("dispersion coefficients are incomplete")
-        a, b, c = coefficients[:3]
-        return wave * (a * wave + b) + c
-
-    @staticmethod
-    def _step_to_wave(step: float, coefficients: list[float]) -> float:
-        a, b, c = coefficients[:3]
-        if math.isclose(a, 0.0):
-            if math.isclose(b, 0.0):
-                raise ValueError("dispersion coefficients are invalid")
-            return (step - c) / b
-        discriminant = b * b - 4.0 * a * (c - step)
-        if discriminant < 0:
-            raise ValueError("dispersion step is outside the calibrated domain")
-        return (math.sqrt(discriminant) - b) / (2.0 * a)
+    _wave_to_step = staticmethod(wavelength_to_step)
+    _step_to_wave = staticmethod(step_to_wavelength)
 
     def _reference_position(
         self, wave: float, layout: sqlite3.Row, dispersion: sqlite3.Row

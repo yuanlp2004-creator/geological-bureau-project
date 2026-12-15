@@ -8,11 +8,13 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import Response
 
 from ..db import utc_now
 from ..schemas.sample_queues import (
+    ImportedSampleQueueResponse,
+    SampleQueueResponse,
     SampleQueueCreate,
     SampleQueueUpdate,
     SampleQueueRename,
@@ -29,54 +31,56 @@ from .errors import translate_errors
 router = APIRouter()
 
 
-def sample_queue_error(exc: SampleQueueError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
-
-
-@router.get("/api/v1/sample-queues", tags=["sample-queues"])
+@router.get("/api/v1/sample-queues", tags=["sample-queues"],
+             response_model=list[SampleQueueResponse], response_model_exclude_unset=True)
 def list_sample_queues(
     _: Session = Depends(require_permission("samples.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> list[dict]:
     return runtime.sample_queue_service().list()
 
 
-@router.get('/api/v1/sample-queues/current', tags=['sample-queues'])
+@router.get('/api/v1/sample-queues/current', tags=['sample-queues'],
+             response_model=SampleQueueResponse | None, response_model_exclude_unset=True)
 def current_sample_queue(_: Session = Depends(require_permission('samples.read')), *,
                          runtime: Runtime = Depends(get_runtime)) -> dict | None:
     return runtime.sample_queue_service().current_queue()
 
 
-@router.put('/api/v1/sample-queues/current', tags=['sample-queues'])
+@router.put('/api/v1/sample-queues/current', tags=['sample-queues'],
+             response_model=SampleQueueResponse | None, response_model_exclude_unset=True)
 def select_sample_queue(payload: SampleQueueSelection,
                         session: Session = Depends(require_permission('samples.write')), *,
                         runtime: Runtime = Depends(get_runtime)) -> dict | None:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         return runtime.sample_queue_service().select_queue(payload.queue_id, session.user_id)
 
 
-@router.get("/api/v1/sample-queues/{queue_id}", tags=["sample-queues"])
+@router.get("/api/v1/sample-queues/{queue_id}", tags=["sample-queues"],
+             response_model=SampleQueueResponse, response_model_exclude_unset=True)
 def get_sample_queue(
     queue_id: int, _: Session = Depends(require_permission("samples.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         return runtime.sample_queue_service().get(queue_id)
 
 
-@router.post("/api/v1/sample-queues", status_code=201, tags=["sample-queues"])
+@router.post("/api/v1/sample-queues", status_code=201, tags=["sample-queues"],
+             response_model=SampleQueueResponse, response_model_exclude_unset=True)
 def create_sample_queue(
     payload: SampleQueueCreate,
     session: Session = Depends(require_permission("samples.write")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         return runtime.sample_queue_service().create(
             payload.name, [item.model_dump() for item in payload.items], session.user_id,
             name_length=payload.name_length
         )
 
 
-@router.patch("/api/v1/sample-queues/{queue_id}", tags=["sample-queues"])
+@router.patch("/api/v1/sample-queues/{queue_id}", tags=["sample-queues"],
+             response_model=SampleQueueResponse, response_model_exclude_unset=True)
 def update_sample_queue(
     queue_id: int,
     payload: SampleQueueUpdate,
@@ -84,14 +88,15 @@ def update_sample_queue(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         return runtime.sample_queue_service().update(
             queue_id, [item.model_dump() for item in payload.items], session.user_id,
             name_length=payload.name_length
         )
 
 
-@router.post("/api/v1/sample-queues/{queue_id}/items/{item_id}/rename", tags=["sample-queues"])
+@router.post("/api/v1/sample-queues/{queue_id}/items/{item_id}/rename", tags=["sample-queues"],
+             response_model=SampleQueueResponse, response_model_exclude_unset=True)
 def rename_sample_queue_item(
     queue_id: int,
     item_id: int,
@@ -100,11 +105,12 @@ def rename_sample_queue_item(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         return runtime.sample_queue_service().rename(queue_id, item_id, payload.post_name, session.user_id)
 
 
-@router.delete("/api/v1/sample-queues/{queue_id}/items/{item_id}", tags=["sample-queues"])
+@router.delete("/api/v1/sample-queues/{queue_id}/items/{item_id}", tags=["sample-queues"],
+             response_model=SampleQueueResponse, response_model_exclude_unset=True)
 def delete_sample_queue_item(
     queue_id: int,
     item_id: int,
@@ -112,29 +118,31 @@ def delete_sample_queue_item(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         return runtime.sample_queue_service().delete_item(queue_id, item_id, session.user_id)
 
 
-@router.post("/api/v1/sample-queues/{queue_id}/clear", tags=["sample-queues"])
+@router.post("/api/v1/sample-queues/{queue_id}/clear", tags=["sample-queues"],
+             response_model=SampleQueueResponse, response_model_exclude_unset=True)
 def clear_sample_queue(
     queue_id: int,
     session: Session = Depends(require_permission("samples.write")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         return runtime.sample_queue_service().clear(queue_id, session.user_id)
 
 
-@router.post("/api/v1/sample-queues/import", status_code=201, tags=["sample-queues"])
+@router.post("/api/v1/sample-queues/import", status_code=201, tags=["sample-queues"],
+             response_model=ImportedSampleQueueResponse, response_model_exclude_unset=True)
 def import_sample_queue(
     payload: SampleQueueImport,
     session: Session = Depends(require_permission("samples.write")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         # 文本和 Base64 原始字节必须且只能提供一种，Base64 严格解码后统一交给 SAM 读取器。
         if (payload.content is None) == (payload.content_base64 is None):
             raise SampleQueueError("sam_payload_invalid", "必须提供文本或原始文件字节其中一种")
@@ -172,7 +180,7 @@ def export_sample_queue(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Response:
-    with translate_errors(SampleQueueError, sample_queue_error):
+    with translate_errors(SampleQueueError):
         service = runtime.sample_queue_service()
         content, digest = service.export_workbook(queue_id) if format == 'xlsx' else service.export_sam(queue_id)
     with runtime.database.write() as db:

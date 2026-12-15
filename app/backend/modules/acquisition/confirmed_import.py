@@ -13,6 +13,7 @@ import sqlite3
 import struct
 from typing import Any
 
+from ...serialization import stable_json as _json
 from ...db import utc_now
 from ..sample_queues import normalize_name
 
@@ -33,10 +34,6 @@ class ConfirmedSpectrum:
     bands: list[dict[str, Any]]
     evidence: dict[str, Any]
     captured_at: str
-
-
-def _json(value):
-    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
 
 
 def _sha(value: bytes):

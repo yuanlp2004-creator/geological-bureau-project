@@ -1,5 +1,5 @@
-/** methods requests and models; moved without changing payloads or responses. */
-import { request, requestRaw } from './client'
+import { request, requestRaw, type DeclaredFields } from './client'
+import type * as Contract from './coreResponses.generated'
 
 export type MethodPrintSettings = {
   elements_per_line?: number
@@ -43,19 +43,14 @@ export type PrintJob = {
   created_at: string
 }
 
-export type MethodValidationIssue = {
-  field: string
-  code: string
-  message: string
-  related_field?: string
-}
+export type MethodValidationIssue = DeclaredFields<Contract.MethodValidationIssue> & { related_field?: string }
 
 export type AngleExposure = {
   ccd_indices?: number[]
   dispersion_calibration_id?: number | string
   line_ids?: string[]
   angle_deg: number
-  storage_mode: 'averaged' | 'full_interval'
+  storage_mode: Contract.MethodStorageMode['value']
   start_frame: number
   end_frame: number
 }
@@ -89,16 +84,12 @@ export type MethodConditions = {
   storage_profile?: string
 }
 
-export type MethodVersion = {
-  legacy_imported?: boolean
-  id: number
-  version: number
-  state: 'draft' | 'published'
+// A persisted draft can contain invalid editor input. Keep the editor's field
+// types separate from the version metadata and validation results on the wire.
+export type MethodVersion = Omit<DeclaredFields<Contract.MethodVersion>, 'conditions' | 'lines' | 'validation_errors'> & {
   conditions: MethodConditions
   lines: SpectralLine[]
   validation_errors: MethodValidationIssue[]
-  content_sha256: string
-  created_at: string
 }
 
 export type StandardPoint = {
@@ -107,23 +98,15 @@ export type StandardPoint = {
   active: boolean
 }
 
-export type LineDetectability = {
-  detectable: boolean
-  reason_code: string
-  message: string
-  ccd_index?: number
-  ccd_label?: string
-  point_index?: number
-  frame_index?: number
-  angle_slot?: number
-  angle_deg?: number | null
+export type LineDetectability = Omit<DeclaredFields<Contract.LineDetectabilityResponse>, 'angle_deg'> & {
+  angle_deg?: AngleExposure['angle_deg'] | null
 }
 
 export type SpectralLineInput = {
   new_line_angle_deg?: number
   exposure_start_frame?: number | null
   exposure_end_frame?: number | null
-  line_type: 'baseline' | 'analysis' | 'internal_standard' | 'positioning'
+  line_type: Contract.SpectralLineTypeOption['value']
   element: string
   wavelength_nm: number
   actual_wavelength_nm: number | null
@@ -132,14 +115,14 @@ export type SpectralLineInput = {
   priority: number
   background_line_id: string | null
   alignment_line_id: string | null
-  internal_standard_mode: 'none' | 'background' | 'line'
+  internal_standard_mode: Contract.InternalStandardModeOption['value']
   internal_standard_line_id: string | null
   scan_width_points: number
   background_offset_points: number
-  peak_mode: 'max_single_point' | 'gaussian'
+  peak_mode: Contract.PeakModeOption['value']
   peak_width_points: number
-  fit_mode: 'linear' | 'quadratic' | 'cubic' | 'spline'
-  coordinate_type: 'normal' | 'logarithmic'
+  fit_mode: Contract.FitModeOption['value']
+  coordinate_type: Contract.CoordinateTypeOption['value']
   unit: string
   value_kind: 'content' | 'concentration'
   decimal_places: number
@@ -151,10 +134,8 @@ export type SpectralLineInput = {
   standard_points: StandardPoint[]
 }
 
-export type SpectralLine = SpectralLineInput & {
+export type SpectralLine = SpectralLineInput & DeclaredFields<Contract.MethodStoredLine> & {
   id: string
-  order: number
-  reference_baseline: boolean
   detectability?: LineDetectability
 }
 
@@ -165,92 +146,29 @@ export type MethodEdits = {
   line_edit?: MethodLineEdit
 }
 
-export type SpectralLineOptions = {
-  element_symbols: string[]
-  line_types: Array<{ value: SpectralLineInput['line_type']; label: string }>
-  internal_standard_modes: Array<{ value: SpectralLineInput['internal_standard_mode']; label: string }>
-  peak_modes: Array<{ value: SpectralLineInput['peak_mode']; label: string }>
-  fit_modes: Array<{ value: SpectralLineInput['fit_mode']; label: string }>
-  coordinate_types: Array<{ value: SpectralLineInput['coordinate_type']; label: string }>
-  limits: Record<string, number[] | number>
-}
-
-export type MethodLineCollection = {
-  method_id: number
-  version: number
-  state: 'draft' | 'published'
+export type SpectralLineOptions = Contract.CoreResponse<'GET /api/v1/spectral-lines/options'>
+export type MethodLineCollection = Omit<DeclaredFields<Contract.MethodLineCollectionResponse>, 'lines' | 'frame_count'> & {
   lines: SpectralLine[]
-  exposure_mode?: 'simple_mean' | 'line_interval'
-  frame_count?: number
+  frame_count?: MethodConditions['frame_count']
 }
 
-export type MethodRecord = {
-  changed_line_id?: string | null
-  id: number
-  name: string
-  description: string
-  work_type: string
-  status: 'active' | 'paused' | 'deleted'
-  current_version: number | null
-  latest_version: number | null
+export type MethodRecord = Omit<DeclaredFields<Contract.MethodResponse>, 'version' | 'published_version'> & {
   version: MethodVersion | null
   published_version: MethodVersion | null
-  is_current: boolean
-  created_at: string
-  updated_at: string
 }
 
-export type CurrentMethodState = {
-  method_id: number | null
-  version: number | null
-  work_type: string | null
-  title: string | null
-  status: string | null
-  action_state: string
-  actions: Record<string, boolean>
+export type CurrentMethodState = Omit<DeclaredFields<Contract.MethodCurrentResponse>, 'method' | 'referenced_version'> & {
   method: MethodRecord | null
   referenced_version: MethodVersion | null
 }
 
-export type CcdLayoutOption = {
-  id: number
-  name: string
-  frame_count: number
-  ccds_per_frame: number
-  points_per_ccd: number
-  point_width_um: number
-  allow_drift_um: number
-  ccd_indices: number[]
-  ccd_labels: string[]
-}
-
-export type DispersionOption = {
-  id: number
-  name: string
-  ccd_layout_id: number
-  wavelength_min: number
-  wavelength_max: number
-  enabled: boolean
-  ccd_ranges: Array<{
-    ccd_index: number
-    wavelength_start_nm: number
-    wavelength_end_nm: number
-    safe_start_nm: number
-    safe_end_nm: number
-  }>
-}
-
-export type MethodOptions = {
-  dark_round_time_seconds?: number
-  ccd_layouts: CcdLayoutOption[]
-  dispersion_calibrations: DispersionOption[]
-  storage_modes: Array<{ value: AngleExposure['storage_mode']; label: string }>
-  limits: Record<string, number[] | number>
-}
+export type CcdLayoutOption = Contract.MethodLayoutOption
+export type DispersionOption = Contract.MethodDispersionOption
+export type MethodOptions = Contract.CoreResponse<'GET /api/v1/methods/options'>
 
 export const methodsApi = {
   referenceOffset: (token: string, conditions: MethodConditions) =>
-    request<{ wavelength_delta_nm: number; point_delta: number; ccd_index: number }>('/api/v1/methods/reference-offset', {
+    request<Contract.MethodOffsetResponse>('/api/v1/methods/reference-offset', {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(conditions)
     }),
   methods: (token: string, includeDeleted = false) =>
@@ -313,7 +231,7 @@ export const methodsApi = {
       headers: { Authorization: `Bearer ${token}` }
     }),
   deleteMethod: (token: string, methodId: number) =>
-    request<{ id: number; deleted: boolean }>(`/api/v1/methods/${methodId}`, {
+    request<Contract.MethodDeletionResponse>(`/api/v1/methods/${methodId}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` }
     }),

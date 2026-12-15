@@ -130,13 +130,19 @@ export async function checkLegacyExposure(page, checks, output) {
   checks.push('顶部曝光保存逐线2–3帧，越界5帧零提交且不新增版本')
 
   host = await go('方法管理与参数')
-  const frameCount = host.getByLabel('采样次数', { exact: true })
+  // The inline validation message is also inside the label while the field is invalid.
+  const frameField = host.locator('label.field').filter({ has: page.getByText('采样次数', { exact: true }) })
+  const frameCount = frameField.locator('input')
   methodWrites = 0
   page.on('request', methodListener)
   await frameCount.fill('256'); await frameCount.blur()
+  assert.equal(await frameCount.getAttribute('aria-invalid'), 'true')
+  assert.equal(await frameField.getByRole('alert').innerText(), '数值不能大于 255')
   if (await save().isEnabled()) await save().click()
   assert.equal(methodWrites, 0)
   await frameCount.fill('6'); await frameCount.blur()
+  assert.equal(await frameCount.getAttribute('aria-invalid'), 'false')
+  assert.equal(await frameField.getByRole('alert').count(), 0)
   await host.getByLabel('第1项存储方式', { exact: true }).selectOption('averaged')
   const changedAngle = host.getByLabel('第1项转角', { exact: true })
   await changedAngle.fill('15.5'); await changedAngle.blur()

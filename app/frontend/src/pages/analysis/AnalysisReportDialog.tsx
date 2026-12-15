@@ -6,7 +6,6 @@ import { reportStatusLabel, runReportOutput } from '../reports/reportPreviewActi
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { hasCurrentMergedResults } from './standardCurveModel'
 import { analysisReportNumber, matchesAnalysisReport } from './analysisReport'
-import './analysis-report-dialog.css'
 
 type Props = {
   token: string

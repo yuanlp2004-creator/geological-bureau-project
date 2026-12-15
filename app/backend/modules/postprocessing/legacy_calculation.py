@@ -1,11 +1,9 @@
 """Pure legacy intensity and curve evaluation; only decoded values enter here."""
 
 from dataclasses import dataclass
-import math
 import struct
 from typing import Any
-from ..analysis.algorithms import evaluate_curve
-from ..analysis.errors import AnalysisError
+from ..analysis import AnalysisError, evaluate_curve
 from .errors import PostProcessingError
 
 

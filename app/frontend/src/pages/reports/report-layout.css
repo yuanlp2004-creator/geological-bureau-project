@@ -1,0 +1,110 @@
+:root .app-shell .reports-page .report-current-source {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+:root .app-shell .reports-page .report-current-source span {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+:root .app-shell .reports-page .report-empty {
+  flex-direction: row;
+  min-block-size: 56px;
+  margin-top: 8px;
+  padding: 6px 12px;
+  gap: 8px;
+  border: 1px dashed var(--ui-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ui-muted);
+}
+:root .app-shell .reports-page .report-empty > svg { flex: none; }
+:root .app-shell .reports-page .report-empty strong {
+  display: block;
+  color: var(--ui-text);
+  font-size: 13px;
+}
+:root .app-shell .reports-page .report-empty small { font-size: 12px; }
+:root .app-shell .remaining-page .report-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  border-color: var(--ui-border);
+}
+:root .app-shell .reports-page .report-builder {
+  container: report-builder / inline-size;
+}
+:root .app-shell .reports-page .report-format-fields,
+:root .app-shell .reports-page .report-filter-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: end;
+}
+:root .app-shell .reports-page .report-filter-fields {
+  grid-template-columns: minmax(180px, 1.1fr) repeat(2, minmax(0, 1fr)) max-content;
+}
+:root .app-shell .reports-page .report-form .field {
+  min-width: 0;
+}
+:root .app-shell .reports-page .report-form .segmented,
+:root .app-shell .reports-page .report-form .segmented button,
+:root .app-shell .reports-page .report-create-button {
+  height: var(--ui-control);
+  min-height: var(--ui-control);
+}
+:root .app-shell .reports-page .report-create-button {
+  white-space: nowrap;
+}
+:root .app-shell .reports-page .report-form .segmented button {
+  border-color: var(--ui-control-border);
+  background: var(--surface);
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+:root .app-shell .reports-page .report-form .segmented button.active {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: #fff;
+}
+@container report-builder (max-width: 800px) {
+  :root .app-shell .reports-page .report-filter-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  :root .app-shell .reports-page .report-create-button {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+}
+@container report-builder (max-width: 560px) {
+  :root .app-shell .reports-page .report-format-fields,
+  :root .app-shell .reports-page .report-filter-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :root .app-shell .reports-page .report-format-fields > :last-child,
+  :root .app-shell .reports-page .report-filter-fields > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+:root .app-shell .reports-page .report-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+:root .app-shell .reports-page .report-export > .surface-heading { flex: 0 0 100%; }
+:root .app-shell .reports-page .report-export > .report-export-form {
+  flex: 1 1 min(100%, 22rem);
+  max-inline-size: min(100%, 36rem);
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+}
+:root .app-shell .reports-page .report-export > .report-format-actions { margin: 0; }
+:root .app-shell .remaining-page .report-version-selector {
+  max-width: 760px;
+}

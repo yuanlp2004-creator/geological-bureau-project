@@ -4,7 +4,6 @@ import { calculationProfileLabel } from '../../components/calculationProfile'
 import { NumericInput } from '../../components/NumericInput'
 import { FormFeedback } from '../../components/FormFeedback'
 import type { useAnalysisSetup } from './AnalysisSetup'
-import './analysis-spectrum-picker.css'
 
 type Setup = ReturnType<typeof useAnalysisSetup>
 type PanelProps = {

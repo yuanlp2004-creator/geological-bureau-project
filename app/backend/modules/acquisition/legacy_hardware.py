@@ -12,8 +12,9 @@ from contextlib import contextmanager
 from typing import Any
 
 from ...db import Database, utc_now
+from ..devices import DeviceProfiles
 from ..acquisition_import import AcquisitionRecordImporter
-from ..methods import MethodService
+from ..methods import MethodService, OpticalCatalog
 from ..spectral_lines import canonical_lines, exposure_interval
 from .confirmed_import import ConfirmedSpectrum
 from .values import AcquisitionError
@@ -113,10 +114,6 @@ class LegacyHardwareService:
     def get_task(self, task_id: int, *, include_points: bool = False) -> dict[str, Any]:
         return self._task_dict(task_id, include_points=include_points)
 
-    @staticmethod
-    def _layout_indices(row: sqlite3.Row | dict[str, Any]) -> list[int]:
-        return [int(value) for value in json.loads(row["ccd_indices_json"] or "[]")]
-
     def _context(
         self, task_id: int, db: sqlite3.Connection | None = None
     ) -> tuple[sqlite3.Row, sqlite3.Row, dict[str, Any]]:
@@ -131,8 +128,8 @@ class LegacyHardwareService:
                 details={"task_id": task_id},
                 status_code=404,
             )
-        layout = db.execute("SELECT * FROM ccd_layouts WHERE id=?", (task["ccd_layout_id"],)).fetchone()
-        profile_row = db.execute("SELECT * FROM device_profiles WHERE id=?", (task["device_profile_id"],)).fetchone()
+        layout = OpticalCatalog(db).layout(task["ccd_layout_id"])
+        profile_row = DeviceProfiles(db).by_id(task["device_profile_id"])
         if layout is None or profile_row is None:
             raise AcquisitionError(
                 "hardware_configuration_missing",
@@ -179,7 +176,7 @@ class LegacyHardwareService:
             "id": layout["id"],
             "name": layout["name"],
             "points_per_ccd": layout["points_per_ccd"],
-            "ccd_indices": self._layout_indices(layout),
+            "ccd_indices": OpticalCatalog.indices(layout),
         }
         result["progress"] = round(
             min(100.0, float(result["completed_steps"]) / max(1, int(result["total_steps"])) * 100), 2
@@ -246,9 +243,7 @@ class LegacyHardwareService:
     def options(self) -> dict[str, Any]:
         with self.database.read() as db:
             profiles = []
-            for row in db.execute(
-                "SELECT id, name, transport, port, baud_rate, ccd_indices_json, points_per_ccd FROM device_profiles WHERE enabled=1 ORDER BY id"
-            ).fetchall():
+            for row in DeviceProfiles(db).enabled():
                 profiles.append(
                     {
                         "id": row["id"],
@@ -261,8 +256,8 @@ class LegacyHardwareService:
                     }
                 )
             layouts = [
-                dict(row) | {"ccd_indices": self._layout_indices(row)}
-                for row in db.execute("SELECT * FROM ccd_layouts ORDER BY id").fetchall()
+                dict(row) | {"ccd_indices": OpticalCatalog.indices(row)}
+                for row in OpticalCatalog(db).layouts()
             ]
             methods = [{'method_id': item.method.id, 'version': item.version, 'name': item.method.name,
                         'ccd_layout_id': item.payload.get('conditions', {}).get('ccd_layout_id', 'default'),

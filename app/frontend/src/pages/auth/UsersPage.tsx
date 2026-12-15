@@ -1,6 +1,6 @@
 import { SectionHeading } from '../../components/SectionHeading'
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react'
-import { Check, LogOut, RefreshCw, ShieldCheck, UserCog, UserPlus } from 'lucide-react'
+import { Check, LogOut, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react'
 import { api, type AuthUser, type Capability, type ManagedRole, type ManagedUser } from '../../api'
 import { PermissionPicker, permissionGroupLabel, permissionLabel } from './PermissionPicker'
 import { isAvailablePermission } from './permissionChoices'

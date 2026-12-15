@@ -6,6 +6,7 @@ from .rules import _operational_lines, _analysis_lines, _base_curve_points, _qc_
 import json
 import sqlite3
 from typing import Any
+from ...audit import existing_actor_id, record_event
 from ...db import Database, utc_now
 from ..methods import MethodService
 from .errors import AnalysisError
@@ -43,21 +44,11 @@ class AnalysisRepository:
         self.database = database
         self.methods = methods
 
-    @staticmethod
-    def _actor(db: sqlite3.Connection, actor_user_id: int | None) -> int | None:
-        if actor_user_id is None:
-            return None
-        return actor_user_id if db.execute("SELECT 1 FROM users WHERE id=?", (actor_user_id,)).fetchone() else None
+    _actor = staticmethod(existing_actor_id)
 
     @staticmethod
     def _audit(db: sqlite3.Connection, actor: int | None, action: str, run_id: int, details: dict[str, Any]) -> None:
-        db.execute(
-            (
-                "INSERT INTO audit_events(actor_user_id, action, target_type, target_id, "
-                "details_json, created_at) VALUES (?, ?, 'analysis', ?, ?, ?)"
-            ),
-            (actor, action, run_id, _json(details), utc_now()),
-        )
+        record_event(db, actor, action, "analysis", run_id, details)
 
     @staticmethod
     def _message(

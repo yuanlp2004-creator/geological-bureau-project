@@ -4,7 +4,6 @@ import { PageHeading } from '../../components/PageHeading'
 import { LegacyMigrationPage } from './LegacyMigrationPage'
 import { SpectrumMigrationPage } from './SpectrumMigrationPage'
 import { ResultMigrationPage } from './ResultMigrationPage'
-import './migration.css'
 
 const migrationTabs = [
   { id: 'methods', label: '方法与配置', permission: 'migration.read', Panel: LegacyMigrationPage },

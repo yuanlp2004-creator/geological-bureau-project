@@ -1,8 +1,8 @@
 """Compose existing public services for the two legacy condition dialogs."""
 from fastapi import HTTPException
 from uuid import uuid4
-from ..modules.devices import DeviceError
-from ..modules.devices.motor_turn import prepare_motor_turn, requires_motor
+from .errors import http_error
+from ..modules.devices import DeviceError, prepare_motor_turn, requires_motor
 from ..modules.methods import MethodDomainError
 from ..schemas.preliminary import PreliminaryCaptureCreate
 from ..schemas.dispersion import DispersionTaskCreate
@@ -33,7 +33,7 @@ def create_preliminary_session(kind, payload: PreliminaryCaptureCreate, runtime,
         with runtime.database.read() as db:
             plan = methods.preliminary_turns(db, method['referenced_version']['id'])
     except MethodDomainError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail()) from exc
+        raise http_error(exc) from exc
     multiple = len(plan['angles']) > 1
     if profile['transport'] == 'serial':
         permission = 'dispersion.execute' if kind == 'dispersion' else 'acquisition.execute'
@@ -82,5 +82,5 @@ def create_preliminary_session(kind, payload: PreliminaryCaptureCreate, runtime,
                     runtime.service.save_preliminary_conditions(kind, PreliminaryConditions.model_validate(conditions),
                                                                 session.user_id, connection=connection)
     except DeviceError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail()) from exc
+        raise http_error(exc) from exc
     return runtime.messages.task(service.get_task(first_id), source=source, category='acquisition')

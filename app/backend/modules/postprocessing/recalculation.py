@@ -8,12 +8,14 @@ import struct
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
-from ..analysis.contracts import RecalculationAnalysis
+from ..analysis import RecalculationAnalysis
+from ..acquisition import SampleQueries
 from ..methods import MethodService
 from ...db import Database, utc_now
 from ..analysis import AnalysisError, evaluate_curve
 from ..spectral_lines import canonical_lines
 from ..spectral_lines import exposure_interval
+from ..result_migration import ResultSources
 from .errors import PostProcessingError
 from .serialization import _json, _sha
 from .repository import PostProcessingRepository
@@ -372,7 +374,7 @@ class RecalculationService:
         method_id: int,
     ) -> _SourceOutcome:
         """读取并检查旧结果，复用已有 PDT 解码与旧算法计算。"""
-        row = db.execute("SELECT * FROM result_matrices WHERE id=?", (int(value),)).fetchone()
+        row = ResultSources(db).get(int(value))
         if row is None:
             raise PostProcessingError("postprocessing_result_not_found", "结果矩阵不存在", status_code=404)
         payload_json = json.loads(row["payload_json"] or "{}")
@@ -426,15 +428,7 @@ class RecalculationService:
         analysis: _SampleAnalysis,
     ) -> _SourceOutcome:
         """检查已固化样品的版本和时间，再接入前面完成的分析结果。"""
-        sample = db.execute(
-            (
-                "SELECT s.id, s.result_sha256, t.method_version_id, "
-                "json_extract(t.simulator_json, '$.measure_time') AS measure_time FROM "
-                "acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id WHERE s.id=? "
-                "AND s.finalized=1"
-            ),
-            (int(value),),
-        ).fetchone()
+        sample = SampleQueries(db).finalized(int(value))
         if sample is None:
             raise PostProcessingError("postprocessing_sample_not_found", "转换样品不存在或尚未固化", status_code=404)
         if int(sample["method_version_id"] or 0) != inputs.method_version_id:

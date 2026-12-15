@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ...db import utc_now
 from .errors import MethodDomainError
+from .lines import MAX_LINE_COUNT, REFERENCE_BASELINE_ID, STANDARD_VALUE_TOLERANCE, canonical_lines
+from .units import UNIT_POWERS, unit_scale
 from .values import _json
 
 if TYPE_CHECKING:
+    from ...schemas.methods import SpectralLineInput
     from .service import MethodService
 
 
@@ -29,8 +33,6 @@ class MethodLineEditor:
         self._methods = methods
 
     def load(self, method_id: int) -> MethodLineDraft:
-        from ..spectral_lines import canonical_lines
-
         db = self._connection
         row = db.execute("SELECT * FROM methods WHERE id=? AND status <> 'deleted'", (method_id,)).fetchone()
         if row is None:
@@ -81,3 +83,67 @@ class MethodLineEditor:
             "details_json, created_at) VALUES (?, ?, 'spectral_line', ?, ?, ?)",
             (actor, action, method_id, _json(audit), utc_now()),
         )
+
+
+def bind_new_line(conditions: dict, line_id: str, angle: float | None) -> None:
+    if angle is None:
+        return
+    turns = conditions.get('angle_exposures', [])
+    targets = [turn for turn in turns if turn.get('angle_deg') == angle]
+    if len(turns) < 2 or len(targets) != 1 or not all(isinstance(turn.get('line_ids'), list) for turn in turns):
+        raise MethodDomainError('sample_turn_lines_invalid', '请先在方法条件中为各转角分配谱线并保存', fields=['angle_exposures'])
+    targets[0]['line_ids'].append(line_id)
+
+
+def apply_line_input(
+    lines: list[dict[str, Any]], line_id: str | None, value: SpectralLineInput,
+) -> tuple[str, str, dict[str, Any]]:
+    """Apply one editor input in memory. The caller validates the final method and owns the transaction."""
+    if line_id is None:
+        if value.line_type == "baseline":
+            raise MethodDomainError(
+                "reference_baseline_exists", "参考基线由方法条件维护，不能重复新增", fields=["line_type"]
+            )
+        if len(lines) >= MAX_LINE_COUNT:
+            raise MethodDomainError("line_limit_exceeded", "每个方法最多保存 300 条谱线", fields=["lines"])
+        line = value.model_dump(mode="json")
+        line.update(id=uuid.uuid4().hex, order=len(lines), reference_baseline=False)
+        if line["actual_wavelength_nm"] is None:
+            line["actual_wavelength_nm"] = line["wavelength_nm"]
+        lines.append(line)
+        return "spectral_line.create", line["id"], {"line_type": line["line_type"], "wavelength_nm": line["wavelength_nm"]}
+
+    index = next((index for index, line in enumerate(lines) if line.get("id") == line_id), None)
+    if line_id == REFERENCE_BASELINE_ID or value.line_type == "baseline" or (
+        index is not None and lines[index].get("line_type") == "baseline"
+    ):
+        raise MethodDomainError(
+            "reference_baseline_readonly", "参考基线请在方法条件中维护", fields=["line_type"], status_code=409
+        )
+    if index is None:
+        raise MethodDomainError("spectral_line_not_found", "谱线不存在", status_code=404)
+    previous = lines[index]
+    replacement = value.model_dump(mode="json")
+    previous_points = {point["name"]: point for point in previous.get("standard_points", [])}
+    kept_names = {point["name"] for point in replacement["standard_points"]}
+    removed = [old for name, old in previous_points.items() if name not in kept_names]
+    old_unit, new_unit = previous.get("unit", ""), replacement.get("unit", "")
+    compatible = old_unit == new_unit or old_unit in UNIT_POWERS and new_unit in UNIT_POWERS
+    for point in replacement["standard_points"]:
+        old = previous_points.get(point["name"])
+        # 改名时编辑器会原样带回旧强度。只追溯已消失的旧点，保留新录入的强度。
+        sources = [old] if old else [
+            candidate for candidate in removed
+            if candidate.get("original_intensity") == point["original_intensity"]
+            and candidate.get("adjusted_intensity") == point["adjusted_intensity"]
+        ]
+        if sources and not any(compatible and abs(
+            float(source["value"]) * unit_scale(old_unit) - float(point["value"]) * unit_scale(new_unit)
+        ) <= STANDARD_VALUE_TOLERANCE for source in sources):
+            point.update(original_intensity=None, adjusted_intensity=None, intensity_valid=False)
+    replacement.update(id=line_id, order=previous["order"], reference_baseline=False)
+    if replacement["actual_wavelength_nm"] is None:
+        replacement["actual_wavelength_nm"] = replacement["wavelength_nm"]
+    lines[index] = replacement
+    action = "spectral_line.toggle" if previous.get("enabled") != replacement.get("enabled") else "spectral_line.update"
+    return action, line_id, {"enabled": replacement["enabled"], "wavelength_nm": replacement["wavelength_nm"]}

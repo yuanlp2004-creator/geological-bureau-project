@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
 from ..legacy_migration import LegacyMigrationError, LegacyMigrationService
-from ..methods import _json
+from ...serialization import stable_json as _json
 from .parsing import SpectrumParser
+from .queries import SpectrumSources
 from .reader import SpectrumAccessReader
 from .records import _run_dict
 from .staging import SpectrumStaging
@@ -51,7 +52,7 @@ class SpectrumMigrationService:
     @staticmethod
     def source_record(connection, identifier: int) -> dict[str, Any]:
         """Public immutable source snapshot for downstream read-only adaptation."""
-        row = connection.execute("SELECT * FROM spectrum_bands WHERE id=?", (identifier,)).fetchone()
+        row = SpectrumSources(connection).get(identifier)
         if row is None:
             raise LegacyMigrationError("spectrum_record_not_found", "旧谱记录不存在")
         return dict(row)

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from copy import deepcopy
 from typing import Any
+
+from ...serialization import stable_json as _json
 from ...schemas.methods import MethodCondition
 from .errors import MethodDomainError
 
@@ -17,10 +18,6 @@ METHOD_NAME_INVALID = set(r"\/:*?<>|")
 
 # 未带曝光模式的既有快照继续采用原解释；只有新建或明确编辑才写入模式。
 DEFAULT_CONDITIONS = MethodCondition().model_dump(mode="json", exclude_none=True)
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _condition_patch(value: MethodCondition | dict[str, Any] | None) -> dict[str, Any]:

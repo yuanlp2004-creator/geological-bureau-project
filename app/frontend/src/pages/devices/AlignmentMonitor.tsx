@@ -8,7 +8,6 @@ import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { zoomMenuItems } from '../../components/spectrumMenu'
 import { physicalPointPixels, screenPixelWidth, ScreenWidthContext } from '../../components/screenCalibration'
 import { alignmentStats, alignmentXRange, alignmentYRange, initialAlignmentViews, resetAlignmentView, type AlignmentView } from './alignmentView'
-import './alignment-monitor.css'
 
 const EMPTY: number[] = []
 const SURFACE = { left: 0, top: 0, width: 513, height: 128, viewWidth: 513, viewHeight: 128 }

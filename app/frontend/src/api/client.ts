@@ -1,6 +1,11 @@
 /** Shared HTTP transport, desktop retry and API error conversion. */
 import { desktopRuntime } from '../platform/runtime'
 
+// Open wire models accept extensions. Keep their named fields for Omit and 'in' narrowing.
+export type DeclaredFields<T> = {
+  [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K]
+}
+
 export type ApiFieldIssue = { field: string; code?: string; message?: string }
 
 export class ApiError extends Error {

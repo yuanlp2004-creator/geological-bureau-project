@@ -72,7 +72,10 @@ export async function checkMethodSave(page, fixture, result, output) {
   assert.equal(oldWrites, 0)
   page.off('request', writes)
   await host.getByRole('button', { name: '使用方法', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.method-context-status .current-chip'))
+  await page.waitForFunction(id => {
+    const choice = document.querySelector('select[aria-label="选择编辑方法"]')?.selectedOptions[0]
+    return choice?.value === String(id) && choice.textContent.includes('· 当前运行')
+  }, id)
   assert.equal((await call(page, '/api/v1/methods/current')).method_id, id)
   const original = saved.published_version
   const task = await call(page, '/api/v1/acquisitions/tasks', { method_id: id, method_version: original.version })
@@ -324,4 +327,73 @@ export async function checkMethodSave(page, fixture, result, output) {
   await page.getByTestId('workspace').waitFor()
   await navigate(page, entry.group, entry.label, '.methods-page')
   await select(id)
+  await checkMethodReload(page, entry, result.checks)
+}
+
+async function checkMethodReload(page, entry, checks) {
+  const host = page.getByTestId('methods-page')
+  const refresh = host.getByRole('button', { name: '刷新', exact: true })
+  const discard = page.getByRole('alertdialog', { name: '放弃未保存的修改' })
+  const input = host.getByLabel('预激时间 (s)', { exact: true })
+  const original = Number(await input.inputValue())
+  const changed = original === 5 ? '6' : '5'
+  const edit = async () => {
+    await input.fill(changed)
+    await input.press('Tab')
+    await host.getByText('待保存', { exact: true }).waitFor()
+  }
+  const discardAndReload = async () => {
+    await refresh.click()
+    await discard.getByRole('button', { name: '放弃修改', exact: true }).click()
+    await page.waitForFunction(() => !document.querySelector('.method-actions button.primary-button')?.disabled)
+  }
+  await edit()
+  await page.route('**/api/v1/methods', route => route.fulfill({
+    status: 422, json: { detail: { code: 'reload_refused', message: '模拟刷新失败' } }
+  }), { times: 1 })
+  await discardAndReload()
+  await host.locator('.auth-error').first().waitFor()
+  assert.equal(await input.inputValue(), changed)
+  await discardAndReload()
+  await host.locator('.auth-error').first().waitFor({ state: 'hidden' })
+  assert.equal(Number(await input.inputValue()), original)
+  checks.push('刷新失败保留方法草稿，再次确认放弃后才恢复已保存值')
+
+  // Hold the last read from this visit until a new editor has its own draft.
+  const current = '**/api/v1/methods/current'
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const delayed = async route => {
+    const response = await route.fetch()
+    await gate
+    await route.fulfill({ response, json: {
+      ...await response.json(), method_id: null, title: '过期方法', referenced_version: null
+    } })
+  }
+  await page.route(current, delayed, { times: 1 })
+  try {
+    const pending = page.waitForRequest(current)
+    await refresh.click()
+    const request = await pending
+    await page.locator('[data-navigation-group="workspace"]').click()
+    await host.waitFor({ state: 'detached' })
+    await navigate(page, entry.group, entry.label, '.methods-page')
+    await edit()
+    const title = page.locator('.topbar .workspace-method')
+    const currentTitle = await title.textContent()
+    const returned = page.waitForResponse(response => response.request() === request)
+    release()
+    await (await returned).finished()
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    assert.equal(await title.textContent(), currentTitle)
+    assert.equal(await input.inputValue(), changed)
+    assert.equal(await host.getByLabel('选择编辑方法').evaluate(select =>
+      select.selectedOptions[0].textContent.includes('· 当前运行')), true)
+    checks.push('离开方法页后迟到的当前方法响应不会覆盖新页面的运行方法和编辑内容')
+  } finally {
+    release()
+    await page.unroute(current, delayed)
+  }
+  await discardAndReload()
+  assert.equal(Number(await input.inputValue()), original)
 }

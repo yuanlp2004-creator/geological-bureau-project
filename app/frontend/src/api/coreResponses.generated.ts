@@ -323,6 +323,48 @@ export type AcquisitionTurns = {
   [key: string]: unknown
 }
 
+export type AnalysisCalibrationPosition = {
+  "angle_deg"?: number
+  "ccd_index": number
+  "element": string
+  "found": boolean
+  "line_id": string
+  "line_type": string
+  "measured_point": number
+  "measured_wavelength_nm": number
+  "offset_points"?: number
+  "stored_point": number
+  "stored_wavelength_nm": number
+  "theoretical_point": number
+  "theoretical_wavelength_nm": number
+  "turn_index"?: number
+  [key: string]: unknown
+}
+
+export type AnalysisCalibrationPreview = {
+  "measurement_ready": boolean
+  "method_version_id": number
+  "positions": Array<AnalysisCalibrationPosition>
+  "run_id": number
+  "sample_position": number
+  "save_allowed": boolean
+  "source_key": string
+  [key: string]: unknown
+}
+
+export type AnalysisCalibrationVersion = {
+  "conditions": Record<string, unknown>
+  "content_sha256": string
+  "created_at": string
+  "id": number
+  "legacy_imported"?: boolean
+  "lines"?: Array<MethodStoredLine>
+  "state": "draft" | "published"
+  "validation_errors": Array<MethodValidationIssue>
+  "version": number
+  [key: string]: unknown
+}
+
 export type AnalysisCandidate = {
   "background": number
   "calculation_profile": "legacy_2_0_2" | "modern_v1"
@@ -555,6 +597,12 @@ export type AnalysisCurves = {
   [key: string]: unknown
 }
 
+export type AnalysisFileEntry = {
+  "name": string
+  "repeats": number
+  [key: string]: unknown
+}
+
 export type AnalysisInputSnapshot = {
   "method_content_sha256"?: string
   "method_version_id"?: number
@@ -587,6 +635,16 @@ export type AnalysisInterventionResult = {
 
 export type AnalysisLegacyImportResponse = {
   "sample_ids": Array<number>
+  [key: string]: unknown
+}
+
+export type AnalysisLegacyReference = {
+  "coefficients": [number, number, number]
+  "gap_points": Array<number>
+  "line_id": string
+  "offset_points": number
+  "points_per_ccd": number
+  "theoretical_point": number
   [key: string]: unknown
 }
 
@@ -684,6 +742,11 @@ export type AnalysisMethodOption = {
   "name": string
   "repeat_defaults": AnalysisRepeatDefaults
   "version": number
+  [key: string]: unknown
+}
+
+export type AnalysisNumberFileResponse = {
+  "entries": Array<AnalysisFileEntry>
   [key: string]: unknown
 }
 
@@ -904,6 +967,23 @@ export type AnalysisSampleSource = {
   [key: string]: unknown
 }
 
+export type AnalysisSavedCalibration = {
+  "changed_line_id"?: string | null
+  "created_at": string
+  "current_version": number | null
+  "description": string
+  "id": number
+  "is_current"?: boolean
+  "latest_version": number
+  "name": string
+  "published_version": AnalysisCalibrationVersion | null
+  "status": "active" | "paused" | "deleted"
+  "updated_at": string
+  "version": AnalysisCalibrationVersion
+  "work_type": string
+  [key: string]: unknown
+}
+
 export type AnalysisSnapshotSample = {
   "bands"?: Array<AcquisitionBandSummary>
   "id": number
@@ -912,6 +992,44 @@ export type AnalysisSnapshotSample = {
   "numbered_repeat_index"?: number
   "result_sha256"?: string | null
   "sample_group_position"?: number
+  [key: string]: unknown
+}
+
+export type AnalysisSpectrumBand = {
+  "angle_deg"?: number
+  "ccd_index": number
+  "mean_points": Array<number>
+  "mean_sha256": string
+  "observation_frame_count": number
+  "source_mean_sha256"?: string
+  "turn_index"?: number
+  "wavelengths_nm"?: Array<number | null>
+  [key: string]: unknown
+}
+
+export type AnalysisSpectrumLine = {
+  "angle_deg"?: number
+  "ccd_index": number
+  "element": string
+  "exposure_interval": [number, number] | null
+  "id": string
+  "line_type"?: string | null
+  "point": number
+  "turn_index"?: number
+  "wavelength_nm": number
+  [key: string]: unknown
+}
+
+export type AnalysisSpectrumResponse = {
+  "acquisition_sample_id": number
+  "bands": Array<AnalysisSpectrumBand>
+  "exposure_interval": [number, number] | null
+  "legacy_reference"?: AnalysisLegacyReference
+  "lines": Array<AnalysisSpectrumLine>
+  "run_id": number
+  "sample_name": string
+  "sample_position": number
+  "selected_line_id": string | null
   [key: string]: unknown
 }
 
@@ -937,6 +1055,420 @@ export type CaptureTurnResponse = {
   [key: string]: unknown
 }
 
+export type CoordinateTypeOption = {
+  "label": string
+  "value": "normal" | "logarithmic"
+  [key: string]: unknown
+}
+
+export type DispersionBindingResponse = {
+  "calibration_version_id": number
+  "created_at": string
+  "created_by": number | null
+  "id": number
+  "method_id": number
+  "method_version": number
+  "method_version_id": number
+  [key: string]: unknown
+}
+
+export type DispersionBindingSummary = {
+  "calibration_name": string
+  "calibration_state": "draft" | "published" | "superseded"
+  "calibration_version": number
+  "calibration_version_id": number
+  "created_at": string
+  "created_by": number | null
+  "id": number
+  "method_id": number
+  "method_version": number
+  "method_version_id": number
+  [key: string]: unknown
+}
+
+export type DispersionCalibrationResponse = {
+  "archived"?: boolean
+  "calibration_id": number | null
+  "ccd_layout_id": number
+  "coefficients": Array<number>
+  "created_at": string
+  "display_name"?: string
+  "id": number
+  "inputs_current"?: boolean
+  "legacy_results"?: DispersionLegacyResults | null
+  "name": string
+  "point_count": number
+  "publishable": boolean
+  "residual_limit_points": number
+  "residual_max": number
+  "residual_rms": number
+  "residuals": Array<DispersionResidual>
+  "source_task_id": number | null
+  "state": "draft" | "published" | "superseded"
+  "version": number
+  "wavelength_max": number
+  "wavelength_min": number
+  [key: string]: unknown
+}
+
+export type DispersionCoordinateResponse = {
+  "ccd_index": number
+  "point_index": number
+  [key: string]: unknown
+}
+
+export type DispersionDefaultsResponse = {
+  "dark_frame_count": number
+  "frame_count": number
+  "pre_excitation_seconds": number
+  "sampling_period_seconds": number
+  [key: string]: unknown
+}
+
+export type DispersionEvent = {
+  "ccds": Array<AcquisitionEventCcd>
+  "correlation_id"?: string
+  "details"?: DispersionEventDetails
+  "event_type"?: string
+  "frame_count"?: number | null
+  "frame_index"?: number | null
+  "message"?: string
+  "occurred_at"?: string
+  "state"?: string
+  [key: string]: unknown
+}
+
+export type DispersionEventDetails = {
+  "byte_length"?: number
+  "ccd_indices"?: Array<number>
+  "frame_size"?: number
+  "headers"?: Array<number>
+  "mirror"?: boolean
+  "seed"?: number
+  "sha256"?: string
+  "simulated_points_sha256"?: string
+  [key: string]: unknown
+}
+
+export type DispersionFrameResponse = {
+  "byte_length": number
+  "captured_at": string
+  "ccd_index": number
+  "frame_index": number
+  "headers": Array<number> | DispersionSourceHeader
+  "id": number
+  "phase": "burn" | "dark"
+  "points": Array<number>
+  "points_count": number
+  "points_sha256": string
+  "sha256": string
+  "task_id": number
+  "virtual_time_ms": number
+  [key: string]: unknown
+}
+
+export type DispersionFrameSummary = {
+  "frame_count": number
+  "last_frame_index": number
+  "phase": "burn" | "dark"
+  [key: string]: unknown
+}
+
+export type DispersionLayoutOption = {
+  "ccd_indices": Array<number>
+  "ccds_per_frame": number
+  "frame_count": number
+  "id": number
+  "name": string
+  "point_width_um": number
+  "points_per_ccd": number
+  "wavelength_max": number
+  "wavelength_min": number
+  [key: string]: unknown
+}
+
+export type DispersionLegacyLine = {
+  "ccd_index": number
+  "line_id": number
+  "measured_step": number | null
+  "point_index": number | null
+  [key: string]: unknown
+}
+
+export type DispersionLegacyResults = {
+  "intercept": number
+  "linear_coefficient": number
+  "maximum_error": number
+  "quadratic_coefficient": number
+  "rows": Array<DispersionStepError>
+  "step_range": [number, number]
+  "wave_per_step": number | null
+  "wavelength_range": [number, number]
+  [key: string]: unknown
+}
+
+export type DispersionLegacySource = {
+  "band_id": number | null
+  "band_name": string
+  "format": "wdt"
+  "id": number
+  "measure_time": string | null
+  "record_index": number
+  "sample_name": string
+  "sample_no": number | null
+  "source_filename": string | null
+  "source_sha256": string
+  [key: string]: unknown
+}
+
+export type DispersionLineDeletion = {
+  "deleted": boolean
+  "id": number
+  [key: string]: unknown
+}
+
+export type DispersionLineResponse = {
+  "adjustment_points": number
+  "ccd_index": number
+  "created_at": string
+  "element": string
+  "expected_position": number | null
+  "id": number
+  "located_position": number | null
+  "position_frame_id": number | null
+  "position_source": string | null
+  "position_state": "pending" | "located" | "saved"
+  "saved_position": number | null
+  "task_id": number
+  "updated_at": string
+  "wavelength_nm": number
+  [key: string]: unknown
+}
+
+export type DispersionLocationError = {
+  "code": string
+  "details": Record<string, unknown>
+  "line_id": number
+  "message": string
+  [key: string]: unknown
+}
+
+export type DispersionLocationsResponse = {
+  "all_succeeded": boolean
+  "errors": Array<DispersionLocationError>
+  "located": Array<DispersionLineResponse>
+  "task_id": number
+  [key: string]: unknown
+}
+
+export type DispersionManagementResponse = {
+  "action": "delete" | "rename" | "archive" | "restore"
+  "id": number
+  [key: string]: unknown
+}
+
+export type DispersionObservationResponse = {
+  "ccd": number
+  "exposure": [number, number]
+  "frame_sha256": Array<string>
+  "label": string
+  "point_width_um": number
+  "points": Array<number>
+  "task_id": number
+  [key: string]: unknown
+}
+
+export type DispersionOptionsResponse = {
+  "calibration_versions": Array<DispersionCalibrationResponse>
+  "ccd_layouts": Array<DispersionLayoutOption>
+  "device_profiles": Array<DispersionProfileOption>
+  "gap_limits_um": [number, number]
+  "legacy_sources": Array<DispersionLegacySource>
+  "preliminary_defaults": DispersionDefaultsResponse
+  "states": Array<"draft" | "pre_excitation" | "burn" | "dark" | "paused" | "stopping" | "completed" | "failed" | "stopped">
+  [key: string]: unknown
+}
+
+export type DispersionProfile = {
+  "id": number
+  "name": string
+  "screen_resolution_px"?: number
+  "screen_width_mm"?: number
+  "transport": string
+  [key: string]: unknown
+}
+
+export type DispersionProfileOption = {
+  "ccd_indices": Array<number>
+  "ccds_per_frame": number
+  "frame_count": number
+  "id": number
+  "name": string
+  "points_per_ccd": number
+  "screen_resolution_px"?: number
+  "screen_width_mm"?: number
+  "transport": string
+  [key: string]: unknown
+}
+
+export type DispersionResidual = {
+  "ccd_index": number
+  "element": string
+  "line_id": number
+  "measured_position": number
+  "predicted_position": number
+  "residual_points": number
+  "wavelength_nm": number
+  [key: string]: unknown
+}
+
+export type DispersionSourceHeader = {
+  "source_frame_index"?: number
+  "source_record_id"?: number
+  [key: string]: unknown
+}
+
+export type DispersionStepError = {
+  "ccd_index": number
+  "element": string
+  "line_id": number
+  "measured_position": number
+  "predicted_position": number
+  "residual_points": number
+  "step_error": number
+  "wavelength_nm": number
+  [key: string]: unknown
+}
+
+export type DispersionTaskLayout = {
+  "ccd_indices": Array<number>
+  "ccds_per_frame": number
+  "frame_count": number
+  "gap_points": Array<number>
+  "id": number
+  "name": string
+  "point_width_um": number
+  "points_per_ccd": number
+  [key: string]: unknown
+}
+
+export type DispersionTaskResponse = {
+  "active_capture_id"?: number
+  "adapter_session_id": string | null
+  "burn_frames_captured": number
+  "calibrations": Array<DispersionCalibrationResponse>
+  "capture_turn"?: CaptureTurnResponse
+  "capture_turns"?: Array<DispersionTurnPage>
+  "ccd_indices": Array<number>
+  "ccd_layout_id": number
+  "condition": Record<string, unknown>
+  "created_at": string
+  "dark_frame_count": number
+  "dark_frames_captured": number
+  "device_profile_id": number
+  "failure_code": string | null
+  "failure_message": string | null
+  "frame_count": number
+  "frame_summary": Array<DispersionFrameSummary>
+  "id": number
+  "last_event": DispersionEvent | null
+  "last_frame_index": number | null
+  "layout": DispersionTaskLayout
+  "legacy_lines"?: Array<DispersionLegacyLine>
+  "lines": Array<DispersionLineResponse>
+  "method_id": number | null
+  "method_version": number | null
+  "name": string
+  "paused_from": string | null
+  "position_controlled"?: boolean
+  "positioning"?: boolean
+  "pre_excitation_seconds": number
+  "profile": DispersionProfile
+  "residual_limit_points": number
+  "sampling_period_seconds": number
+  "status": "draft" | "pre_excitation" | "burn" | "dark" | "paused" | "stopping" | "completed" | "failed" | "stopped"
+  "stop_confirmed"?: boolean
+  "updated_at": string
+  [key: string]: unknown
+}
+
+export type DispersionTurnPage = {
+  "angle_deg": number
+  "id": number
+  "status": "draft" | "pre_excitation" | "burn" | "dark" | "paused" | "stopping" | "completed" | "failed" | "stopped"
+  "turn_index": number
+  [key: string]: unknown
+}
+
+export type FitModeOption = {
+  "label": string
+  "value": "linear" | "quadratic" | "cubic" | "spline"
+  [key: string]: unknown
+}
+
+export type FullTimeIgnition = {
+  "burn_count"?: number
+  "burn_cyc"?: number | null
+  "dark_count"?: number
+  "dark_cyc"?: number | null
+  "pre_burn"?: number | null
+  "present"?: boolean
+  "source_table"?: string | null
+  [key: string]: unknown
+}
+
+export type ImportedSampleQueueResponse = {
+  "created_at": string
+  "created_by": number | null
+  "expanded_bands": number
+  "id": number
+  "items": Array<SampleQueueItemResponse>
+  "name": string
+  "name_length": 10 | 12 | 20
+  "record_count": number
+  "source_sha256": string
+  "status": "draft" | "ready" | "completed"
+  "updated_at": string
+  [key: string]: unknown
+}
+
+export type InternalStandardModeOption = {
+  "label": string
+  "value": "none" | "background" | "line"
+  [key: string]: unknown
+}
+
+export type IntervalFrame = {
+  "adc": Array<number>
+  "frame_index": number
+  "sha256": string
+  [key: string]: unknown
+}
+
+export type IntervalMean = {
+  "sha256": string
+  "values": Array<number>
+  [key: string]: unknown
+}
+
+export type LegacyMethodTimestamp = {
+  "value"?: string
+  [key: string]: unknown
+}
+
+export type LineDetectabilityResponse = {
+  "angle_deg"?: unknown
+  "angle_slot"?: number | null
+  "ccd_index"?: number
+  "ccd_label"?: string
+  "detectable": boolean
+  "frame_index"?: number
+  "message": string
+  "point_index"?: number
+  "reason_code": string
+  [key: string]: unknown
+}
+
 export type MeasurementAnchor = {
   "ccd_index": number
   "measured_point": number
@@ -954,12 +1486,772 @@ export type MeasurementCalibrationResponse = {
   "sample_position": number
 }
 
+export type MethodCcdRange = {
+  "ccd_index": number
+  "safe_end_nm": number
+  "safe_start_nm": number
+  "wavelength_end_nm": number
+  "wavelength_start_nm": number
+  [key: string]: unknown
+}
+
+export type MethodCurrentResponse = {
+  "action_state": string
+  "actions": Record<string, boolean>
+  "method": MethodResponse | null
+  "method_id": number | null
+  "referenced_version": MethodVersion | null
+  "status": "active" | "paused" | "deleted" | null
+  "title": string | null
+  "version": number | null
+  "work_type": string | null
+  [key: string]: unknown
+}
+
+export type MethodDeletionResponse = {
+  "deleted": boolean
+  "id": number
+  [key: string]: unknown
+}
+
+export type MethodDetectedLine = {
+  "coordinate_type"?: "normal" | "logarithmic"
+  "critical_band"?: boolean
+  "detectability": LineDetectabilityResponse
+  "element"?: string
+  "enabled"?: boolean
+  "exposure_end_frame"?: number | null
+  "exposure_start_frame"?: number | null
+  "fit_mode"?: "linear" | "quadratic" | "cubic" | "spline"
+  "id"?: string
+  "internal_standard_mode"?: "none" | "background" | "line"
+  "line_type"?: "baseline" | "analysis" | "internal_standard" | "positioning"
+  "order": number
+  "peak_mode"?: "max_single_point" | "gaussian"
+  "priority"?: number
+  "reference_baseline": boolean
+  [key: string]: unknown
+}
+
+export type MethodDispersionOption = {
+  "ccd_layout_id": number
+  "ccd_ranges": Array<MethodCcdRange>
+  "enabled": boolean
+  "id": number
+  "name": string
+  "wavelength_max": number
+  "wavelength_min": number
+  [key: string]: unknown
+}
+
+export type MethodLayoutOption = {
+  "allow_drift_um": number
+  "ccd_indices": Array<number>
+  "ccd_labels": Array<string>
+  "ccds_per_frame": number
+  "frame_count": number
+  "id": number
+  "name": string
+  "point_width_um": number
+  "points_per_ccd": number
+  [key: string]: unknown
+}
+
+export type MethodLineCollectionResponse = {
+  "exposure_mode": "simple_mean" | "line_interval"
+  "frame_count": unknown
+  "lines": Array<MethodDetectedLine>
+  "method_id": number
+  "state": "draft" | "published"
+  "version": number
+  [key: string]: unknown
+}
+
+export type MethodOffsetResponse = {
+  "ccd_index": number
+  "point_delta": number
+  "wavelength_delta_nm": number
+  [key: string]: unknown
+}
+
+export type MethodOptionsResponse = {
+  "ccd_layouts": Array<MethodLayoutOption>
+  "dark_round_time_seconds": number
+  "dispersion_calibrations": Array<MethodDispersionOption>
+  "limits": Record<string, Array<number> | number>
+  "storage_modes": Array<MethodStorageMode>
+  [key: string]: unknown
+}
+
+export type MethodResponse = {
+  "changed_line_id": string | null
+  "created_at": string
+  "current_version": number | null
+  "description": string
+  "id": number
+  "is_current": boolean
+  "latest_version": number | null
+  "name": string
+  "published_version": MethodVersion | null
+  "status": "active" | "paused" | "deleted"
+  "updated_at": string
+  "version": MethodVersion | null
+  "work_type": string
+  [key: string]: unknown
+}
+
+export type MethodStorageMode = {
+  "label": string
+  "value": "averaged" | "full_interval"
+  [key: string]: unknown
+}
+
+export type MethodStoredLine = {
+  "order": number
+  "reference_baseline": boolean
+  [key: string]: unknown
+}
+
+export type MethodValidationIssue = {
+  "code": string
+  "field": string
+  "message": string
+  [key: string]: unknown
+}
+
+export type MethodVersion = {
+  "conditions": Record<string, unknown>
+  "content_sha256": string
+  "created_at": string
+  "id": number
+  "legacy_imported": boolean
+  "lines": Array<MethodStoredLine>
+  "state": "draft" | "published"
+  "validation_errors": Array<MethodValidationIssue>
+  "version": number
+  [key: string]: unknown
+}
+
+export type PeakModeOption = {
+  "label": string
+  "value": "max_single_point" | "gaussian"
+  [key: string]: unknown
+}
+
+export type PostProcessingConversion = {
+  "id": string
+  "input_sha256": string
+  "report": Record<string, unknown>
+  "sample_ids": Array<number>
+  "source_hashes": Array<string>
+  "source_record_ids": Array<string>
+  "status": "converted" | "failed"
+  "task_ids": Array<number>
+  [key: string]: unknown
+}
+
+export type PostProcessingConversions = {
+  "runs": Array<PostProcessingConversion>
+  [key: string]: unknown
+}
+
+export type PostProcessingExport = {
+  "byte_length": number
+  "content_sha256": string
+  "id": string
+  "input_sha256": string
+  "path": string
+  "report": Record<string, unknown>
+  "status": "completed"
+  [key: string]: unknown
+}
+
+export type PostProcessingExportHistory = {
+  "byte_length": number
+  "content_sha256": string | null
+  "id": string
+  "input_sha256": string
+  "path": string | null
+  "report": Record<string, unknown>
+  "status": "completed" | "failed"
+  [key: string]: unknown
+}
+
+export type PostProcessingExports = {
+  "exports": Array<PostProcessingExportHistory>
+  [key: string]: unknown
+}
+
+export type PostProcessingInterval = {
+  "ccd": number
+  "end_frame": number
+  "format": "edt" | "cmt"
+  "frame_count": number
+  "frames": Array<IntervalFrame>
+  "id": string
+  "mean": IntervalMean
+  "measure_time": string | null
+  "phase": string
+  "points_per_ccd": number
+  "source_sha256": string
+  "start_frame": number
+  [key: string]: unknown
+}
+
+export type PostProcessingRecalculation = {
+  "id": string
+  "input_sha256": string
+  "report": Record<string, unknown>
+  "result": RecalculationResult
+  "result_sha256"?: string | null
+  "status": "completed" | "blocked" | "failed"
+  [key: string]: unknown
+}
+
+export type PostProcessingRecalculationOptions = {
+  "curve_snapshots": Array<RecalculationCurveOption>
+  "methods": Array<RecalculationMethod>
+  "sources": Array<RecalculationSource>
+  [key: string]: unknown
+}
+
+export type PostProcessingRecalculations = {
+  "runs": Array<PostProcessingRecalculation>
+  [key: string]: unknown
+}
+
+export type PostProcessingRecord = {
+  "band_name": string | null
+  "ccd_count": number
+  "ccd_indices": Array<number>
+  "details": Record<string, unknown>
+  "format": "edt" | "cmt"
+  "frame_count": number
+  "id": string
+  "ignition": FullTimeIgnition
+  "kind": "raw"
+  "layout": Record<string, unknown>
+  "measure_time": string | null
+  "points_per_ccd": number
+  "record_index": number
+  "sample_name": string | null
+  "sample_no": number | null
+  "source_sha256": string
+  [key: string]: unknown
+}
+
+export type PostProcessingRecords = {
+  "records": Array<PostProcessingRecord>
+  [key: string]: unknown
+}
+
+export type RecalculatedLine = {
+  "calculated_value": number
+  "curve_snapshot_id": number
+  "curve_variant_sha256"?: string
+  "line_id": string
+  "quantitative_signal": number
+  "sample_name": string
+  [key: string]: unknown
+}
+
+export type RecalculatedSource = {
+  "analysis_run_id"?: number | null
+  "id": string
+  "lines": Array<RecalculatedLine>
+  "source_sha256": string | null
+  "status": "partial" | "recalculated"
+  [key: string]: unknown
+}
+
+export type RecalculationCurveDetail = {
+  "decimal_places": number
+  "element": string
+  "line_id": string
+  "snapshot": AnalysisCurveSnapshot
+  "unit": string
+  "wavelength_nm": number
+  [key: string]: unknown
+}
+
+export type RecalculationCurveOption = {
+  "calculation_profile": "legacy_2_0_2" | "modern_v1"
+  "coordinate_type": "normal" | "logarithmic"
+  "element"?: string
+  "fit_mode": "linear" | "quadratic" | "cubic" | "spline"
+  "id": number
+  "line_id": string
+  "method_name": string
+  "method_version": number
+  "method_version_id": number
+  "result_sha256": string
+  "wavelength_nm"?: number
+  [key: string]: unknown
+}
+
+export type RecalculationCurveVariant = {
+  "coordinate_type": "normal" | "logarithmic"
+  "fit": Record<string, unknown>
+  "fit_mode": "linear" | "quadratic" | "cubic" | "spline"
+  "line_id": string
+  "points": Array<AnalysisCurvePoint>
+  "result_sha256": string
+  [key: string]: unknown
+}
+
+export type RecalculationIssue = {
+  "code": string
+  "id": string
+  "message"?: string
+  [key: string]: unknown
+}
+
+export type RecalculationMethod = {
+  "legacy_modified_at": LegacyMethodTimestamp | string | null
+  "method_id": number
+  "method_version_id": number
+  "name": string
+  "version": number
+  [key: string]: unknown
+}
+
+export type RecalculationResult = {
+  "blocked"?: Array<RecalculationIssue>
+  "calculation_profile"?: "legacy_2_0_2" | "modern_v1"
+  "curve_snapshot_ids"?: Array<number>
+  "curve_variants"?: Record<string, RecalculationCurveVariant>
+  "discarded_sources"?: Array<string>
+  "method_version_id"?: number
+  "retained_analysis_run_ids"?: Array<number>
+  "sources"?: Array<RecalculatedSource>
+  [key: string]: unknown
+}
+
+export type RecalculationSource = {
+  "format"?: string
+  "id": string
+  "kind": "result" | "sample"
+  "label": string
+  "measure_time": string | null
+  "method_id"?: number | null
+  "method_match_status"?: string | null
+  "method_version_id"?: number | null
+  "repeat_index"?: number
+  "source_sha256": string | null
+  "task_id"?: number
+  [key: string]: unknown
+}
+
+export type SampleQueueItemResponse = {
+  "created_at": string
+  "expanded_bands": number
+  "id": number
+  "position": number
+  "post_name": string | null
+  "pre_name": string
+  "queue_id": number
+  "repeats": number
+  "source_name": string
+  "spectrum_hash": string | null
+  "updated_at": string
+  [key: string]: unknown
+}
+
+export type SampleQueueResponse = {
+  "created_at": string
+  "created_by": number | null
+  "expanded_bands": number
+  "id": number
+  "items": Array<SampleQueueItemResponse>
+  "name": string
+  "name_length": 10 | 12 | 20
+  "record_count": number
+  "source_sha256": string | null
+  "status": "draft" | "ready" | "completed"
+  "updated_at": string
+  [key: string]: unknown
+}
+
+export type SpectralLineOptionsResponse = {
+  "coordinate_types": Array<CoordinateTypeOption>
+  "element_symbols": Array<string>
+  "fit_modes": Array<FitModeOption>
+  "internal_standard_modes": Array<InternalStandardModeOption>
+  "limits": Record<string, Array<number> | number>
+  "line_types": Array<SpectralLineTypeOption>
+  "peak_modes": Array<PeakModeOption>
+  [key: string]: unknown
+}
+
+export type SpectralLineTypeOption = {
+  "label": string
+  "value": "baseline" | "analysis" | "internal_standard" | "positioning"
+  [key: string]: unknown
+}
+
+export type SpectrumCalibrationPosition = {
+  "ccd": number | null
+  "element": string
+  "id": string
+  "offset_points": number | null
+  "point": number | null
+  "reference": boolean
+  "reference_shift": number | null
+  "wavelength_nm": number | null
+  [key: string]: unknown
+}
+
+export type SpectrumCalibrationResponse = {
+  "positions": Array<SpectrumCalibrationPosition>
+  [key: string]: unknown
+}
+
+export type SpectrumCcd = {
+  "index": number
+  "points": Array<SpectrumPoint>
+  "position": number
+  [key: string]: unknown
+}
+
+export type SpectrumConcentrationPreview = {
+  "method_name": string
+  "method_notice"?: string
+  "method_version": number
+  "rows": Array<SpectrumConcentrationRow>
+  [key: string]: unknown
+}
+
+export type SpectrumConcentrationRow = {
+  "ccd_index": number | null
+  "code": string | null
+  "concentration": number | null
+  "content_status"?: "below" | "within" | "above" | null
+  "curve_source": "published" | "method_standards" | null
+  "decimal_places": number
+  "element": string
+  "expected_point_index": number | null
+  "line_id": string
+  "message": string | null
+  "peak_found": boolean | null
+  "point_index": number | null
+  "quantitative_signal"?: number | null
+  "range_label"?: string
+  "range_limited"?: boolean
+  "range_max"?: number
+  "range_min"?: number
+  "range_status"?: "below" | "within" | "above"
+  "raw_intensity": number | null
+  "unit": string
+  "wavelength_nm": number
+  [key: string]: unknown
+}
+
+export type SpectrumDisplayProfile = {
+  "id": number
+  "name": string
+  "screen_resolution_px": number
+  "screen_width_mm": number
+  [key: string]: unknown
+}
+
+export type SpectrumExposure = {
+  "count": number
+  "end": number
+  "start": number
+  [key: string]: unknown
+}
+
+export type SpectrumFileSummary = {
+  "format": string
+  "id": string
+  "key": string
+  "kind": "raw" | "result" | "sample"
+  "record_count": number
+  "source_filename": string | null
+  "source_sha256": string
+  "task_id": number | null
+  "task_kind": "sample" | "evaporation" | null
+  "task_name": string | null
+  [key: string]: unknown
+}
+
+export type SpectrumFrameDetail = {
+  "ccd": SpectrumCcd
+  "frame_count": number
+  "index": number
+  "phase": string
+  [key: string]: unknown
+}
+
+export type SpectrumIntegration = {
+  "integration": number
+  "phase": "burn" | "dark"
+  "value": number
+  [key: string]: unknown
+}
+
+export type SpectrumObservationLine = {
+  "ccd_index": number | null
+  "element": string
+  "exposure_end_frame"?: number | null
+  "exposure_start_frame"?: number | null
+  "id": string
+  "line_type"?: string | null
+  "point_index": number | null
+  "theoretical_wavelength_nm"?: number
+  "wavelength_nm": number
+  [key: string]: unknown
+}
+
+export type SpectrumPoint = {
+  "adc"?: number
+  "back"?: number
+  "peak"?: number
+  "point_index": number
+  "repeat_index"?: number | null
+  "sample_index"?: number | null
+  "sample_name"?: string | null
+  "step"?: number
+  "value"?: number
+  "wavelength_nm"?: number | null
+  "x"?: number
+  [key: string]: unknown
+}
+
+export type SpectrumPointCopy = {
+  "sha256": string
+  "text": string
+  [key: string]: unknown
+}
+
+export type SpectrumPointDetails = {
+  "burn_count": number
+  "burn_cycle_seconds": number | null
+  "ccd_index": number
+  "dark_count": number
+  "dark_cycle_seconds": number | null
+  "point_index": number
+  "pre_excitation_seconds": number | null
+  "record_id": string
+  "rows": Array<SpectrumIntegration>
+  "sample_name": string
+  "sha256": string
+  "source_sha256": string
+  "wavelength_nm": number | null
+  [key: string]: unknown
+}
+
+export type SpectrumPointFrames = {
+  "burn_count": number
+  "burn_cycle_seconds": number | null
+  "ccd_index": number
+  "dark_count": number
+  "dark_cycle_seconds": number | null
+  "frames_base64": string
+  "point_count": number
+  "pre_excitation_seconds": number | null
+  "record_id": string
+  "sample_name": string
+  "source_sha256": string
+  "wavelengths_nm"?: Array<number | null>
+  [key: string]: unknown
+}
+
+export type SpectrumPrintResponse = {
+  "status": "ready"
+  "visible_range": SpectrumVisibleRange
+  [key: string]: unknown
+}
+
+export type SpectrumRecordResponse = {
+  "angle_deg"?: number | null
+  "bad_frame_indices"?: Array<Record<string, unknown>>
+  "band_count"?: number
+  "band_id"?: number | null
+  "band_name"?: string | null
+  "ccd"?: SpectrumCcd
+  "coordinate_system"?: string
+  "exposure_segment"?: SpectrumExposure | null
+  "exposure_segments"?: Array<Record<string, number>>
+  "format": string
+  "frame_detail"?: SpectrumFrameDetail | null
+  "id": string
+  "ignition"?: Record<string, unknown>
+  "intensity_mode"?: "stored" | "legacy_2_0_2"
+  "kind": "raw" | "result" | "sample"
+  "layout"?: Record<string, unknown>
+  "line"?: SpectrumResultLine
+  "line_count"?: number
+  "matrix_kind"?: string | null
+  "matrix_order"?: string | null
+  "measure_time": string | null
+  "method_id"?: number | null
+  "method_notice"?: string
+  "method_version"?: number | null
+  "observation_lines"?: Array<SpectrumObservationLine>
+  "record_index": number
+  "reference_offset_points"?: number
+  "reference_step"?: number | null
+  "repeat_index"?: number
+  "sample_name"?: string | null
+  "sample_names"?: Array<string>
+  "sample_no"?: number | null
+  "sample_reps"?: Array<number>
+  "sample_rows"?: Array<Record<string, unknown>>
+  "source_sha256": string
+  "storage_mode"?: string
+  "task_id"?: number
+  "task_kind"?: "sample" | "evaporation"
+  "task_name"?: string
+  "turn_index"?: number | null
+  [key: string]: unknown
+}
+
+export type SpectrumRecordSummary = {
+  "angle_deg"?: number | null
+  "available"?: Record<string, boolean>
+  "band_count"?: number
+  "band_id"?: number | null
+  "band_name": string | null
+  "burn_count"?: number | null
+  "ccd_count"?: number
+  "coordinate_system"?: string
+  "file_group_key"?: string
+  "file_group_name"?: string
+  "format": string
+  "frame_count"?: number | null
+  "id": string
+  "kind": "raw" | "result" | "sample"
+  "line_count"?: number
+  "matrix_kind"?: string | null
+  "measure_time": string | null
+  "method_id"?: number | null
+  "method_version"?: number | null
+  "points_per_ccd"?: number
+  "record_index": number
+  "repeat_index"?: number
+  "sample_count"?: number
+  "sample_name": string | null
+  "sample_names"?: Array<string>
+  "sample_no"?: number | null
+  "source_sha256": string
+  "storage_mode"?: string
+  "task_id"?: number
+  "task_kind"?: "sample" | "evaporation"
+  "task_name"?: string
+  "turn_bands"?: Array<SpectrumTurnBand>
+  "turn_index"?: number | null
+  [key: string]: unknown
+}
+
+export type SpectrumResultLine = {
+  "index": number
+  "points": Array<SpectrumPoint>
+  [key: string]: unknown
+}
+
+export type SpectrumSampleNumberResponse = {
+  "record_id": string
+  "sample_name": string | null
+  "sample_no": number
+  [key: string]: unknown
+}
+
+export type SpectrumSampleNumbersResponse = {
+  "records": Array<SpectrumSampleNumberResponse>
+  "revision": string
+  [key: string]: unknown
+}
+
+export type SpectrumTurnBand = {
+  "angle_deg": number
+  "ccd_index": number
+  "storage_mode": string
+  "turn_index": number
+  [key: string]: unknown
+}
+
+export type SpectrumVisibleRange = {
+  "x_max": number
+  "x_min": number
+  "y_max": number
+  "y_min": number
+  [key: string]: unknown
+}
+
+export type SpectrumWorkbenchCalibrationResponse = {
+  "positions": Array<SpectrumWorkbenchPosition>
+  [key: string]: unknown
+}
+
+export type SpectrumWorkbenchPosition = {
+  "ccd": number | null
+  "element": string
+  "expected_point": number | null
+  "found": boolean | null
+  "id": string
+  "offset_points": number | null
+  "point": number | null
+  "reference": boolean
+  "reference_shift": number | null
+  "wavelength_nm": number | null
+  [key: string]: unknown
+}
+
 export type CoreResponses = {
+  "DELETE /api/v1/dispersion/tasks/{task_id}/lines/{line_id}": DispersionLineDeletion
+  "DELETE /api/v1/methods/{method_id}": MethodDeletionResponse
+  "DELETE /api/v1/methods/{method_id}/lines/{line_id}": MethodResponse
+  "DELETE /api/v1/sample-queues/{queue_id}/items/{item_id}": SampleQueueResponse
   "GET /api/v1/acquisitions/tasks": Array<AcquisitionTaskResponse>
   "GET /api/v1/acquisitions/tasks/{task_id}": AcquisitionTaskResponse
+  "GET /api/v1/acquisitions/tasks/{task_id}/observation-point-frames": SpectrumPointFrames
   "GET /api/v1/analyses/options": AnalysisOptionsResponse
   "GET /api/v1/analyses/runs": Array<AnalysisRunResponse>
   "GET /api/v1/analyses/runs/{run_id}": AnalysisRunResponse
+  "GET /api/v1/analyses/runs/{run_id}/spectra/{sample_position}": AnalysisSpectrumResponse
+  "GET /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration": AnalysisCalibrationPreview
+  "GET /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/point-details": SpectrumPointDetails | SpectrumPointFrames
+  "GET /api/v1/dispersion/bindings": Array<DispersionBindingSummary>
+  "GET /api/v1/dispersion/calibrations/{calibration_version_id}": DispersionCalibrationResponse
+  "GET /api/v1/dispersion/options": DispersionOptionsResponse
+  "GET /api/v1/dispersion/tasks": Array<DispersionTaskResponse>
+  "GET /api/v1/dispersion/tasks/{task_id}": DispersionTaskResponse
+  "GET /api/v1/dispersion/tasks/{task_id}/coordinate": DispersionCoordinateResponse
+  "GET /api/v1/dispersion/tasks/{task_id}/frames": Array<DispersionFrameResponse>
+  "GET /api/v1/dispersion/tasks/{task_id}/observation-spectrum": DispersionObservationResponse
+  "GET /api/v1/dispersion/tasks/{task_id}/point-details": SpectrumPointDetails | SpectrumPointFrames
+  "GET /api/v1/methods": Array<MethodResponse>
+  "GET /api/v1/methods/current": MethodCurrentResponse
+  "GET /api/v1/methods/options": MethodOptionsResponse
+  "GET /api/v1/methods/{method_id}": MethodResponse
+  "GET /api/v1/methods/{method_id}/lines": MethodLineCollectionResponse
+  "GET /api/v1/methods/{method_id}/versions": Array<MethodVersion>
+  "GET /api/v1/postprocessing/conversions": PostProcessingConversions
+  "GET /api/v1/postprocessing/edt-records": PostProcessingRecords
+  "GET /api/v1/postprocessing/exports": PostProcessingExports
+  "GET /api/v1/postprocessing/raw/{record_id}/interval": PostProcessingInterval
+  "GET /api/v1/postprocessing/recalculation-curves/{snapshot_id}": RecalculationCurveDetail
+  "GET /api/v1/postprocessing/recalculation-options": PostProcessingRecalculationOptions
+  "GET /api/v1/postprocessing/recalculations": PostProcessingRecalculations
+  "GET /api/v1/sample-queues": Array<SampleQueueResponse>
+  "GET /api/v1/sample-queues/current": SampleQueueResponse | null
+  "GET /api/v1/sample-queues/{queue_id}": SampleQueueResponse
+  "GET /api/v1/spectra/display-profiles": Array<SpectrumDisplayProfile>
+  "GET /api/v1/spectra/files": Array<SpectrumFileSummary>
+  "GET /api/v1/spectra/records": Array<SpectrumRecordSummary>
+  "GET /api/v1/spectra/sample-numbers": SpectrumSampleNumbersResponse
+  "GET /api/v1/spectra/{record_id}": SpectrumRecordResponse
+  "GET /api/v1/spectra/{record_id}/calibration": SpectrumCalibrationResponse
+  "GET /api/v1/spectra/{record_id}/concentrations": SpectrumConcentrationPreview
+  "GET /api/v1/spectra/{record_id}/point-details": SpectrumPointDetails | SpectrumPointFrames
+  "GET /api/v1/spectral-lines/options": SpectralLineOptionsResponse
+  "GET /api/v1/workspace/state": MethodCurrentResponse
+  "PATCH /api/v1/dispersion/tasks/{task_id}/gaps/{gap_index}": DispersionTaskResponse
+  "PATCH /api/v1/dispersion/tasks/{task_id}/lines/{line_id}/wavelength": DispersionLineResponse
+  "PATCH /api/v1/methods/{method_id}": MethodResponse
+  "PATCH /api/v1/methods/{method_id}/lines/{line_id}": MethodResponse
+  "PATCH /api/v1/sample-queues/{queue_id}": SampleQueueResponse
   "POST /api/v1/acquisitions/evaporation-sessions": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/sample-sessions": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks": AcquisitionTaskResponse
@@ -986,8 +2278,64 @@ export type CoreResponses = {
   "POST /api/v1/analyses/runs/{run_id}/quality/decisions": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/quality/recalculate": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/results/merge": AnalysisRunResponse
+  "POST /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration": AnalysisSavedCalibration
+  "POST /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/point-details/copy": SpectrumPointCopy
   "POST /api/v1/analyses/runs/{run_id}/start": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/step": AnalysisRunResponse
+  "POST /api/v1/analyses/sample-numbers/read": AnalysisNumberFileResponse
+  "POST /api/v1/dispersion/calibrations/{calibration_id}/manage": DispersionManagementResponse
+  "POST /api/v1/dispersion/calibrations/{calibration_version_id}/bind": DispersionBindingResponse
+  "POST /api/v1/dispersion/calibrations/{calibration_version_id}/publish": DispersionCalibrationResponse
+  "POST /api/v1/dispersion/calibrations/{calibration_version_id}/save": DispersionCalibrationResponse
+  "POST /api/v1/dispersion/capture-sessions": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/calibrations/fit": DispersionCalibrationResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/line-points": DispersionLineResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/lines": DispersionLineResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/lines/locate-all": DispersionLocationsResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/lines/{line_id}/locate": DispersionLineResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/lines/{line_id}/move": DispersionLineResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/lines/{line_id}/position": DispersionLineResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/lines/{line_id}/position/restore": DispersionLineResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/lines/{line_id}/position/save": DispersionLineResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/next-band": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/pause": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/point-details/copy": SpectrumPointCopy
+  "POST /api/v1/dispersion/tasks/{task_id}/positions/{action}": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/preheat": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/resume": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/retest": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/start": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/step": DispersionTaskResponse
+  "POST /api/v1/dispersion/tasks/{task_id}/stop": DispersionTaskResponse
+  "POST /api/v1/methods": MethodResponse
+  "POST /api/v1/methods/current": MethodCurrentResponse
+  "POST /api/v1/methods/reference-offset": MethodOffsetResponse
+  "POST /api/v1/methods/{method_id}/copy": MethodResponse
+  "POST /api/v1/methods/{method_id}/legacy-semantics": MethodResponse
+  "POST /api/v1/methods/{method_id}/lines": MethodResponse
+  "POST /api/v1/methods/{method_id}/lines/detect": LineDetectabilityResponse
+  "POST /api/v1/methods/{method_id}/lines/reorder": MethodResponse
+  "POST /api/v1/methods/{method_id}/open": MethodResponse
+  "POST /api/v1/methods/{method_id}/pause": MethodResponse
+  "POST /api/v1/methods/{method_id}/publish": MethodResponse
+  "POST /api/v1/methods/{method_id}/resume": MethodResponse
+  "POST /api/v1/methods/{method_id}/save": MethodResponse
+  "POST /api/v1/postprocessing/conversions": PostProcessingConversion
+  "POST /api/v1/postprocessing/exports": PostProcessingExport
+  "POST /api/v1/postprocessing/recalculation-curves/{snapshot_id}/fit": RecalculationCurveDetail
+  "POST /api/v1/postprocessing/recalculations": PostProcessingRecalculation
+  "POST /api/v1/sample-queues": SampleQueueResponse
+  "POST /api/v1/sample-queues/import": ImportedSampleQueueResponse
+  "POST /api/v1/sample-queues/{queue_id}/clear": SampleQueueResponse
+  "POST /api/v1/sample-queues/{queue_id}/items/{item_id}/rename": SampleQueueResponse
+  "POST /api/v1/spectra/{record_id}/calibration": SpectrumWorkbenchCalibrationResponse
+  "POST /api/v1/spectra/{record_id}/point-details/copy": SpectrumPointCopy
+  "POST /api/v1/spectra/{record_id}/print": SpectrumPrintResponse
+  "PUT /api/v1/analyses/intensity-output/defaults": AnalysisIntensityDefaultsResponse
+  "PUT /api/v1/dispersion/defaults": DispersionDefaultsResponse
+  "PUT /api/v1/sample-queues/current": SampleQueueResponse | null
+  "PUT /api/v1/spectra/sample-numbers": SpectrumSampleNumbersResponse
 }
 
 export type CoreResponse<Route extends keyof CoreResponses> = CoreResponses[Route]

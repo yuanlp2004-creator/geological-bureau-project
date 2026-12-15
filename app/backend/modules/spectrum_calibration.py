@@ -5,19 +5,20 @@ from functools import cache
 import math
 from typing import NamedTuple
 
+from .calculation_profile import calculation_profile
 from .spectrum_observation import single
+from .wavelength import ccd_left_step, wavelength_to_step
 
 
 def legacy_location(layout, wavelength):
     coefficients = layout.get('ws_cof') or []
     if len(coefficients) < 3:
         return None
-    a, b, c = coefficients[:3]
-    step = (a * wavelength + b) * wavelength + c
+    step = wavelength_to_step(wavelength, coefficients)
     count = layout['points_per_ccd']
     gaps = layout.get('gap_points') or []
     for slot, index in enumerate(layout.get('ccd_indices') or range(layout['ccd_count'])):
-        point = round(step - (index * count + sum(gaps[:index]))) if math.isfinite(step) else -1
+        point = round(step - ccd_left_step(index, count, gaps)) if math.isfinite(step) else -1
         if 0 <= point < count:
             return slot, point
     return None
@@ -28,9 +29,7 @@ def legacy_detector_location(layout, wave, reference_shift=0):
     coefficients = layout.get('ws_cof') or []
     if len(coefficients) < 3:
         return None
-    a, b, c = coefficients[:3]
-    wave = single(wave)
-    step = single(single((a * wave + b) * wave + c) + reference_shift)
+    step = single(single(wavelength_to_step(single(wave), coefficients)) + reference_shift)
     if not math.isfinite(step) or step < 0:
         return None
     count = layout['points_per_ccd']
@@ -83,8 +82,6 @@ class LegacyLineLocator:
 
     @classmethod
     def for_sample(cls, source, conditions, geometry):
-        from .analysis import calculation_profile
-
         # Converted EDT records retain raw:<id> without source_format. Native
         # evaporation output can also have a layout, but has a sample:<id>.
         imported = source.get('source_format') in {'cdt', 'cmt', 'edt'} or str(source.get('source_record_id')).startswith('raw:')

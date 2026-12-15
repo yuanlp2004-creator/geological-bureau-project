@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import sqlite3
+from .lines import canonical_lines
 from .legacy_values import legacy_payload
 from typing import Any
 
@@ -34,8 +35,6 @@ class MethodSnapshot:
     created_at: str
 
     def print_version(self) -> dict[str, Any]:
-        from ..spectral_lines import canonical_lines
-
         conditions = self.payload.get("conditions", {})
         return {
             "id": self.version_id,
@@ -96,6 +95,23 @@ class MethodSnapshotReader:
         state = " AND v.state='published'" if published_only else ""
         row = self._connection.execute(self._SELECT + "WHERE v.id=?" + state, (version_id,)).fetchone()
         return self._snapshot(row) if row is not None else None
+
+    def published_revision(self, method_id: int, version: int | None = None) -> MethodSnapshot | None:
+        """Resolve the exact published version, or the latest published one (never a draft)."""
+        conditions = "WHERE v.method_id=? AND v.state='published'"
+        args = (method_id,)
+        if version is not None:
+            conditions += " AND v.version=?"
+            args += (version,)
+        row = self._connection.execute(
+            self._SELECT + conditions + " ORDER BY v.version DESC LIMIT 1", args
+        ).fetchone()
+        return self._snapshot(row) if row else None
+
+    def current_version(self, method_id: int) -> int | None:
+        """Read the selected revision without falling back to an earlier publication."""
+        row = self._connection.execute("SELECT current_version FROM methods WHERE id=?", (method_id,)).fetchone()
+        return row["current_version"] if row else None
 
     def published(self) -> list[MethodSnapshot]:
         rows = self._connection.execute(

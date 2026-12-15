@@ -8,8 +8,9 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
-from ..methods import MethodService, _json
-from ..methods.legacy_values import restore_imported_exposure
+from ...serialization import stable_json as _json
+from ..import_ledger import ImportLedger
+from ..methods import MethodDomainError, MethodImport, MethodService
 from .errors import LegacyMigrationError
 from .sources import _sha256_json, _source_snapshot
 from .configuration import _decode_ini
@@ -21,8 +22,7 @@ from .records import LegacyRecordDecoder
 class LegacyMigrationService:
     @staticmethod
     def method_evidence(connection, method_id: int, source_sha256: str) -> dict:
-        row = connection.execute("SELECT details_json FROM legacy_import_entities WHERE entity_type='method' AND target_id=? AND source_sha256=? ORDER BY id DESC LIMIT 1", (method_id, source_sha256)).fetchone()
-        return json.loads(row['details_json']).get('evidence', {}) if row else {}
+        return ImportLedger(connection).method_evidence(method_id, source_sha256)
 
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -34,14 +34,7 @@ class LegacyMigrationService:
     def resolve_method_id(self, legacy_id: int) -> int | None:
         """Resolve a legacy method id through the migration service contract."""
         with self.database.read() as db:
-            row = db.execute(
-                (
-                    "SELECT target_id FROM legacy_import_entities WHERE entity_type='method' AND "
-                    "legacy_key=? AND target_id IS NOT NULL ORDER BY id DESC LIMIT 1"
-                ),
-                (str(int(legacy_id)),),
-            ).fetchone()
-            return int(row["target_id"]) if row is not None else None
+            return ImportLedger(db).method_id(legacy_id)
 
     def upgrade_method_semantics(self, method_id: int, actor_user_id: int) -> dict:
         """Re-read the hash-locked original MTD and add missing fields to a new draft."""
@@ -123,8 +116,14 @@ class LegacyMigrationService:
             "already_committed": False,
         }
         now = utc_now()
-        run_id = existing["id"] if existing is not None else str(uuid.uuid4())
         with self.database.write() as db:
+            # The Access read runs outside the lock. Another request may have
+            # staged or committed this fingerprint in the meantime.
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT * FROM legacy_migration_runs WHERE fingerprint=?", (fingerprint,)).fetchone()
+            if existing is not None and existing["status"] == "committed":
+                return {**self._run_dict(existing), "already_committed": True}
+            run_id = existing["id"] if existing is not None else str(uuid.uuid4())
             db.execute(
                 "INSERT INTO legacy_migration_runs(id, fingerprint, status, source_files_json, "
                 "reader_json, staging_json, report_json, error_code, error_message, created_by, "
@@ -161,34 +160,6 @@ class LegacyMigrationService:
             )
             row = db.execute("SELECT * FROM legacy_migration_runs WHERE fingerprint=?", (fingerprint,)).fetchone()
             return {**self._run_dict(row), "already_committed": False}
-
-    @staticmethod
-    def _unique_name(db: Any, table: str, desired: str, fingerprint: str) -> str:
-        if db.execute(f"SELECT 1 FROM {table} WHERE name=? COLLATE NOCASE", (desired,)).fetchone() is None:
-            return desired
-        return f"{desired} · 旧版 {fingerprint[:6]}"
-
-    @staticmethod
-    def _record_entity(
-        db: Any,
-        *,
-        run_id: str,
-        source_sha256: str,
-        entity_type: str,
-        legacy_key: str,
-        target_id: int | None,
-        payload: Any,
-        details: Any,
-        now: str,
-    ) -> None:
-        db.execute(
-            (
-                "INSERT INTO legacy_import_entities(run_id, source_sha256, entity_type, "
-                "legacy_key, target_id, payload_sha256, details_json, created_at) VALUES (?, ?, "
-                "?, ?, ?, ?, ?, ?)"
-            ),
-            (run_id, source_sha256, entity_type, legacy_key, target_id, _sha256_json(payload), _json(details), now),
-        )
 
     def _after_entity_insert(self, _entity_type: str, _legacy_key: str) -> None:
         """Test seam for proving transaction rollback; production intentionally does nothing."""
@@ -234,15 +205,23 @@ class LegacyMigrationService:
         }
         try:
             with self.database.write() as db:
-                if db.execute(
-                    "SELECT 1 FROM legacy_import_entities WHERE source_sha256=? LIMIT 1", (mtd_hash,)
-                ).fetchone():
+                # Source verification can overlap a successful commit. Resolve
+                # this run before applying the cross-run MTD duplicate check.
+                db.execute("BEGIN IMMEDIATE")
+                committed = db.execute(
+                    "SELECT * FROM legacy_migration_runs WHERE id=? AND status='committed'", (run_id,)
+                ).fetchone()
+                if committed is not None:
+                    return {**self._run_dict(committed), "already_committed": True}
+                ledger = ImportLedger(db)
+                if ledger.contains(mtd_hash):
                     raise LegacyMigrationError(
                         "legacy_source_already_imported", "该 MTD 内容已由其他迁移任务导入", status_code=409
                     )
 
+                writer = MethodImport(db, self.methods, fingerprint, now)
                 layout_ids: dict[str, int] = {}
-                calibration_ids: dict[str, int] = {}
+                calibration_ids: dict[str, tuple[int, int]] = {}
                 for dispersion in staging["dispersions"]:
                     geometry = {
                         key: dispersion[key]
@@ -257,32 +236,10 @@ class LegacyMigrationService:
                     }
                     geometry_key = _sha256_json(geometry)
                     if geometry_key not in layout_ids:
-                        layout_name = self._unique_name(
-                            db, "ccd_layouts", f"旧版布局 · {dispersion['name']}", fingerprint
-                        )
-                        cursor = db.execute(
-                            (
-                                "INSERT INTO ccd_layouts(name, frame_count, ccds_per_frame, points_per_ccd, "
-                                "point_width, gap_points_json, ccd_indices_json, wavelength_min, wavelength_max, "
-                                "allow_drift_um, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 160, 800, ?, ?)"
-                            ),
-                            (
-                                layout_name,
-                                dispersion["frame_count"],
-                                dispersion["ccds_per_frame"],
-                                dispersion["points_per_ccd"],
-                                dispersion["point_width"],
-                                _json(dispersion["gap_points"]),
-                                _json(dispersion["ccd_indices"]),
-                                0.0,
-                                now,
-                            ),
-                        )
-                        layout_id = int(cursor.lastrowid)
+                        layout_id, layout_name = writer.layout(f"旧版布局 · {dispersion['name']}", geometry)
                         layout_ids[geometry_key] = layout_id
                         imported["ccd_layouts"].append(layout_id)
-                        self._record_entity(
-                            db,
+                        ledger.record(
                             run_id=run_id,
                             source_sha256=mtd_hash,
                             entity_type="ccd_layout",
@@ -294,20 +251,12 @@ class LegacyMigrationService:
                         )
                         self._after_entity_insert("ccd_layout", geometry_key)
                     layout_id = layout_ids[geometry_key]
-                    calibration_name = self._unique_name(db, "dispersion_calibrations", dispersion["name"], fingerprint)
-                    cursor = db.execute(
-                        (
-                            "INSERT INTO dispersion_calibrations(name, ccd_layout_id, wavelength_min, "
-                            "wavelength_max, coefficients_json, enabled, created_at) VALUES (?, ?, 160, 800, "
-                            "?, 1, ?)"
-                        ),
-                        (calibration_name, layout_id, _json(dispersion["coefficients"]), now),
+                    calibration_id, calibration_name = writer.calibration(
+                        dispersion["name"], layout_id, dispersion["coefficients"]
                     )
-                    calibration_id = int(cursor.lastrowid)
-                    calibration_ids[dispersion["name"]] = calibration_id
+                    calibration_ids[dispersion["name"]] = calibration_id, layout_id
                     imported["dispersion_curves"].append(calibration_id)
-                    self._record_entity(
-                        db,
+                    ledger.record(
                         run_id=run_id,
                         source_sha256=mtd_hash,
                         entity_type="dispersion_calibration",
@@ -321,19 +270,15 @@ class LegacyMigrationService:
 
                 for method in staging["methods"]:
                     desired_name = method["name"]
-                    target_name = self._unique_name(db, "methods", desired_name, fingerprint)
                     conditions = deepcopy(method["conditions"])
                     # Also apply the source-backed rule to tasks staged before this fix.
                     conditions["actual_reference_wavelength_nm"] = self.normalization.reference_wavelength(
                         method["evidence"]["primary"], method["legacy_id"], staging["issues"]
                     )
                     dispersion_name = conditions.pop("legacy_dispersion_name")
-                    calibration_id = calibration_ids[dispersion_name]
-                    calibration_row = db.execute(
-                        "SELECT ccd_layout_id FROM dispersion_calibrations WHERE id=?", (calibration_id,)
-                    ).fetchone()
+                    calibration_id, layout_id = calibration_ids[dispersion_name]
                     conditions["dispersion_calibration_id"] = calibration_id
-                    conditions["ccd_layout_id"] = int(calibration_row[0])
+                    conditions["ccd_layout_id"] = layout_id
                     payload = {
                         "conditions": conditions,
                         "lines": method["lines"],
@@ -346,42 +291,25 @@ class LegacyMigrationService:
                             "evidence_sha256": _sha256_json(method["evidence"]),
                         },
                     }
-                    restore_imported_exposure(payload)
-                    canonical, validation_errors = self.methods._validate_payload(payload, db)
-                    if validation_errors:
+                    try:
+                        published = writer.publish(desired_name, method["description"], payload, actor_user_id)
+                    except MethodDomainError as exc:
                         raise LegacyMigrationError(
-                            "legacy_normalized_method_invalid",
-                            f"旧方法“{desired_name}”转换后未通过当前规则校验",
-                            details={"legacy_id": method["legacy_id"], "validation_errors": validation_errors},
-                        )
-                    cursor = db.execute(
-                        (
-                            "INSERT INTO methods(name, description, work_type, status, current_version, "
-                            "created_at, updated_at) VALUES (?, ?, 'spectral', 'active', 1, ?, ?)"
-                        ),
-                        (target_name, method["description"], now, now),
-                    )
-                    method_id = int(cursor.lastrowid)
-                    db.execute(
-                        (
-                            "INSERT INTO method_versions(method_id, version, state, payload_json, "
-                            "validation_errors_json, created_at, created_by) VALUES (?, 1, 'published', ?, "
-                            "'[]', ?, ?)"
-                        ),
-                        (method_id, _json(canonical), now, actor_user_id),
-                    )
+                            exc.code, exc.message, status_code=exc.status_code,
+                            details={"legacy_id": method["legacy_id"], **exc.details},
+                        ) from exc
+                    method_id = published.method_id
                     imported["methods"].append(method_id)
-                    self._record_entity(
-                        db,
+                    ledger.record(
                         run_id=run_id,
                         source_sha256=mtd_hash,
                         entity_type="method",
                         legacy_key=str(method["legacy_id"]),
                         target_id=method_id,
-                        payload=canonical,
+                        payload=published.payload,
                         details={
                             "legacy_name": desired_name,
-                            "target_name": target_name,
+                            "target_name": published.name,
                             "evidence": method["evidence"],
                         },
                         now=now,
@@ -405,8 +333,7 @@ class LegacyMigrationService:
                     ),
                 )
                 imported["configuration_profile_id"] = int(cursor.lastrowid)
-                self._record_entity(
-                    db,
+                ledger.record(
                     run_id=run_id,
                     source_sha256=fingerprint,
                     entity_type="configuration_profile",
@@ -464,7 +391,8 @@ class LegacyMigrationService:
             message = exc.message if isinstance(exc, LegacyMigrationError) else str(exc)
             with self.database.write() as db:
                 db.execute(
-                    "UPDATE legacy_migration_runs SET status='failed', error_code=?, error_message=?, updated_at=? WHERE id=?",
+                    "UPDATE legacy_migration_runs SET status='failed', error_code=?, error_message=?, updated_at=? "
+                    "WHERE id=? AND status!='committed'",
                     (code, message[:1000], utc_now(), run_id),
                 )
             if isinstance(exc, LegacyMigrationError):

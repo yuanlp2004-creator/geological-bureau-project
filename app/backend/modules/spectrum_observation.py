@@ -5,6 +5,8 @@ import math
 import struct
 from dataclasses import dataclass
 
+from .exposure import LOW_AVERAGE, mean_points
+
 
 class LegacyObservationError(ValueError):
     pass
@@ -34,12 +36,11 @@ class ExposureFrames:
         if not 1 <= start <= end <= len(self.burns):
             raise LegacyObservationError('曝光区间超出已保存燃烧帧')
         burns = self.burns[start - 1:end]
-        return [single(max(0.1, sum(column) / (len(burns) * self.burn_cycle) - self.dark_current(point)))
-                for point, column in enumerate(zip(*burns))]
+        return mean_points(burns, self.darks, self.burn_cycle, self.dark_cycle)
 
     def intensities(self, point, start, end):
         dark = self.dark_current(point)
-        return [single(max(0.1, frame[point] / self.burn_cycle - dark)) for frame in self.burns[start - 1:end]]
+        return [single(max(LOW_AVERAGE, frame[point] / self.burn_cycle - dark)) for frame in self.burns[start - 1:end]]
 
 
 def legacy_exposure_source(record):

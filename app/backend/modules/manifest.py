@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from graphlib import CycleError, TopologicalSorter
 
 
@@ -324,7 +324,7 @@ SPECTRUM_MIGRATION_MANIFEST = ModuleManifest(
     route="/spectrum-migration",
     permissions=("spectrum-migration.read", "spectrum-migration.write"),
     audit_actions=("spectrum_migration.stage", "spectrum_migration.commit"),
-    dependencies=("core", "auth"),
+    dependencies=("core", "auth", "legacy-migration"),
     capabilities=(
         "legacy-source-discovery",
         "legacy-directory-dialog",
@@ -347,7 +347,7 @@ RESULT_MIGRATION_MANIFEST = ModuleManifest(
     route="/result-migration",
     permissions=("result-migration.read", "result-migration.write"),
     audit_actions=("result_migration.stage", "result_migration.commit"),
-    dependencies=("core", "auth"),
+    dependencies=("core", "auth", "legacy-migration"),
     capabilities=(
         "legacy-source-discovery",
         "legacy-directory-dialog",
@@ -370,7 +370,10 @@ SPECTRUM_VIEWER_MANIFEST = ModuleManifest(
     route="/spectra",
     permissions=("spectra.read", "spectra.export"),
     audit_actions=("spectrum.view", "spectrum.export", "spectrum.print", "spectrum.sample_numbers.save"),
-    dependencies=("core", "auth", "spectrum-migration", "result-migration", "acquisition", "methods", "sample-queues"),
+    dependencies=(
+        "core", "auth", "spectrum-migration", "result-migration", "acquisition", "methods",
+        "sample-queues", "analysis", "postprocessing", "devices", "dispersion",
+    ),
     capabilities=(
         "published-spectrum-query",
         "ccd-coordinate-conversion",
@@ -429,7 +432,7 @@ DEVICE_MANIFEST = ModuleManifest(
         "device.debug.stop",
         "device.debug.fault",
     ),
-    dependencies=("core", "auth"),
+    dependencies=("core", "auth", "methods"),
     capabilities=(
         "device-adapter-contract",
         "acq-simulator",
@@ -506,7 +509,7 @@ DISPERSION_MANIFEST = ModuleManifest(
         "dispersion.calibration.restore",
         "dispersion.calibration.delete",
     ),
-    dependencies=("core", "auth", "methods", "devices", "spectrum-migration"),
+    dependencies=("core", "auth", "methods", "devices", "spectrum-migration", "legacy-migration"),
     capabilities=(
         "dispersion-acquisition-state",
         "burn-dark-frame-storage",
@@ -667,7 +670,7 @@ ANALYSIS_MANIFEST = ModuleManifest(
         "analysis.sample_numbers.xlsx_export",
         'analysis.intensity.output',
     ),
-    dependencies=("core", "auth", "methods", "acquisition", "spectrum-migration", "spectrum-viewer"),
+    dependencies=("core", "auth", "methods", "acquisition", "spectrum-migration", "devices", "legacy-migration"),
     capabilities=(
         "reference-correction",
         "line-location",
@@ -729,7 +732,10 @@ POSTPROCESSING_MANIFEST = ModuleManifest(
         'postprocessing.prepared.import',
         'postprocessing.prepared.dispersion',
     ),
-    dependencies=("core", "auth", "spectrum-migration", "result-migration", "methods", "analysis", "acquisition"),
+    dependencies=(
+        "core", "auth", "spectrum-migration", "result-migration", "methods", "analysis", "acquisition",
+        "legacy-migration",
+    ),
     capabilities=(
         "full-interval-view",
         "interval-detail-export",
@@ -773,7 +779,7 @@ REPORTS_MANIFEST = ModuleManifest(
     route="/reports",
     permissions=("reports.read", "reports.write", "reports.export"),
     audit_actions=("report.create", "report.preview", "report.confirm", "report.export"),
-    dependencies=("core", "auth", "analysis", "postprocessing"),
+    dependencies=("core", "auth", "analysis", "result-migration"),
     capabilities=(
         "versioned-report-model",
         'legacy-dat-provenance-report',

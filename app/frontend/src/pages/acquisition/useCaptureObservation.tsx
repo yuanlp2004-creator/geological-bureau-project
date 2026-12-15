@@ -7,6 +7,7 @@ import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { spectralLineMenuGroups } from '../../components/spectrumMenu'
 import type { SpectrumPlotMarker } from '../../components/SpectrumPlot'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
+import { ccdLeftStep, stepToWavelength } from '../../components/wavelength'
 import { CaptureLineBar } from './CaptureLineBar'
 
 type Interval = [number, number]
@@ -60,14 +61,11 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
   const geometry = loaded?.data?.geometry
   const wavelengths = useMemo(() => {
     if (!geometry || geometry.ws_cof.length < 3) return undefined
-    const [a, b, c] = geometry.ws_cof
+    const [a, b] = geometry.ws_cof
     if (!a && !b) return undefined
-    const start = ccd * geometry.points_per_ccd + geometry.gap_points.slice(0, ccd).reduce((sum, gap) => sum + gap, 0)
-    return Array.from({ length: geometry.points_per_ccd }, (_, point) => {
-      const step = start + point - referenceOffset
-      const wave = a ? (Math.sqrt(b * b + 4 * a * (step - c)) - b) / (2 * a) : (step - c) / b
-      return Number.isFinite(wave) ? wave : null
-    })
+    const start = ccdLeftStep(ccd, geometry.points_per_ccd, geometry.gap_points)
+    return Array.from({ length: geometry.points_per_ccd }, (_, point) =>
+      stepToWavelength(start + point - referenceOffset, geometry.ws_cof))
   }, [geometry, ccd, referenceOffset])
   const bandKey = `${viewKey}:${ccd}:${lineId}`
   const followsLine = priorityLine || selection.viewKey === viewKey
@@ -137,7 +135,7 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
       const [a, b, c] = geometry.ws_cof
       const step = (a * wave + b) * wave + c + referenceOffset
       for (const index of ccdIndices) {
-        const leftStep = index * geometry.points_per_ccd + geometry.gap_points.slice(0, index).reduce((left, right) => left + right, 0)
+        const leftStep = ccdLeftStep(index, geometry.points_per_ccd, geometry.gap_points)
         const relative = step - leftStep
         const point = roundHalfEven(relative)
         if (point >= 0 && relative <= count - 1) { target = { ccd: index, point }; break }

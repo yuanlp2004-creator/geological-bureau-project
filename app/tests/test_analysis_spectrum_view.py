@@ -24,9 +24,9 @@ def test_save_calibration_keeps_restored_lines_at_the_stored_position(method_cli
             {'line_id': 'line', 'line_type': 'analysis', 'stored_wavelength_nm': 251.1, 'measured_wavelength_nm': 251.2, 'found': False},
         ]}
 
-    def save(_, positions, __):
+    def save(methods, positions, _):
         captured.append(positions)
-        return {'latest_version': 2}
+        return methods.get(run['method_id'])
 
     from backend.modules.methods.service import MethodService
     monkeypatch.setattr(AnalysisService, 'calibration_preview', preview)
@@ -35,6 +35,8 @@ def test_save_calibration_keeps_restored_lines_at_the_stored_position(method_cli
     assert client.post(url, headers=headers, json={}).status_code >= 400
     saved = client.post(url, headers=headers, json={'measured_line_ids': ['ref']})
     assert saved.is_success, saved.text
+    assert saved.json()['id'] == run['method_id']
+    assert saved.json()['published_version']['id'] == version
     assert [line['measured_wavelength_nm'] for line in captured[0]['positions']] == [250.2, 251.1]
 
 

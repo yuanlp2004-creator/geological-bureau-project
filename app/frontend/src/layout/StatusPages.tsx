@@ -1,25 +1,5 @@
-import { LayoutDashboard, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { AppIcon } from '../components/AppIcon'
-
-function DisabledPage({ item }: { item: { label: string; icon: typeof LayoutDashboard; hint: string } }) {
-  const Icon = item.icon
-  return (
-    <div className="page-content disabled-page">
-      <div className="disabled-illustration">
-        <Icon size={34} />
-      </div>
-      <span className="section-kicker">MODULE NOT ENABLED</span>
-      <h1>{item.label}</h1>
-      <p>{item.hint}。当前步骤只提供导航入口，业务数据和操作会在对应阶段交付。</p>
-      <div className="disabled-track">
-        <span className="track-done" />
-        <span />
-        <span />
-        <span />
-      </div>
-    </div>
-  )
-}
 
 export function StartupScreen({ recovering = false }: { recovering?: boolean }) {
   return (

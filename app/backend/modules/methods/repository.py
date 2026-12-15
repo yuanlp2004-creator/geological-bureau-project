@@ -6,22 +6,19 @@ import hashlib
 import json
 import sqlite3
 from typing import Any
-from ...db import Database, utc_now
-from .values import _json
+from .lines import canonical_lines
+from ...audit import existing_actor_id, record_event
+from ...db import Database
 from .errors import MethodDomainError
 from .geometry import MethodGeometry
+from .catalog import OpticalCatalog
 
 class MethodRepository:
     def __init__(self, database: Database, geometry: MethodGeometry):
         self.database = database
         self.geometry = geometry
 
-    @staticmethod
-    def _valid_actor(db: sqlite3.Connection, actor_user_id: int | None) -> int | None:
-        if actor_user_id is None:
-            return None
-        row = db.execute("SELECT 1 FROM users WHERE id=?", (actor_user_id,)).fetchone()
-        return actor_user_id if row else None
+    _valid_actor = staticmethod(existing_actor_id)
 
     @staticmethod
     def _next_version(db: sqlite3.Connection, method_id: int) -> int:
@@ -54,26 +51,16 @@ class MethodRepository:
 
     @staticmethod
     def _layout(db: sqlite3.Connection, reference: str | int) -> sqlite3.Row | None:
-        if isinstance(reference, int) or (isinstance(reference, str) and reference.isdigit()):
-            return db.execute("SELECT * FROM ccd_layouts WHERE id=?", (int(reference),)).fetchone()
-        return db.execute("SELECT * FROM ccd_layouts WHERE name=?", (str(reference),)).fetchone()
+        return OpticalCatalog(db).layout(reference)
 
     @staticmethod
     def _dispersion(db: sqlite3.Connection, reference: str | int) -> sqlite3.Row | None:
-        if isinstance(reference, int) or (isinstance(reference, str) and reference.isdigit()):
-            return db.execute(
-                "SELECT * FROM dispersion_calibrations WHERE id=? AND enabled=1", (int(reference),)
-            ).fetchone()
-        return db.execute(
-            "SELECT * FROM dispersion_calibrations WHERE name=? AND enabled=1", (str(reference),)
-        ).fetchone()
+        return OpticalCatalog(db).calibration(reference)
 
     @staticmethod
     def _version_dict(row: sqlite3.Row | None, connection=None) -> dict[str, Any] | None:
         if row is None:
             return None
-        from ..spectral_lines import canonical_lines
-
         from .legacy_values import legacy_payload
         payload = legacy_payload(json.loads(row["payload_json"]), connection, row['method_id'])
         conditions = payload.get("conditions", {})
@@ -233,9 +220,5 @@ class MethodRepository:
         target_id: int,
         details: dict[str, Any],
     ) -> None:
-        db.execute(
-            "INSERT INTO audit_events(actor_user_id, action, target_type, target_id, details_json, created_at) "
-            "VALUES (?, ?, 'method', ?, ?, ?)",
-            (actor_user_id, action, target_id, _json(details), utc_now()),
-        )
+        record_event(db, actor_user_id, action, "method", target_id, details)
 

@@ -1,0 +1,24 @@
+.app-shell .about-software-card {
+  max-width: 680px;
+}
+.app-shell .about-software-card h2 {
+  color: var(--ui-text);
+  font-size: 18px;
+  line-height: 1.6;
+}
+.app-shell .about-software-details {
+  margin: 24px 0 0;
+}
+.app-shell .about-software-details > div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 0;
+}
+.app-shell .about-software-details dt {
+  color: var(--ui-muted);
+}
+.app-shell .about-software-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

@@ -2,6 +2,8 @@
 import hashlib
 import json
 from ...db import utc_now
+from ..devices import DeviceProfiles
+from ..methods import OpticalCatalog
 from ..spectrum_migration import SpectrumMigrationService
 from .values import DispersionError, _json
 
@@ -19,15 +21,12 @@ def open_record(service, identifier, actor):
         ignition = json.loads(source['ignition_json'])
         key = hashlib.sha256(_json(geometry).encode()).hexdigest()[:20]
         name = '旧 WDT 布局 ' + key
-        layout = db.execute('SELECT * FROM ccd_layouts WHERE name=?', (name,)).fetchone()
+        catalog = OpticalCatalog(db)
+        layout = catalog.layout(name)
         now = utc_now()
         if layout is None:
-            db.execute('INSERT INTO ccd_layouts(name,frame_count,ccds_per_frame,points_per_ccd,point_width,'
-                       'gap_points_json,ccd_indices_json,created_at) VALUES (?,?,?,?,?,?,?,?)',
-                       (name, geometry['frame_count'], geometry['ccds_per_frame'], geometry['points_per_ccd'],
-                        geometry['point_width'], _json(geometry['gap_points']), _json(geometry['ccd_indices']), now))
-            layout = db.execute('SELECT * FROM ccd_layouts WHERE name=?', (name,)).fetchone()
-        profile = db.execute('SELECT id FROM device_profiles ORDER BY id LIMIT 1').fetchone()
+            layout = catalog.layout(catalog.add_layout(name, geometry, now))
+        profile = DeviceProfiles(db).first_for_import()
         if profile is None:
             raise DispersionError('device_profile_not_found', '缺少色散任务档案')
         count, dark = int(ignition['burn_count']), int(ignition['dark_count'])

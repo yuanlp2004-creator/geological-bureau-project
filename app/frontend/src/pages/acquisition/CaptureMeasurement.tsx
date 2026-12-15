@@ -3,7 +3,6 @@ import type { AcquisitionTask } from '../../api'
 import { request } from '../../api/client'
 import type { SpectrumConcentrationPreview } from '../../api/spectrumViewer'
 import { formatAnalysisValue } from '../../components/analysisUnits'
-import './capture-measurement.css'
 
 type FrameScope = { turn: number; repeat: number; frame: number; ccd: number; last: number }
 type FrameRow = SpectrumConcentrationPreview['rows'][number] & {

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 from ...db import Database, utc_now
+from ..calculation_profile import calculation_profile
 from ..methods import MethodService
 from .errors import AnalysisError
 from .serialization import _json, _sha
@@ -16,10 +16,10 @@ from .quality import QualityService
 from .curves import CurveService
 from .printing import CurvePrintingService
 from .report_inputs import AnalysisReportReader
-from .inputs import AnalysisInputs, calculation_profile
-from .rules import _operational_lines
+from .inputs import AnalysisInputs
+from .legacy_import import import_legacy_sources
 from .measurement_log import record_measurement
-from ..spectral_lines import exposure_interval
+from .spectrum import analysis_spectrum
 
 
 class AnalysisService:
@@ -97,132 +97,12 @@ class AnalysisService:
     def import_legacy_sources(
         self, record_ids: list[int], method_version_id: int, actor_user_id: int | None = None
     ) -> dict[str, Any]:
-        from ..spectrum_migration import SpectrumMigrationService
-        from ..acquisition_import import AcquisitionRecordImporter
-        from ..devices import DeviceService
-
         if not record_ids or len(record_ids) != len(set(record_ids)) or len(record_ids) > 1000:
             raise AnalysisError("analysis_legacy_selection_invalid", "请选择不重复的旧样品记录")
         with self.database.write() as db:
-            method = self.methods.bind_snapshots(db).by_id(method_version_id, published_only=True)
-            if method is None or calculation_profile(method.payload.get("conditions", {})) != "legacy_2_0_2":
-                raise AnalysisError("analysis_legacy_method_required", "旧样品须显式选择已发布的 legacy_2_0_2 方法版本")
-            conditions = method.payload['conditions']
-            lines = _operational_lines(method.payload)
-            geometry = self.methods.bind_geometry(db, conditions)
-            drift = DeviceService.current_ccd_drift_um(db)
-            intervals = [interval for line in lines if (interval := exposure_interval(line, conditions)) is not None]
-            needed_frames = max([int(conditions.get('frame_count') or 0), *(end for _, end in intervals)])
-            from ..legacy_migration import LegacyMigrationError
-
-            try:
-                rows = [SpectrumMigrationService.source_record(db, identifier) for identifier in record_ids]
-            except LegacyMigrationError as exc:
-                raise AnalysisError(exc.code, str(exc), status_code=404) from exc
-            rows.sort(key=lambda row: (row["source_sha256"], row["record_index"]))
-            groups = []
-            for row in rows:
-                if row["format"] not in ("cdt", "cmt") or row["sample_no"] is None or row["sample_no"] <= 0:
-                    raise AnalysisError(
-                        "analysis_legacy_source_invalid", "仅支持已有正样号的 CDT/CMT 样品，空样和未命名记录需先核对"
-                    )
-                compatibility = geometry.check_legacy_layout(json.loads(row["layout_json"]), allow_drift_um=drift)
-                if compatibility.reason:
-                    raise AnalysisError(
-                        "analysis_legacy_geometry_mismatch",
-                        "旧样品与所选方法的 CCD 布局或色散曲线差异过大",
-                        details={"reason": compatibility.reason, "offset_um": compatibility.coefficient_offset_um,
-                                 "allow_ccd_drift_um": drift},
-                    )
-                if row['format'] == 'cdt' and intervals:
-                    raise AnalysisError('analysis_legacy_interval_required', '当前方法需要分时曝光，请打开保留完整帧的 CMT 样品')
-                if row['format'] == 'cmt':
-                    available_frames = int(json.loads(row['ignition_json']).get('burn_count') or 0)
-                    if available_frames < needed_frames:
-                        raise AnalysisError('analysis_legacy_frame_count',
-                            f'CMT 只有 {available_frames} 次采样，方法需要 {needed_frames} 次',
-                            details={'required': needed_frames, 'available': available_frames})
-                if (
-                    groups
-                    and groups[-1][-1]["source_sha256"] == row["source_sha256"]
-                    and groups[-1][-1]["sample_no"] == row["sample_no"]
-                ):
-                    if (
-                        groups[-1][-1]["sample_name"] != row["sample_name"]
-                        or row["record_index"] != groups[-1][-1]["record_index"] + 1
-                    ):
-                        raise AnalysisError(
-                            "analysis_legacy_repeat_ambiguous", "同一样号的名称或重复记录不连续，请选择完整重复组"
-                        )
-                    groups[-1].append(row)
-                else:
-                    groups.append([row])
-            if any(len(group) > 10 for group in groups):
-                raise AnalysisError("analysis_legacy_repeats_limit", "旧重复组超过当前支持的十次，不能截断")
-            self.inputs.check_legacy_line_drift(geometry, lines, drift)
-            standards = {
-                str(point.get("name") or "").strip().casefold()
-                for line in method.payload.get("lines", [])
-                for point in line.get("standard_points", [])
-            }
-            importer = AcquisitionRecordImporter().bind(db)
-            samples = []
-            name_mappings = []
-            try:
-                for group in groups:
-                    original_name = str(group[0]["sample_name"]).strip()
-                    analytical_name = original_name
-                    if method.payload.get("conditions", {}).get("storage_profile") == "legacy_specdirect_202":
-                        # uGlobal.IndexOfStdNames is zero based; legacy_migration._standard_blob
-                        # names the corresponding method points S1, S2, ... . Keep source text intact.
-                        index = re.fullmatch(r"[Ss]([0-9]+)", original_name)
-                        if index:
-                            analytical_name = f"S{int(index.group(1)) + 1}"
-                            if analytical_name.casefold() not in standards:
-                                raise ValueError("legacy standard index has no corresponding method point")
-                        elif original_name[:1].casefold() == "s":
-                            raise ValueError("legacy standard name needs an explicit index mapping")
-                    kind = "standard" if analytical_name.casefold() in standards else "normal"
-                    name_mappings.append(
-                        {"source_name": original_name, "analysis_name": analytical_name, "sample_kind": kind}
-                    )
-                    samples.extend(
-                        importer.import_legacy_group(
-                            group,
-                            method,
-                            geometry.layout_id,
-                            kind,
-                            actor_user_id,
-                            utc_now(),
-                            analytical_name=analytical_name,
-                        )
-                    )
-            except ValueError as exc:
-                raise AnalysisError(
-                    "analysis_legacy_data_invalid",
-                    "旧样品数据不足或包含损坏帧，导入已回滚",
-                    details={"reason": str(exc)},
-                ) from exc
-            self.repository._audit(
-                db,
-                actor_user_id,
-                "analysis.legacy.import",
-                None,
-                {
-                    "source_ids": record_ids,
-                    "source_hashes": [row["source_sha256"] for row in rows],
-                    "method_version_id": method_version_id,
-                    "sample_ids": samples,
-                    "name_mappings": name_mappings,
-                    "allow_ccd_drift_um": drift,
-                },
-            )
-            return {
-                "sample_ids": samples,
-                "method_version_id": method_version_id,
-                "calculation_profile": "legacy_2_0_2",
-                "name_mappings": name_mappings,
-            }
+            # Pin the header snapshot before deferring the first frame read.
+            db.execute("BEGIN")
+            return import_legacy_sources(db, self.repository, record_ids, method_version_id, actor_user_id)
 
     def options(self) -> dict[str, Any]:
         from ..acquisition import AcquisitionService
@@ -749,119 +629,11 @@ class AnalysisService:
     def spectrum(self, run_id: int, sample_position: int, acquisition: Any, line_id: str | None = None, *,
                  observation_interval: tuple[int, int] | None = None, band_position: int | None = None,
                  reference_offset_points: int | None = None) -> dict[str, Any]:
-        import hashlib
-        import struct
-        from ..spectral_lines import exposure_interval
-        from ..acquisition import AcquisitionError
-        from ..spectrum_calibration import legacy_location
-        from ..spectrum_viewer import _wave
-        with self.database.read() as db:
-            run, payload, lines = self.repository._context(db, run_id)
-            locator = self.methods.bind_geometry(db, payload.get('conditions', {}))
-            if lines and 'legacy_map_order' in lines[0]:
-                lines = sorted(lines, key=lambda line: line['legacy_map_order'])
-            locations = []
-            for line in lines:
-                position = locator.locate(float(line.get('actual_wavelength_nm') or line['wavelength_nm']))
-                if position is not None:
-                    locations.append({'id': line['id'], 'element': line['element'], 'line_type': line['line_type'],
-                                      'wavelength_nm': line['wavelength_nm'],
-                                      'ccd_index': position.ccd_index, 'point': position.point,
-                                      'exposure_interval': exposure_interval(line, payload.get('conditions', {}))})
-            selected_line = next((line for line in lines if str(line['id']) == line_id), None) if line_id else None
-            if line_id and selected_line is None:
-                raise AnalysisError('analysis_curve_line_not_found', '当前方法中不存在所选谱线', status_code=404)
-            sample = db.execute('SELECT * FROM analysis_run_samples WHERE run_id=? AND position=?',
-                                (run_id, sample_position)).fetchone()
-            if sample is None:
-                raise AnalysisError('analysis_sample_not_found', '运行中不存在该样品', status_code=404)
-            fixed = json.loads(run['input_snapshot_json'])['samples'][sample_position]
-            reference = next((line for line in lines if line['line_type'] == 'baseline'), None)
-            reference_point = None
-            if reference and run['calculation_profile'] == 'legacy_2_0_2':
-                result = db.execute('SELECT peak_position FROM analysis_line_results WHERE run_id=? AND sample_position=? '
-                                    'AND line_id=?', (run_id, sample_position, str(reference['id']))).fetchone()
-                calibration = json.loads(run['measurement_calibration_json'] or '{}')
-                if result:
-                    reference_point = result['peak_position']
-                elif calibration.get('sample_position') == sample_position:
-                    reference_point = calibration.get('positions', {}).get(str(reference['id']), {}).get('measured_point')
-        try:
-            snapshot = acquisition.spectrum_snapshot(sample['acquisition_sample_id'])
-        except AcquisitionError as exc:
-            raise AnalysisError(exc.code, exc.message, status_code=exc.status_code) from exc
-        multiple = bool((snapshot.get('turns') or {}).get('multiple'))
-        source = json.loads(snapshot['sample'].get('simulator_json') or '{}')
-        layout = source.get('source_layout') if source.get('source_format') in {'cdt', 'cmt'} else None
-        legacy_reference = None
-        offset = 0
-        if layout and reference and run['calculation_profile'] == 'legacy_2_0_2':
-            theoretical = legacy_location(layout, reference['wavelength_nm'])
-            stored = legacy_location(layout, reference.get('actual_wavelength_nm') or reference['wavelength_nm'])
-            if theoretical and stored and theoretical[0] == stored[0]:
-                real_point = stored[1] if reference_point is None else reference_point
-                offset = theoretical[1] - real_point if reference_offset_points is None else reference_offset_points
-                legacy_reference = {'line_id': reference['id'], 'theoretical_point': theoretical[1], 'offset_points': offset,
-                                    'coefficients': layout['ws_cof'][:3], 'gap_points': layout.get('gap_points', []),
-                                    'points_per_ccd': layout['points_per_ccd']}
-        band_key = lambda band: (band.get('turn_index', 0), band['ccd_index']) if multiple else band['ccd_index']
-        expected = {band_key(item): item['mean_sha256'] for item in fixed['bands']}
-        if {band_key(band) for band in snapshot['bands']} != set(expected):
-            raise AnalysisError('analysis_band_integrity_failed', '谱图 CCD 集合与分析输入不符')
-        for band in snapshot['bands']:
-            blob = struct.pack(f"<{len(band['mean_points'])}f", *band['mean_points'])
-            if hashlib.sha256(blob).hexdigest() != expected.get(band_key(band)):
-                raise AnalysisError('analysis_band_integrity_failed', '谱图与分析输入快照哈希不符')
-            if legacy_reference:
-                ccd = band['ccd_index']
-                left = ccd * legacy_reference['points_per_ccd'] + sum(legacy_reference['gap_points'][:ccd])
-                band['wavelengths_nm'] = [_wave(left + point + offset, legacy_reference['coefficients'])
-                                          for point in range(len(band['mean_points']))]
-            elif 'wavelengths_nm' not in band:
-                band['wavelengths_nm'] = [locator.wavelength_at(band['ccd_index'], point)
-                                          for point in range(len(band['mean_points']))]
-        if snapshot.get('turns'):
-            interval_lines = {}
-            line_types = {line['id']: line['line_type'] for line in lines}
-            for line in lines:
-                if 'legacy_map_order' in line:
-                    interval_lines.setdefault(line.get('source_line_id', line['id']), []).append(line)
-            locations = [{'id': line['id'], 'element': line['element'], 'wavelength_nm': line['wavelength_nm'],
-                'line_type': line_types.get(line['id']),
-                'ccd_index': line['ccd_index'], 'point': line['point_index'], 'exposure_interval': line['exposure_interval'],
-                'turn_index': turn['turn_index'], 'angle_deg': turn['angle_deg']}
-                for turn in snapshot['turns']['plan'] for line in turn['lines']]
-            if interval_lines:
-                locations = [{**location, 'id': line['id'], 'line_type': line['line_type'],
-                              'exposure_interval': exposure_interval(line, payload['conditions'])}
-                             for location in locations for line in interval_lines.get(location['id'], [])]
-        interval = observation_interval or (exposure_interval(selected_line, payload.get('conditions', {})) if selected_line else None)
-        for band in snapshot['bands']:
-            band['observation_frame_count'] = (snapshot['sample']['burn_frame_count']
-                                                if band['storage_mode'] == 'full_interval' else 0)
-        if interval is not None:
-            try:
-                if observation_interval is not None:
-                    if band_position is None or not 0 <= band_position < len(snapshot['bands']):
-                        raise AnalysisError('analysis_ccd_invalid', '请选择要调整曝光区间的 CCD', status_code=422)
-                    count = snapshot['bands'][band_position]['observation_frame_count']
-                    if not 1 <= interval[0] <= interval[1] <= count:
-                        raise AnalysisError('analysis_observation_interval_invalid', '曝光区间超出当前 CCD 保存的全时帧', status_code=422)
-                    views = acquisition.spectrum_interval(sample['acquisition_sample_id'], interval, band_position=band_position)
-                else:
-                    views = acquisition.spectrum_interval(sample['acquisition_sample_id'], interval)
-            except AcquisitionError as exc:
-                raise AnalysisError(exc.code, exc.message, status_code=exc.status_code) from exc
-            for band in snapshot['bands']:
-                if band_key(band) not in views:
-                    continue
-                band['source_mean_sha256'] = band['mean_sha256']
-                band['mean_points'] = views[band_key(band)]['points']
-                band['mean_sha256'] = hashlib.sha256(struct.pack(f"<{len(band['mean_points'])}f", *band['mean_points'])).hexdigest()
-        return {'run_id': run_id, 'sample_position': sample_position, 'sample_name': sample['sample_name'],
-                'acquisition_sample_id': sample['acquisition_sample_id'], 'selected_line_id': line_id,
-                'exposure_interval': interval, 'bands': snapshot['bands'], 'lines': locations,
-                **({'legacy_reference': legacy_reference} if legacy_reference else {})}
+        return analysis_spectrum(
+            self.repository, run_id, sample_position, acquisition, line_id,
+            observation_interval=observation_interval, band_position=band_position,
+            reference_offset_points=reference_offset_points,
+        )
 
     def record_observation_print(self, run_id: int, details: dict, actor_user_id: int) -> None:
         with self.database.write() as db:

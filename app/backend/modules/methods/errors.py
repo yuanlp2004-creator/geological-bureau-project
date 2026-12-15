@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...errors import DomainError
 
-class MethodDomainError(ValueError):
+
+class MethodDomainError(DomainError):
     def __init__(
         self,
         code: str,
@@ -15,12 +17,8 @@ class MethodDomainError(ValueError):
         details: dict[str, Any] | None = None,
         status_code: int = 422,
     ):
-        super().__init__(message)
-        self.code = code
-        self.message = message
+        super().__init__(code, message, details=details, status_code=status_code)
         self.fields = fields or []
-        self.details = details or {}
-        self.status_code = status_code
 
     def detail(self) -> dict[str, Any]:
         return {

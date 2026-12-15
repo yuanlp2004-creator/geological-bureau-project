@@ -9,5 +9,10 @@ from pydantic import BaseModel, ConfigDict, WithJsonSchema
 JsonNumber = Annotated[int | float, WithJsonSchema({"type": "number"})]
 
 
-class OpenResponse(BaseModel):
+class ContractResponse(BaseModel):
+    # The generator discovers response roots via OpenAPI, including arrays and unions.
+    model_config = ConfigDict(json_schema_extra={"x-geospectrum-contract": True})
+
+
+class OpenResponse(ContractResponse):
     model_config = ConfigDict(extra="allow", strict=True)

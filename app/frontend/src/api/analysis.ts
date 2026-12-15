@@ -1,10 +1,7 @@
-import { request, requestRaw } from './client'
+import { request, requestRaw, type DeclaredFields } from './client'
 import type * as Contract from './coreResponses.generated'
 import type { SamEncoding } from './sampleQueues'
-export type CalibrationPreview = { method_version_id: number; source_key: string; save_allowed: boolean; measurement_ready: boolean; positions: Array<{
-  line_id: string; line_type: string; element: string; theoretical_wavelength_nm: number; stored_wavelength_nm: number; measured_wavelength_nm: number;
-  theoretical_point: number; stored_point: number; measured_point: number; ccd_index: number; found: boolean; offset_points?: number; turn_index?: number; angle_deg?: number
-}> }
+export type CalibrationPreview = Contract.AnalysisCalibrationPreview
 export type ManualAnalysisPoints = Record<string, number>
 export type MeasurementCalibration = { sample_position: number; reference_source_key: string; lines_source_key: string; passes: number; manual_points?: ManualAnalysisPoints }
 export const previewDailyCalibration = (token: string, runId: number, sample: number, scope: 'reference' | 'all', measurementPasses?: number) => {
@@ -14,13 +11,13 @@ export const previewDailyCalibration = (token: string, runId: number, sample: nu
 }
 export const saveDailyCalibration = (token: string, runId: number, sample: number, mode: 'measured' | 'theoretical' | 'stored', scope: 'reference' | 'all',
   measuredLineIds?: string[], measurementPasses?: number, manualPoints?: ManualAnalysisPoints) =>
-  request<{ latest_version: number }>(`/api/v1/analyses/runs/${runId}/spectra/${sample}/calibration`, { method: 'POST',
+  request<Contract.AnalysisSavedCalibration>(`/api/v1/analyses/runs/${runId}/spectra/${sample}/calibration`, { method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify({ mode, scope, measured_line_ids: measuredLineIds, measurement_passes: measurementPasses, manual_points: manualPoints }) })
 export const exportLineTimeSeries = async (token: string, runId: number, sample: number, includeMean: boolean) =>
   (await requestRaw(`/api/v1/analyses/runs/${runId}/spectra/${sample}/time-series`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ include_mean: includeMean }) })).blob()
 export type AnalysisStatus = AnalysisRun['status']
-export type AnalysisSampleNumber = { name: string; repeats: number }
+export type AnalysisSampleNumber = Contract.AnalysisSampleNumber
 export type AnalysisSampleFileFormat = 'sam' | 'xlsx'
 export type AnalysisOptions = Contract.CoreResponse<'GET /api/v1/analyses/options'>
 export type AnalysisSampleOption = Contract.AnalysisSampleOption
@@ -37,34 +34,9 @@ export type AnalysisCurveSnapshot = Contract.AnalysisCurveSnapshot
 export type AnalysisCurveLine = Contract.AnalysisCurveLine
 export type AnalysisValueRange = Pick<Contract.AnalysisMergedValue,
   'range_label' | 'range_status' | 'content_status' | 'range_limited' | 'range_min' | 'range_max'>
-export type AnalysisSpectrum = {
-  acquisition_sample_id?: number
-  selected_line_id?: string | null
-  exposure_interval?: [number, number] | null
-  sample_name: string
-  legacy_reference?: { line_id: string; theoretical_point: number; offset_points: number;
-    coefficients: [number, number, number]; gap_points: number[]; points_per_ccd: number }
-  bands: Array<{
-    ccd_index: number
-    turn_index?: number
-    angle_deg?: number
-    mean_sha256: string
-    mean_points: number[]
-    observation_frame_count?: number
-    wavelengths_nm?: Array<number | null>
-  }>
-  lines: Array<{
-    id: string
-    element: string
-    line_type?: string | null
-    wavelength_nm: number
-    ccd_index: number
-    turn_index?: number
-    angle_deg?: number
-    point: number
-    exposure_interval?: [number, number] | null
-  }>
-}
+// The desk can display a historical selection before its exposure interval is available.
+type SpectrumResponse = DeclaredFields<Contract.AnalysisSpectrumResponse>
+export type AnalysisSpectrum = Omit<SpectrumResponse, 'exposure_interval'> & Partial<Pick<SpectrumResponse, 'exposure_interval'>>
 export function getAnalysisSpectrum(
   token: string,
   runId: number,
@@ -93,7 +65,7 @@ export const printAnalysisSpectrum = async (token: string, runId: number, positi
 export type AnalysisRun = Contract.CoreResponse<'GET /api/v1/analyses/runs/{run_id}'>
 export const analysisApi = {
   readAnalysisSampleNumbers: (token: string, bytes: Uint8Array, encoding?: SamEncoding, format: AnalysisSampleFileFormat = 'sam') =>
-    request<{ entries: AnalysisSampleNumber[] }>('/api/v1/analyses/sample-numbers/read', {
+    request<Contract.AnalysisNumberFileResponse>('/api/v1/analyses/sample-numbers/read', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({ content_base64: btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join('')), encoding, format }),

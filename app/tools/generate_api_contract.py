@@ -17,22 +17,32 @@ GENERATED = APP / "frontend" / "src" / "api"
 SCHEMA_FILE = GENERATED / "coreResponses.schema.json"
 TYPES_FILE = GENERATED / "coreResponses.generated.ts"
 COMPONENT_PREFIX = "#/components/schemas/"
-RESPONSE_MODELS = {
-    "AcquisitionTaskResponse",
-    "AcquisitionInterventionResponse",
-    "AnalysisRunResponse",
-    "AnalysisOptionsResponse",
-    "AnalysisLegacyImportResponse",
-}
-ANNOTATIONS = {"title", "description", "default", "examples"}
+CONTRACT_MARKER = "x-geospectrum-contract"
+ANNOTATIONS = {"title", "description", "default", "examples", CONTRACT_MARKER}
 
 
 def read_contract(openapi: dict) -> dict:
     components = openapi["components"]["schemas"]
     schemas = {}
 
+    def is_contract(schema: dict) -> bool:
+        if "$ref" in schema:
+            return components[schema["$ref"].removeprefix(COMPONENT_PREFIX)].get(CONTRACT_MARKER) is True
+        if "items" in schema:
+            return is_contract(schema["items"])
+        for key in ("anyOf", "oneOf"):
+            if key in schema:
+                return any(is_contract(item) for item in schema[key])
+        return False
+
     def clean(schema: dict) -> dict:
         result = {key: value for key, value in schema.items() if key not in ANNOTATIONS}
+        # Some Pydantic versions spell out the JSON Schema default for open maps.
+        if "properties" not in result and result.get("additionalProperties") is True:
+            del result["additionalProperties"]
+        # Older Pydantic includes both keywords for a single Literal.
+        if "const" in result:
+            result.setdefault("enum", [result["const"]])
         if "$ref" in result:
             name = result["$ref"].removeprefix(COMPONENT_PREFIX)
             if name not in schemas:
@@ -55,8 +65,7 @@ def read_contract(openapi: dict) -> dict:
         for method, operation in operations.items():
             for status, response in operation.get("responses", {}).items():
                 schema = response.get("content", {}).get("application/json", {}).get("schema", {})
-                ref = schema.get("$ref", schema.get("items", {}).get("$ref", ""))
-                if status.startswith("2") and ref.removeprefix(COMPONENT_PREFIX) in RESPONSE_MODELS:
+                if status.startswith("2") and is_contract(schema):
                     responses[f"{method.upper()} {path}"] = {"status": status, "schema": clean(schema)}
     return {"responses": responses, "schemas": schemas}
 
@@ -104,6 +113,8 @@ def render_types(contract: dict) -> str:
         "",
     ]
     for name, schema in sorted(contract["schemas"].items()):
+        if not name.isidentifier():
+            raise ValueError(f"Response component {name!r} needs a distinct TypeScript-compatible model name")
         definitions.extend([f"export type {name} = {typescript(schema)}", ""])
     definitions.append("export type CoreResponses = {")
     for route, response in sorted(contract["responses"].items()):

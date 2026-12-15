@@ -3,7 +3,6 @@ import { api, type DispersionTask, type DispersionCalibrationVersion } from '../
 import { SpectroscopyTaskDialog } from '../acquisition/SpectroscopyTaskDialog'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { minDispersionFitLines } from './dispersionView'
-import './dispersion-curve-dialog.css'
 
 type Props = {
   active: DispersionTask; token: string; canWrite: boolean; busy: boolean; gapLimits: [number, number]

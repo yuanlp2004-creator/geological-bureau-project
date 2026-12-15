@@ -3,12 +3,16 @@
 This capability does not create a Database, open a write lock, or commit.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
 import sqlite3
 import struct
+from math import isfinite
 from typing import Any
+
+from ..serialization import stable_json as _import_json
 
 
 @dataclass(frozen=True)
@@ -44,11 +48,6 @@ class ImportedAcquisition:
     source_layout: dict[str, Any] | None = None
 
 
-def _import_json(value: Any) -> str:
-    # Existing EDT import fingerprints sort keys; native acquisition JSON does not.
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-
-
 def _import_sha(value: Any) -> str:
     data = value if isinstance(value, bytes) else _import_json(value).encode("utf-8")
     return hashlib.sha256(data).hexdigest()
@@ -72,7 +71,7 @@ class AcquisitionImportTransaction:
         return import_confirmed_spectrum(self._connection, record, actor_user_id)
 
     def import_record(self, record: ImportedAcquisition) -> tuple[int, int]:
-        from .acquisition import average_points
+        from .acquisition.codec import average_points
 
         db, now = self._connection, record.created_at
         selected = [band.ccd_index for band in record.bands]
@@ -148,9 +147,9 @@ class AcquisitionImportTransaction:
         now: str,
         *,
         analytical_name: str | None = None,
+        load_record: Callable[[int], dict] | None = None,
     ) -> list[int]:
-        """Import one explicitly mapped legacy repeat group; never synthesize raw frames."""
-        from .acquisition import average_points
+        """Resolve headers first. An already imported repeat group needs no frame data."""
 
         db = self._connection
         first = rows[0]
@@ -216,112 +215,128 @@ class AcquisitionImportTransaction:
                 now,
             ),
         ).lastrowid
-        sample_ids = []
-        for repeat, row in enumerate(rows):
-            sample = db.execute(
-                (
-                    "INSERT INTO acquisition_samples(task_id,repeat_index,sample_name_original,sample"
-                    "_name,sample_kind,storage_mode,status,finalized,created_at,completed_at,updated_"
-                    "at) VALUES (?,?,?,?,?,?,'completed',1,?,?,?)"
-                ),
-                (task, repeat, row["sample_name"], analytical_name, sample_kind, storage, now, now, now),
-            ).lastrowid
-            hashes = []
-            points = geometry["points_per_ccd"]
-            ccd_count = len(geometry["ccd_indices"])
-            for slot, index in enumerate(geometry["ccd_indices"]):
-                raw_by_phase = {}
-                for phase, n in [("burn", count), ("dark", dark_count)]:
-                    blob = bytes(row[phase + "_adcs_blob"] or b"")
-                    if len(blob) != n * ccd_count * points * 2:
-                        raise ValueError("legacy raw frame shape mismatch")
-                    raw_by_phase[phase] = [
-                        blob[(frame * ccd_count + slot) * points * 2 : (frame * ccd_count + slot + 1) * points * 2]
-                        for frame in range(n)
-                    ]
-                if storage == "averaged":
-                    blob = bytes(row["mean_blob"] or b"")
-                    if len(blob) != ccd_count * points * 4:
-                        raise ValueError("legacy mean shape mismatch")
-                    mean = blob[slot * points * 4 : (slot + 1) * points * 4]
-                else:
-                    if json.loads(row["bad_frame_indices_json"] or "[]"):
-                        raise ValueError("legacy damaged frames require explicit review")
-                    mean = average_points(
-                        raw_by_phase["burn"],
-                        raw_by_phase["dark"],
-                        points,
-                        burn_cycle_seconds=float(ignition.get("burn_cyc") or 1),
-                        dark_cycle_seconds=float(ignition.get("dark_cyc") or 1),
-                    )
-                if not all(__import__("math").isfinite(value) for value in struct.unpack(f"<{points}f", mean)):
-                    raise ValueError("legacy mean contains non-finite values")
-                burn = b"".join(raw_by_phase["burn"])
-                dark = b"".join(raw_by_phase["dark"])
-                mean_hash = _import_sha(mean)
-                hashes.append(mean_hash)
-                db.execute(
-                    (
-                        "INSERT INTO acquisition_sample_bands(sample_id,ccd_index,storage_mode,points_cou"
-                        "nt,burn_frame_count,dark_frame_count,mean_blob,mean_sha256,burn_frames_blob,burn"
-                        "_sha256,dark_frames_blob,dark_sha256,created_at) VALUES "
-                        "(?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                    ),
-                    (
-                        sample,
-                        index,
-                        storage,
-                        points,
-                        max(count, 1),
-                        dark_count,
-                        mean,
-                        mean_hash,
-                        burn or None,
-                        _import_sha(burn) if burn else None,
-                        dark or None,
-                        _import_sha(dark) if dark else None,
-                        now,
-                    ),
-                )
-                for phase in ("burn", "dark"):
-                    for frame_index, raw in enumerate(raw_by_phase[phase]):
-                        values = list(struct.unpack(f"<{points}H", raw))
-                        db.execute(
-                            (
-                                "INSERT INTO acquisition_frames(task_id,sample_id,repeat_index,phase,frame_index,"
-                                "ccd_index,points_blob,points_count,points_sha256,raw_transfer_sha256,raw_byte_le"
-                                "ngth,headers_json,virtual_time_ms,peak_value,peak_position,integral_value,damage"
-                                "d,captured_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)"
-                            ),
-                            (
-                                task,
-                                sample,
-                                repeat,
-                                phase,
-                                frame_index,
-                                index,
-                                raw,
-                                points,
-                                _import_sha(raw),
-                                row["source_sha256"],
-                                len(raw),
-                                _import_json({"source_record_id": row["id"], "source_frame_index": frame_index}),
-                                frame_index * float(ignition.get(phase + "_cyc") or 1) * 1000,
-                                max(values),
-                                values.index(max(values)),
-                                sum(values),
-                                row["measure_time"] or now,
-                            ),
-                        )
-            db.execute(
-                "UPDATE acquisition_samples SET result_sha256=? WHERE id=?",
-                (
-                    _import_sha(
-                        {"mean_hashes": hashes, "source_record_id": row["id"], "source_sha256": row["source_sha256"]}
-                    ),
-                    sample,
-                ),
+        sample_ids = [
+            self._import_legacy_sample(
+                load_record(header["id"]) if load_record else header,
+                task, repeat, analytical_name, sample_kind, storage, geometry, ignition, now,
             )
-            sample_ids.append(sample)
+            for repeat, header in enumerate(rows)
+        ]
         db.execute("UPDATE acquisition_tasks SET result_sha256=? WHERE id=?", (_import_sha(metadata), task))
         return sample_ids
+
+    def _import_legacy_sample(
+        self, row: dict, task: int, repeat: int, analytical_name: str, sample_kind: str,
+        storage: str, geometry: dict, ignition: dict, now: str,
+    ) -> int:
+        """Frame buffers expire when this repeat finishes, before loading the next one."""
+        from .acquisition.codec import average_points
+
+        db = self._connection
+        count = int(ignition.get("burn_count") or 0)
+        dark_count = int(ignition.get("dark_count") or 0)
+        sample = db.execute(
+            (
+                "INSERT INTO acquisition_samples(task_id,repeat_index,sample_name_original,sample"
+                "_name,sample_kind,storage_mode,status,finalized,created_at,completed_at,updated_"
+                "at) VALUES (?,?,?,?,?,?,'completed',1,?,?,?)"
+            ),
+            (task, repeat, row["sample_name"], analytical_name, sample_kind, storage, now, now, now),
+        ).lastrowid
+        hashes = []
+        points = geometry["points_per_ccd"]
+        ccd_count = len(geometry["ccd_indices"])
+        for slot, index in enumerate(geometry["ccd_indices"]):
+            raw_by_phase = {}
+            for phase, n in [("burn", count), ("dark", dark_count)]:
+                blob = bytes(row[phase + "_adcs_blob"] or b"")
+                if len(blob) != n * ccd_count * points * 2:
+                    raise ValueError("legacy raw frame shape mismatch")
+                raw_by_phase[phase] = [
+                    blob[(frame * ccd_count + slot) * points * 2 : (frame * ccd_count + slot + 1) * points * 2]
+                    for frame in range(n)
+                ]
+            if storage == "averaged":
+                blob = bytes(row["mean_blob"] or b"")
+                if len(blob) != ccd_count * points * 4:
+                    raise ValueError("legacy mean shape mismatch")
+                mean = blob[slot * points * 4 : (slot + 1) * points * 4]
+            else:
+                if json.loads(row["bad_frame_indices_json"] or "[]"):
+                    raise ValueError("legacy damaged frames require explicit review")
+                mean = average_points(
+                    raw_by_phase["burn"],
+                    raw_by_phase["dark"],
+                    points,
+                    burn_cycle_seconds=float(ignition.get("burn_cyc") or 1),
+                    dark_cycle_seconds=float(ignition.get("dark_cyc") or 1),
+                )
+            if not all(isfinite(value) for value in struct.unpack(f"<{points}f", mean)):
+                raise ValueError("legacy mean contains non-finite values")
+            burn = b"".join(raw_by_phase["burn"])
+            dark = b"".join(raw_by_phase["dark"])
+            mean_hash = _import_sha(mean)
+            hashes.append(mean_hash)
+            db.execute(
+                (
+                    "INSERT INTO acquisition_sample_bands(sample_id,ccd_index,storage_mode,points_cou"
+                    "nt,burn_frame_count,dark_frame_count,mean_blob,mean_sha256,burn_frames_blob,burn"
+                    "_sha256,dark_frames_blob,dark_sha256,created_at) VALUES "
+                    "(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                ),
+                (
+                    sample,
+                    index,
+                    storage,
+                    points,
+                    max(count, 1),
+                    dark_count,
+                    mean,
+                    mean_hash,
+                    burn or None,
+                    _import_sha(burn) if burn else None,
+                    dark or None,
+                    _import_sha(dark) if dark else None,
+                    now,
+                ),
+            )
+            for phase in ("burn", "dark"):
+                for frame_index, raw in enumerate(raw_by_phase[phase]):
+                    values = list(struct.unpack(f"<{points}H", raw))
+                    db.execute(
+                        (
+                            "INSERT INTO acquisition_frames(task_id,sample_id,repeat_index,phase,frame_index,"
+                            "ccd_index,points_blob,points_count,points_sha256,raw_transfer_sha256,raw_byte_le"
+                            "ngth,headers_json,virtual_time_ms,peak_value,peak_position,integral_value,damage"
+                            "d,captured_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)"
+                        ),
+                        (
+                            task,
+                            sample,
+                            repeat,
+                            phase,
+                            frame_index,
+                            index,
+                            raw,
+                            points,
+                            _import_sha(raw),
+                            row["source_sha256"],
+                            len(raw),
+                            _import_json({"source_record_id": row["id"], "source_frame_index": frame_index}),
+                            frame_index * float(ignition.get(phase + "_cyc") or 1) * 1000,
+                            max(values),
+                            values.index(max(values)),
+                            sum(values),
+                            row["measure_time"] or now,
+                        ),
+                    )
+        db.execute(
+            "UPDATE acquisition_samples SET result_sha256=? WHERE id=?",
+            (
+                _import_sha(
+                    {"mean_hashes": hashes, "source_record_id": row["id"], "source_sha256": row["source_sha256"]}
+                ),
+                sample,
+            ),
+        )
+        return sample

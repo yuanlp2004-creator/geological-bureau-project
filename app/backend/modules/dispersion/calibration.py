@@ -1,9 +1,12 @@
 from __future__ import annotations
+
 import json
 import math
 import sqlite3
+import uuid
 from typing import Any
 from ...db import Database, utc_now
+from ..methods import MethodService, OpticalCatalog
 from .codec import _unpack_points
 from .fitting import _evaluate, _fit_polynomial, legacy_quadratic_fit, legacy_results, validate_calibration_points
 from .repository import DispersionRepository
@@ -276,7 +279,7 @@ class CalibrationService:
             gap_um = _finite(gap_um, 'gap_um')
             if legacy_limits:
                 from ...services import AppService
-                analysis = AppService(self.database).get_settings()['analysis']
+                analysis = AppService(self.database).get_settings(connection=db)['analysis']
                 nominal, error = analysis['dispersion_nominal_gap_um'], analysis['dispersion_allow_gap_error_um']
                 if not max(0, nominal-error) <= gap_um <= min(10000, nominal+error):
                     raise DispersionError('dispersion_gap_invalid', 'CCD间隔超出标称间隔与允许误差范围')
@@ -286,21 +289,20 @@ class CalibrationService:
                 raise DispersionError('dispersion_gap_invalid','CCD 点宽必须大于零')
             reference = self.repository._reference_coefficients(db, context.layout)
             previous = gaps[gap_index]; gaps[gap_index] = gap_um / float(context.layout['point_width'])
-            row = dict(db.execute('SELECT * FROM ccd_layouts WHERE id=?',(context.layout['id'],)).fetchone())
-            import uuid
-            row.pop('id'); row.update(name=f"色散任务{task_id}间隔修正 {uuid.uuid4().hex[:12]}",gap_points_json=_json(gaps),created_at=utc_now())
-            cursor = db.execute(f"INSERT INTO ccd_layouts({','.join(row)}) VALUES ({','.join('?' for _ in row)})",tuple(row.values()))
+            layout_id = OpticalCatalog(db).layout_with_gaps(
+                context.layout["id"], f"色散任务{task_id}间隔修正 {uuid.uuid4().hex[:12]}", gaps, utc_now()
+            )
             condition = json.loads(context.task['condition_json'] or '{}')
             condition['reference_coefficients'] = reference
             condition.setdefault('original_layout_id',context.layout['id'])
             db.execute('UPDATE dispersion_tasks SET ccd_layout_id=?,condition_json=?,updated_at=? WHERE id=?',
-                       (cursor.lastrowid,_json(condition),utc_now(),task_id))
+                       (layout_id, _json(condition), utc_now(), task_id))
             updated = self.repository._context(task_id,db)
             for line in db.execute('SELECT * FROM dispersion_task_lines WHERE task_id=?',(task_id,)).fetchall():
                 expected = (self.repository._expected_position(db,updated.layout,line['wavelength_nm'],line['ccd_index'])
                             if line['wavelength_nm'] > 0 else line['expected_position'])
                 db.execute('UPDATE dispersion_task_lines SET expected_position=?,updated_at=? WHERE id=?',(expected,utc_now(),line['id']))
-            self.repository._audit(db,actor,'dispersion.gap.update',task_id,{'gap_index':gap_index,'previous_points':previous,'gap_um':gap_um,'layout_id':cursor.lastrowid})
+            self.repository._audit(db,actor,'dispersion.gap.update',task_id,{'gap_index':gap_index,'previous_points':previous,'gap_um':gap_um,'layout_id': layout_id})
             return self.repository._task_dict(task_id,db)
 
     def move_line(
@@ -558,24 +560,13 @@ class CalibrationService:
                 db.execute('UPDATE dispersion_calibration_versions SET name=?,version=? WHERE id=?', (base_name,version,calibration_version_id))
                 row = db.execute('SELECT * FROM dispersion_calibration_versions WHERE id=?', (calibration_version_id,)).fetchone()
             name = base_name
-            if db.execute("SELECT 1 FROM dispersion_calibrations WHERE name=?", (name,)).fetchone():
+            catalog = OpticalCatalog(db)
+            if catalog.has_calibration_name(name):
                 name = f"{base_name} · v{row['version']}"
-            cursor = db.execute(
-                (
-                    "INSERT INTO dispersion_calibrations(name, ccd_layout_id, wavelength_min, "
-                    "wavelength_max, coefficients_json, enabled, created_at) VALUES (?, ?, ?, ?, ?, "
-                    "1, ?)"
-                ),
-                (
-                    name,
-                    row["ccd_layout_id"],
-                    row["wavelength_min"],
-                    row["wavelength_max"],
-                    row["coefficients_json"],
-                    utc_now(),
-                ),
+            parent_id = catalog.add_calibration(
+                name, row["ccd_layout_id"], row["coefficients_json"], utc_now(),
+                wavelength_min=row["wavelength_min"], wavelength_max=row["wavelength_max"],
             )
-            parent_id = int(cursor.lastrowid)
             db.execute(
                 "UPDATE dispersion_calibration_versions SET state='published', calibration_id=? WHERE id=?",
                 (parent_id, calibration_version_id),
@@ -619,19 +610,16 @@ class CalibrationService:
             ).fetchone()
             if metadata and metadata["archived"]:
                 raise DispersionError("calibration_archived", "校准已归档，恢复后才可新增绑定", status_code=409)
+            reader = MethodService(self.database).bind_snapshots(db)
             version = payload.get("method_version")
             if version is None:
-                method_row = db.execute("SELECT current_version FROM methods WHERE id=?", (method_id,)).fetchone()
-                version = method_row[0] if method_row else None
+                version = reader.current_version(method_id)
             if version is None:
                 raise DispersionError("method_revision_not_found", "方法没有可绑定的当前修订", status_code=404)
-            method_version = db.execute(
-                "SELECT * FROM method_versions WHERE method_id=? AND version=? AND state='published'",
-                (method_id, int(version)),
-            ).fetchone()
+            method_version = reader.published_revision(method_id, int(version))
             if method_version is None:
                 raise DispersionError("method_revision_not_found", "未找到已发布方法修订", status_code=404)
-            method_payload = json.loads(method_version["payload_json"] or "{}")
+            method_payload = method_version.payload
             layout_reference = method_payload.get("conditions", {}).get("ccd_layout_id", "default")
             method_layout = self.repository._resolve_layout(db, layout_reference)
             if int(method_layout["id"]) != int(calibration["ccd_layout_id"]):
@@ -644,7 +632,7 @@ class CalibrationService:
                     },
                 )
             existing = db.execute(
-                "SELECT * FROM method_calibration_bindings WHERE method_version_id=?", (method_version["id"],)
+                "SELECT * FROM method_calibration_bindings WHERE method_version_id=?", (method_version.version_id,)
             ).fetchone()
             if existing is not None:
                 if int(existing["calibration_version_id"]) == calibration_version_id:
@@ -659,7 +647,7 @@ class CalibrationService:
                     "method_version, calibration_version_id, created_by, created_at) VALUES (?, ?, "
                     "?, ?, ?, ?)"
                 ),
-                (method_version["id"], method_id, int(version), calibration_version_id, actor_user_id, now),
+                (method_version.version_id, method_id, int(version), calibration_version_id, actor_user_id, now),
             )
             self.repository._audit(
                 db,

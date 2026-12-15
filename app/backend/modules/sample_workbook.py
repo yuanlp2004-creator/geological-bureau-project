@@ -8,7 +8,7 @@ from zipfile import BadZipFile, ZipFile
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from .sample_queues import SampleQueueError, normalize_name
+from .sample_numbers import SampleQueueError, normalize_name
 
 
 MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

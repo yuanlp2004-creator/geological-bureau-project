@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import './open-legacy-file.css'
 
 /** Embedded workspaces put actions in their owning page's header. */
 export function PageFileActions({ children, target, hidden = false }: {

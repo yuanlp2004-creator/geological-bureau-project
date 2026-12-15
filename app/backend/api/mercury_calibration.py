@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from ..auth import Session
 from ..modules.devices import DeviceError, LegacyMercuryService
 from ..runtime import Runtime
@@ -10,10 +10,6 @@ from .dependencies import get_runtime, require_permission
 from .errors import translate_errors
 
 router = APIRouter()
-
-
-def mercury_error(exc: DeviceError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
 
 
 @router.get("/api/v1/mercury-calibrations/options", tags=["mercury-calibration"])
@@ -41,5 +37,5 @@ def get_mercury_calibration_session(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(DeviceError, mercury_error):
+    with translate_errors(DeviceError):
         return LegacyMercuryService(runtime.database).session(session_id, include_points=include_points)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import HTMLResponse
 from ..schemas.reports import (
     ReportCreate,
@@ -20,10 +20,6 @@ router = APIRouter()
 @router.get('/api/v1/reports/legacy-sources', tags=['reports'])
 def legacy_report_sources(_: Session = Depends(require_permission('reports.read')), runtime: Runtime = Depends(get_runtime)) -> list[dict]:
     return runtime.reports_service().legacy_sources()
-
-
-def report_error(exc: ReportError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
 
 
 @router.get("/api/v1/reports/templates", tags=["reports"])
@@ -57,7 +53,7 @@ def create_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(ReportError, report_error):
+    with translate_errors(ReportError):
         return runtime.reports_service().create(payload.model_dump(mode="json"), session.user_id)
 
 
@@ -65,7 +61,7 @@ def create_report(
 def get_report(
     report_id: int, _: Session = Depends(require_permission("reports.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    with translate_errors(ReportError, report_error):
+    with translate_errors(ReportError):
         return runtime.reports_service().get(report_id)
 
 
@@ -76,7 +72,7 @@ def preview_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> HTMLResponse:
-    with translate_errors(ReportError, report_error):
+    with translate_errors(ReportError):
         return HTMLResponse(
             runtime.reports_service().preview(report_id, session.user_id), headers={"Cache-Control": "no-store"}
         )
@@ -89,7 +85,7 @@ def confirm_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(ReportError, report_error):
+    with translate_errors(ReportError):
         return runtime.reports_service().confirm(report_id, session.user_id)
 
 
@@ -101,7 +97,7 @@ def export_report(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> Any:
-    with translate_errors(ReportError, report_error):
+    with translate_errors(ReportError):
         result = runtime.reports_service().export(report_id, payload.model_dump(mode="json"), session.user_id)
     return result
 

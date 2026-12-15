@@ -7,7 +7,6 @@ import { AnalysisIntensityOutput } from './AnalysisIntensityOutput'
 import { FullTimeExportPanel } from './FullTimeExportPanel'
 import type { WorkbenchIdentity } from '../../stores/workbenchStore'
 import type { RegisterDirtyGuard } from '../../layout/navigationGuard'
-import './data-processing.css'
 
 type OutputTab = 'reports' | 'intensity' | 'full-time'
 type Props = WorkbenchIdentity & {

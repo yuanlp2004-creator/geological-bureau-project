@@ -1,6 +1,7 @@
 """Restore detached legacy method semantics from retained import evidence."""
 from copy import deepcopy
 from typing import Any
+from ..import_ledger import ImportLedger
 from .units import UNIT_POWERS, unit_scale
 
 
@@ -32,8 +33,7 @@ def legacy_payload(payload: dict[str, Any], connection=None, method_id: int | No
     provenance = result.get('legacy_migration', {})
     evidence = provenance.get('evidence', {})
     if not evidence and connection is not None and method_id is not None and provenance.get('source_sha256'):
-        from ..legacy_migration import LegacyMigrationService
-        evidence = LegacyMigrationService.method_evidence(connection, method_id, provenance['source_sha256'])
+        evidence = ImportLedger(connection).method_evidence(method_id, provenance['source_sha256'])
         provenance['evidence'] = evidence
     if evidence:
         provenance.setdefault('modified_at', evidence.get('primary', {}).get('ModifyTime'))

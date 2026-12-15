@@ -3,7 +3,6 @@ import { UpdateSettings } from '../../components/SoftwareUpdate'
 import type { Updates } from '../../platform/updates'
 import { type About } from '../../api'
 import { ActivationPanel, SupportPanel } from './DeploymentAccess'
-import './deployment-access.css'
 
 export function AboutPage({ about, token, permissions, updates }: {
   about: About | null; token: string; permissions: string[]; updates: Updates

@@ -11,11 +11,12 @@ from ...file_exports import publish_export
 from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
+from ..result_migration import ResultSources
 from .errors import PostProcessingError
 from .serialization import _json, _sha
 from .repository import PostProcessingRepository
 from ..acquisition import AcquisitionError, AcquisitionService
-from ..spectrum_viewer import SpectrumViewerService, SpectrumViewerError
+from ..result_matrix import ResultMatrixError, decode_result_line
 
 
 def _xml_escape(value: Any) -> str:
@@ -88,7 +89,7 @@ class ExportService:
                                 ]
                             )
                 elif kind_name == "result":
-                    row = db.execute("SELECT * FROM result_matrices WHERE id=?", (int(value),)).fetchone()
+                    row = ResultSources(db).get(int(value))
                     if row is None:
                         raise PostProcessingError("postprocessing_result_not_found", "结果矩阵不存在", status_code=404)
                     payload = json.loads(row["payload_json"] or "{}")
@@ -96,10 +97,9 @@ class ExportService:
                         raise PostProcessingError("postprocessing_matrix_kind_invalid", "源矩阵类型未识别")
                     for line_index in range(int(payload.get("line_count") or 0)):
                         try:
-                            decoded = SpectrumViewerService.decode_result_matrix(row, line=line_index)
-                        except SpectrumViewerError as exc:
+                            line = decode_result_line(payload, row["matrix_blob"] or b"", line=line_index)
+                        except ResultMatrixError as exc:
                             raise PostProcessingError(exc.code, str(exc)) from exc
-                        line = decoded["line"]
                         for point in line["points"]:
                             rows.append(
                                 [

@@ -1,0 +1,176 @@
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  color: #dbe6f1;
+  background: #0e1926;
+  --navy: #091522;
+  --navy-2: #18314a;
+  --ink: #e7eef7;
+  --muted: #93a6b9;
+  --line: #314357;
+  --surface: #172638;
+  --blue: #5d95ed;
+}
+:root[data-theme='dark'] body,
+:root[data-theme='dark'] .app-shell,
+:root[data-theme='dark'] .main-area {
+  background: #0e1926;
+}
+:root[data-theme='dark'] .sidebar {
+  background: #091522;
+}
+:root[data-theme='dark'] .topbar {
+  border-color: var(--line);
+  background: rgba(18, 33, 48, 0.94);
+}
+:root[data-theme='dark'] .breadcrumbs strong,
+:root[data-theme='dark'] .surface-heading h2,
+:root[data-theme='dark'] .product-lockup h2,
+:root[data-theme='dark'] .app-shell :is(h1, h2, h3) {
+  color: #e7eef7;
+}
+:root[data-theme='dark'] .app-shell :is(.surface, .stat-card, .auth-panel, .error-panel, .method-composer) {
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
+}
+:root[data-theme='dark']
+  .app-shell
+  :is(
+    .readiness-item,
+    .message-toolbar,
+    .diagnostic-result,
+    .diagnostic-grid > div,
+    .api-note,
+    .inline-form,
+    .method-empty,
+    .method-list-item,
+    .spectral-line-card,
+    .migration-history-list button,
+    .queue-row,
+    .spectrum-record-row,
+    .spectrum-facts > div,
+    .print-job
+  ) {
+  border-color: #2b3e52;
+  background: #132233;
+}
+:root[data-theme='dark'] .app-shell :is(input:not([type='checkbox']), select, textarea) {
+  color: #dce7f2;
+  border-color: #3b4f64;
+  background: #102033;
+}
+:root[data-theme='dark'] .app-shell :is(input:not([type='checkbox']), select, textarea)::placeholder {
+  color: #70869b;
+}
+:root[data-theme='dark'] .secondary-button,
+:root[data-theme='dark'] .icon-button {
+  color: #bdcad7;
+  border-color: #3b4f64;
+  background: #182a3d;
+}
+:root[data-theme='dark'] .icon-button.compact {
+  background: #1b2e42;
+}
+:root[data-theme='dark'] .topbar .icon-button {
+  border-color: #607992;
+}
+:root[data-theme='dark'] .topbar .icon-button:not(:disabled):is(:hover, :focus-visible) {
+  color: #d7e9ff;
+  border-color: #81a5c9;
+  background: #253e59;
+}
+:root[data-theme='dark']
+  .app-shell
+  :is(
+    .message-row,
+    .quick-action,
+    .protocol-row,
+    .capability-row,
+    .role-row,
+    .auth-table td,
+    .auth-table th,
+    .surface-note,
+    .toggle-row,
+    .version-line
+  ) {
+  border-color: #2b3e52;
+}
+:root[data-theme='dark'] .message-row:hover,
+:root[data-theme='dark'] .quick-action:hover {
+  background: #1a2c40;
+}
+:root[data-theme='dark']
+  .app-shell
+  :is(
+    .stat-card strong,
+    .readiness-item strong,
+    .message-main strong,
+    .quick-action strong,
+    .diagnostic-result strong,
+    .diagnostic-grid strong,
+    .capability-row strong,
+    .auth-table td strong,
+    .role-row strong,
+    .field > span,
+    .toggle-row strong,
+    .method-list-item strong,
+    .spectral-line-card strong
+  ) {
+  color: #d9e4ef;
+}
+:root[data-theme='dark']
+  .app-shell
+  :is(
+    .hero-row p,
+    .settings-effect-note,
+    .message-main small,
+    .quick-action small,
+    .diagnostic-result span,
+    .capability-row small,
+    .auth-table,
+    .auth-table td small,
+    .role-row small,
+    .field small,
+    .toggle-row small
+  ) {
+  color: #8fa2b5;
+}
+:root[data-theme='dark'] .maintenance-row {
+  border-color: #2b3e52;
+}
+:root[data-theme='dark'] .help-topic-row {
+  color: #c7d4e2;
+  border-color: #2b3e52;
+}
+:root[data-theme='dark'] .help-topic-row:hover {
+  background: #1a2c40;
+}
+:root[data-theme='dark'] .help-topic-row.active {
+  color: #cfe2ff;
+  background: #193556;
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+:root[data-theme='dark'] .help-topic-row small {
+  color: #8fa2b5;
+}
+:root[data-theme='dark'] .help-article header {
+  border-color: #2b3e52;
+}
+:root[data-theme='dark'] .help-article h2 {
+  color: #e7eef7;
+}
+:root[data-theme='dark'] .help-article p {
+  color: #a8b8c8;
+}
+:root[data-theme='dark'] .search-field {
+  border-color: #3b4f64;
+  background: #172638;
+  color: #9fb1c2;
+}
+:root[data-theme='dark'] .search-field input {
+  color: #dce7f2;
+}
+:root[data-theme='dark'] .help-search-clear:hover {
+  color: #dce7f2;
+  background: #223a54;
+}

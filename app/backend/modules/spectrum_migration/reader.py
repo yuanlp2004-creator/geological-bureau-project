@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 from ..legacy_migration import LegacyMigrationError
-from ..legacy_migration.reader import LegacyAccessReader
+from ..legacy_migration import LegacyAccessReader
 
 
 class SpectrumAccessReader:

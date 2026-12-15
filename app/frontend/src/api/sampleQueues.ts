@@ -1,33 +1,11 @@
 /** 样号、重复数、顺序和 SAM 文件接口；采集完成计数及关联由后端维护。 */
 import { request, requestRaw } from './client'
+import type * as Contract from './coreResponses.generated'
 
 export type SamEncoding = 'gb18030' | 'utf-8-sig'
 
-export type SampleQueueItem = {
-  id: number
-  queue_id: number
-  position: number
-  source_name: string
-  pre_name: string
-  post_name: string | null
-  repeats: number
-  expanded_bands: number
-  spectrum_hash: string | null
-  created_at: string
-  updated_at: string
-}
-
-export type SampleQueue = {
-  id: number
-  name: string
-  name_length: 10 | 12 | 20
-  status: 'draft' | 'ready' | 'completed'
-  record_count: number
-  expanded_bands: number
-  items: SampleQueueItem[]
-  created_at: string
-  updated_at: string
-}
+export type SampleQueueItem = Contract.SampleQueueItemResponse
+export type SampleQueue = Contract.CoreResponse<'GET /api/v1/sample-queues/{queue_id}'>
 
 export const sampleQueuesApi = {
   currentSampleQueue: (token: string) => request<SampleQueue | null>('/api/v1/sample-queues/current', { headers: { Authorization: `Bearer ${token}` } }),
@@ -88,7 +66,7 @@ export const sampleQueuesApi = {
     lastModifiedMs?: number,
     encoding?: SamEncoding
   ) =>
-    request<SampleQueue & { source_sha256: string }>('/api/v1/sample-queues/import', {
+    request<Contract.ImportedSampleQueueResponse>('/api/v1/sample-queues/import', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({

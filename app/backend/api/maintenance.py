@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from ..schemas.maintenance import (
     BackupCreate,
     MaintenanceActionRequest,
@@ -15,10 +15,6 @@ from .dependencies import get_runtime, require_permission
 from .errors import translate_errors
 
 router = APIRouter()
-
-
-def maintenance_error(exc: MaintenanceError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
 
 
 @router.get("/api/v1/maintenance/status", tags=["maintenance"])
@@ -42,7 +38,7 @@ def create_backup(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().backup(
             payload.output_directory, payload.filename, payload.retention_days, session.user_id
         )
@@ -52,7 +48,7 @@ def create_backup(
 def run_retention(
     session: Session = Depends(require_permission("maintenance.write")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().retention(session.user_id)
 
 
@@ -63,7 +59,7 @@ def verify_backup(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().verify_backup(backup_id)
 
 
@@ -74,7 +70,7 @@ def restore_rehearsal(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().restore_rehearsal(backup_id, session.user_id)
 
 
@@ -85,7 +81,7 @@ def checkpoint(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().checkpoint(payload.mode, session.user_id)
 
 
@@ -93,7 +89,7 @@ def checkpoint(
 def optimize(
     session: Session = Depends(require_permission("maintenance.write")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().optimize(session.user_id)
 
 
@@ -101,7 +97,7 @@ def optimize(
 def reclaim(
     session: Session = Depends(require_permission("maintenance.write")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().reclaim(session.user_id)
 
 
@@ -112,7 +108,7 @@ def cleanup_logs(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().cleanup_logs(payload.retention_days, session.user_id)
 
 
@@ -123,7 +119,7 @@ def cleanup_temp(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().cleanup_temp(payload.retention_days, session.user_id)
 
 
@@ -141,7 +137,7 @@ def help_topics(
 def help_error_code(
     code: str, _: Session = Depends(require_permission("help.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().help_topic_for_error(code)
 
 
@@ -149,5 +145,5 @@ def help_error_code(
 def help_topic(
     slug: str, _: Session = Depends(require_permission("help.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
-    with translate_errors(MaintenanceError, maintenance_error):
+    with translate_errors(MaintenanceError):
         return runtime.maintenance_service().help_topic(slug)

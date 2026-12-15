@@ -1,9 +1,9 @@
 """Acquisition-owned physical turn snapshots, frame evidence and band reads."""
 import hashlib
 import json
-import math
 
 from ...db import utc_now
+from ..wavelength import ccd_left_step, wavelength_or_none
 from .codec import _pack_uint16, _unpack_uint16, _unpack_float32, average_points
 from .monitoring_repository import attempt_key, get_monitoring_state, monitoring_config
 from .values import AcquisitionError, _json
@@ -77,12 +77,8 @@ def decoded_bands(db, sample_id, include_points=False, *, band_position=None):
 
 
 def wavelength_at(geometry, ccd, point):
-    step = ccd * geometry['points_per_ccd'] + sum(geometry['gap_points'][:ccd]) + point
-    a, b, c = geometry['ws_cof'][:3]
-    if abs(a) < 1e-15:
-        return (step - c) / b if b else None
-    value = b * b - 4 * a * (c - step)
-    return (math.sqrt(value) - b) / (2 * a) if value >= 0 else None
+    step = ccd_left_step(ccd, geometry['points_per_ccd'], geometry['gap_points']) + point
+    return wavelength_or_none(step, geometry['ws_cof'])
 
 
 def measurement_bands(db, task, sample):

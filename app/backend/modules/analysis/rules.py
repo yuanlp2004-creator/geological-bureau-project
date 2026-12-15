@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import Any
-from ..methods.units import unit_scale
+from ..methods import unit_scale
 from ..spectral_lines import canonical_lines, exposure_interval
 from .errors import AnalysisError
 

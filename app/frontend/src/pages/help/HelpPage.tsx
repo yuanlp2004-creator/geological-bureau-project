@@ -3,7 +3,6 @@ import { ChevronDown, ChevronRight, Search, X } from 'lucide-react'
 import { api, type HelpTopic } from '../../api'
 import { TaskLayout } from '../../layout/TaskLayout'
 import { HelpArticle } from './HelpArticle'
-import './help.css'
 
 export function HelpPage({ token, onToast }: { token: string; onToast: (message: string) => void }) {
   const [topics, setTopics] = useState<HelpTopic[]>([])

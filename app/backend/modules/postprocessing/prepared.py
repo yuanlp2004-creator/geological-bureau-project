@@ -10,8 +10,9 @@ import math
 import uuid
 
 from ...db import utc_now
-from ..acquisition.preparation import evaporation_records, evaporation_sources
+from ..acquisition import evaporation_records, evaporation_sources
 from ..methods import MethodDomainError
+from ..spectrum_migration import SpectrumSources
 from .errors import PostProcessingError
 from .serialization import _json, _sha
 
@@ -81,10 +82,8 @@ class PreparedImportService:
         current = self.methods.current()
         with self.database.read() as db:
             sources = []
-            for row in db.execute("SELECT source_sha256, COUNT(*) AS record_count, MIN(import_run_id) AS run_id "
-                                  "FROM spectrum_bands WHERE format='edt' GROUP BY source_sha256 ORDER BY MAX(id) DESC"):
-                run = db.execute('SELECT source_json FROM spectrum_migration_runs WHERE id=?', (row['run_id'],)).fetchone()
-                source = json.loads(run['source_json']) if run else {}
+            for row in SpectrumSources(db).evaporation_files():
+                source = json.loads(row['source_json']) if row['source_json'] is not None else {}
                 sources.append({'sha256': row['source_sha256'], 'name': source.get('name') or source.get('path') or row['source_sha256'],
                                 'path': source.get('path'), 'record_count': row['record_count']})
             targets = [_target(row) for row in db.execute('SELECT * FROM postprocessing_prepared_targets ORDER BY updated_at DESC')]
@@ -103,7 +102,7 @@ class PreparedImportService:
         with self.conversion.work.write() as transaction:
             db = transaction.connection
             method, _, layout = self._context(db, expected)
-            rows = db.execute("SELECT layout_json FROM spectrum_bands WHERE source_sha256=? AND format='edt'", (source_sha256,)).fetchall()
+            rows = SpectrumSources(db).evaporation_layouts(source_sha256)
             if not rows:
                 _error('source_missing', '请先打开蒸发摄谱文件', 404)
             if any(not _same_geometry(json.loads(row['layout_json']), layout) for row in rows):

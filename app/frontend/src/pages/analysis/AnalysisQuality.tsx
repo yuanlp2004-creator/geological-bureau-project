@@ -3,7 +3,6 @@ import { api, type AnalysisQcGroup, type AnalysisQcMember, type AnalysisRun } fr
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { qcGroupBlocksPublishing, qcHasInvalidInternalStandard } from './standardCurveModel'
 import type { useAnalysisRunActions } from './useAnalysisRunActions'
-import './analysis-quality-dialog.css'
 
 type Props = {
   selected: AnalysisRun

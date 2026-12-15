@@ -1,5 +1,7 @@
 """方法模块公共入口，保留既有消费者使用的显式导出。"""
 
+from .catalog import OpticalCatalog
+from .importing import MethodImport
 from .errors import MethodDomainError
 from .service import MethodService
 from .values import (
@@ -11,3 +13,5 @@ from .values import (
     _condition_patch,
     _normalize_conditions,
 )
+from .sample_plan import fixed_monitoring
+from .units import unit_scale

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from typing import Any
-from .algorithms import _float32, evaluate_curve
+from .curve_math import _float32, evaluate_fit
 from .errors import AnalysisError
 
 
@@ -41,7 +41,7 @@ def _raw_evaluate(fit: dict, value: float) -> float:
         h = _float32(value - xs[index])
         return _float32(ys[index] + h * (fit['dy'][index] + (value - xs[index + 1]) *
             (second[index + 1] + 2 * second[index] + h * fit['segment_slopes'][index]) / 6))
-    return _float32(evaluate_curve(fit, value))
+    return _float32(evaluate_fit(fit, value))
 
 
 def _polynomial(xs: list[float], ys: list[float], mode: str) -> tuple[list[float], bool]:
@@ -145,8 +145,7 @@ def _transform_intensity(fit: dict[str, Any], intensity: float) -> float:
 
 def evaluate_legacy_standard(fit: dict[str, Any], intensity: float) -> float:
     """FmAnaCurve.DisplayMemo uses the fit directly for the standard list."""
-    raw_fit = {key: value for key, value in fit.items() if key != 'calculation_profile'}
-    value = _raw_evaluate(raw_fit, _transform_intensity(fit, intensity))
+    value = _raw_evaluate(fit, _transform_intensity(fit, intensity))
     return _display_value(value, fit['legacy_coordinate'] == 'logarithmic')
 
 
@@ -166,11 +165,10 @@ def legacy_curve_chart(fit: dict[str, Any], intensities: list[float]) -> list[di
     edges = [_transform_intensity(fit, value) for value in (intensities[0], intensities[-1])
              if not logarithmic or value > 0]
     low, high = min(*fit['x'], *edges), max(*fit['x'], *edges)
-    raw_fit = {key: value for key, value in fit.items() if key != 'calculation_profile'}
     chart = []
     for index in range(121):
         x = _float32(low + (high - low) * index / 120)
-        y = _raw_evaluate(raw_fit, x)
+        y = _raw_evaluate(fit, x)
         chart.append({'intensity': _display_value(x, logarithmic), 'value': _display_value(y, logarithmic)})
     return chart
 
@@ -183,13 +181,12 @@ def legacy_result(fit: dict[str, Any], intensity: float) -> tuple[float, bool]:
     """Keep CalResult's exact branches and expose whether a limit replaced the result."""
     logarithmic = fit['legacy_coordinate'] == 'logarithmic'
     x = _transform_intensity(fit, intensity)
-    raw_fit = {key: value for key, value in fit.items() if key != 'calculation_profile'}
     xs, ys = fit['x'], fit['y']
     limited = False
     if x > xs[-1]:
         maximum = _float32(math.log(fit['legacy_maximum_content']) if logarithmic else fit['legacy_maximum_content'])
         try:
-            result = _raw_evaluate(raw_fit, x)
+            result = _raw_evaluate(fit, x)
         except (AnalysisError, ArithmeticError):
             result = maximum
             limited = True
@@ -202,7 +199,7 @@ def legacy_result(fit: dict[str, Any], intensity: float) -> tuple[float, bool]:
         limited = not lower <= result <= ys[0]
         result = min(ys[0], max(lower, result))
     else:
-        result = _raw_evaluate(raw_fit, x)
+        result = _raw_evaluate(fit, x)
     return _float32(math.exp(result) if logarithmic else result), limited
 
 

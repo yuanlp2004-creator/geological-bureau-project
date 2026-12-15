@@ -5,6 +5,8 @@ import re
 from enum import Enum
 from typing import Any
 
+from ...errors import DomainError
+
 
 class AcquisitionState(str, Enum):
     DRAFT = "draft"
@@ -20,23 +22,8 @@ class AcquisitionState(str, Enum):
     STOPPED = "stopped"
 
 
-class AcquisitionError(ValueError):
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        details: dict[str, Any] | None = None,
-        status_code: int = 422,
-    ):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.details = details or {}
-        self.status_code = status_code
-
-    def detail(self) -> dict[str, Any]:
-        return {"code": self.code, "message": self.message, "details": self.details}
+class AcquisitionError(DomainError):
+    pass
 
 
 _SAMPLE_KINDS = {"evaporation", "blank", "normal", "standard", "test", "preheat"}

@@ -1,33 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import type { CaptureTurn, CaptureTurnPage } from '../../api/acquisition'
-
-type BandTask = {
-  id: number
-  status: string
-  active_capture_id?: number
-  capture_turn?: CaptureTurn
-  capture_turns?: CaptureTurnPage[]
-  device_profile_id: number
-  profile: { transport: string }
-  method_id: number | null
-  method_version: number | null
-  ccd_layout_id: number
-}
-
-// Multiple exposures can have identical names, while one exposure can span many turns.
-export function bandSeries(task?: BandTask | null) {
-  const turn = task?.capture_turn
-  return typeof turn?.band_series === 'string' ? turn.band_series : turn?.group
-}
-
-export function completedBand(task?: BandTask | null) {
-  return Boolean(task?.capture_turn?.group && task.status === 'completed' && task.active_capture_id == null
-    && task.capture_turns?.length && task.capture_turns.every(turn => turn.status === 'completed'))
-}
+import { bandSeries, completedBand, isAcquisitionTask, type CaptureTask } from './captureWorkflow'
 
 // The sequence poll returns only the last active turn. Earlier turns may still be cached as
 // drafts with a refreshed status but no samples. Load their actual results for band review.
-export function useCompletedBandTurns<T extends BandTask>(token: string, task: T | null | undefined,
+export function useCompletedBandTurns<T extends CaptureTask>(token: string, task: T | null | undefined,
   read: (token: string, id: number) => Promise<T>, setTasks: Dispatch<SetStateAction<T[]>>, onToast: (text: string) => void) {
   const group = completedBand(task) ? task?.capture_turn?.group : undefined
   useEffect(() => {
@@ -45,23 +21,8 @@ export function useCompletedBandTurns<T extends BandTask>(token: string, task: T
   }, [token, group, read, setTasks, onToast])
 }
 
-export function sameCaptureSetup(task: BandTask, draft: BandTask) {
-  return draft.status === 'draft' && draft.device_profile_id === task.device_profile_id
-    && draft.profile.transport === task.profile.transport && draft.ccd_layout_id === task.ccd_layout_id
-    && draft.method_id === task.method_id && draft.method_version === task.method_version
-}
-
-// Only fetch a different turn when the operator explicitly used “仅摄本转角”.
-export async function prepareBandTurn<T extends BandTask>(source: T, first: T, singleTurn: boolean,
-  read: (id: number) => Promise<T>) {
-  if (!singleTurn || !source.capture_turn?.multiple) return first
-  const turn = first.capture_turns?.find(item => item.turn_index === source.capture_turn?.turn_index)
-  if (!turn) throw new Error('无法确定所选转角，请重新核对摄谱任务')
-  return turn.id === first.id ? first : read(turn.id)
-}
-
 // The next band's unsaved name belongs to the whole series, not to the spectrum being inspected.
-export function useNextBandName(task?: BandTask | null) {
+function useNextBandName(task?: CaptureTask | null) {
   const key = bandSeries(task)
   const [pending, setPending] = useState<{ key?: string; name: string }>()
   return {
@@ -73,9 +34,9 @@ export function useNextBandName(task?: BandTask | null) {
 
 // On interruption the server has only applied the shared input to turns that already started.
 // Replay that explicit input on a direct retry, but preserve individually named turns.
-export function useContinuousBandOverride() {
+function useContinuousBandOverride() {
   const last = useRef<{ group: string; name: string } | undefined>(undefined)
-  return (target: BandTask, continuous: boolean, edited: string | undefined, retrySource?: BandTask | null) => {
+  return (target: CaptureTask, continuous: boolean, edited: string | undefined, retrySource?: CaptureTask | null) => {
     const group = target.capture_turn?.group
     const previous = last.current
     const name = continuous && previous && previous.group === retrySource?.capture_turn?.group ? previous.name : edited
@@ -85,7 +46,39 @@ export function useContinuousBandOverride() {
   }
 }
 
-export function PreliminaryBandInput({ label, editable, value, onChange, ready }: {
+function storedBandName(task: CaptureTask) {
+  return isAcquisitionTask(task) ? task.excitation_condition.band_name : task.condition.band_name
+}
+
+export function usePreliminaryBand(task: CaptureTask | null | undefined, canContinue: boolean, canWrite: boolean) {
+  const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const next = useNextBandName(task)
+  const continuousOverride = useContinuousBandOverride()
+  const draftName = (target: CaptureTask) => {
+    const stored = storedBandName(target)
+    return drafts[target.id] ?? (typeof stored === 'string' ? stored : '')
+  }
+  return {
+    name: next.name.trim(),
+    clear: next.clear,
+    override(target: CaptureTask, continuous: boolean, retry: boolean) {
+      if (!canWrite || target.status !== 'draft') return
+      const name = draftName(target)
+      return continuousOverride(target, continuous, name === storedBandName(target) ? undefined : name, retry ? task : null)
+    },
+    input(label: string, busy: boolean, enabled: boolean, savedName: string) {
+      return <PreliminaryBandInput label={label} ready={canContinue && !busy}
+        editable={!busy && enabled && canWrite && (canContinue || task?.status === 'draft')}
+        value={canContinue ? next.name : task?.status === 'draft' && canWrite ? draftName(task) : savedName}
+        onChange={name => {
+          if (canContinue) next.change(name)
+          else if (task) setDrafts(current => ({ ...current, [task.id]: name }))
+        }} />
+    }
+  }
+}
+
+function PreliminaryBandInput({ label, editable, value, onChange, ready }: {
   label: string
   editable: boolean
   value: string

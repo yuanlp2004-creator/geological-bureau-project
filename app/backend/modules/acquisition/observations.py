@@ -104,7 +104,7 @@ class CaptureObservation:
                 if not band:
                     raise AcquisitionError('acquisition_observation_interval_unavailable', '当前谱带没有保留分时帧')
                 if band['storage_mode'] == 'averaged':
-                    burns, darks = self.service.repository.completed_exposure_frames(self.db, self.task, sample, band)
+                    burns, darks = self.service.records.completed_exposure_frames(self.db, self.task, sample, band)
                     start, end = interval
                     return {'points': self.service.measurement_interval(self.task, burns[start - 1:end], darks),
                             'sample_id': sample['id'], 'turn_index': self.turn_index, 'ccd_index': ccd}

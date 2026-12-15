@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from ..auth import Session
 from ..modules.acquisition import AcquisitionError, LegacyHardwareService
 from ..runtime import Runtime
@@ -17,12 +17,8 @@ router = APIRouter()
 def save_hardware_analysis_sample(task_id: int, payload: HardwareAnalysisSample,
     session: Session = Depends(require_permission('hardware-acquisition.execute')),
     _: Session = Depends(require_permission('acquisition.write')), *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    with translate_errors(AcquisitionError, hardware_error):
+    with translate_errors(AcquisitionError):
         return LegacyHardwareService(runtime.database).save_analysis_sample(task_id, payload.model_dump(), session.user_id)
-
-
-def hardware_error(exc: AcquisitionError) -> HTTPException:
-    return HTTPException(status_code=exc.status_code, detail=exc.detail())
 
 
 @router.get("/api/v1/hardware-acquisitions/options", tags=["hardware-acquisition"])
@@ -50,7 +46,7 @@ def get_hardware_acquisition_task(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(AcquisitionError, hardware_error):
+    with translate_errors(AcquisitionError):
         return LegacyHardwareService(runtime.database).get_task(task_id, include_points=include_points)
 
 
@@ -63,7 +59,7 @@ def hardware_acquisition_frames(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict[str, Any]]:
-    with translate_errors(AcquisitionError, hardware_error):
+    with translate_errors(AcquisitionError):
         return LegacyHardwareService(runtime.database).frames(task_id, step_id=step_id, include_points=include_points)
 
 
@@ -74,7 +70,7 @@ def hardware_acquisition_traces(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict[str, Any]]:
-    with translate_errors(AcquisitionError, hardware_error):
+    with translate_errors(AcquisitionError):
         return LegacyHardwareService(runtime.database).traces(task_id)
 
 
@@ -85,5 +81,5 @@ def hardware_acquisition_decisions(
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict[str, Any]]:
-    with translate_errors(AcquisitionError, hardware_error):
+    with translate_errors(AcquisitionError):
         return LegacyHardwareService(runtime.database).decisions(task_id)

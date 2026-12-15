@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from typing import Any
-from ..analysis.contracts import RecalculationAnalysis
+from ..analysis import RecalculationAnalysis
 from ..analysis import AnalysisError
 from ..methods import MethodService
 from ..acquisition_import import AcquisitionRecordImporter

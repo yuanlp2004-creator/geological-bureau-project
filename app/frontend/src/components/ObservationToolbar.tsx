@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { SpectroscopyToolButton } from './SpectroscopyToolButton'
 import { spectrumAxisZoomState, ZOOM_IN, ZOOM_OUT, type SpectrumAxis } from './spectrumZoom'
-import './observation-toolbar.css'
 
 type Props = {
   navigation?: ReactNode

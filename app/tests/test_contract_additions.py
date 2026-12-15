@@ -197,6 +197,8 @@ def test_measurement_concentration_uses_published_curve(method_client):
     response = client.post("/api/v1/methods", headers=headers, json={
         "name": "即时浓度方法",
         "conditions": {
+            # A field recording need not contain this method's synthetic standard peaks.
+            "simulation_model": "method-peaks-v1",
             "pre_excitation_seconds": 1, "frame_count": 2, "dark_frame_count": 1,
             "sample_repeats": 1, "standard_repeats": 1,
             "angle_exposures": [{"angle_deg": 0, "storage_mode": "averaged", "start_frame": 1, "end_frame": 2}],
@@ -228,6 +230,9 @@ def test_measurement_concentration_uses_published_curve(method_client):
     run = _finish(analysis, analysis.create_run({"acquisition_sample_ids": [task["samples"][0]["id"] for task in tasks]}))
     assert run["status"] == "completed", run
     run = analysis.build_quality(run["id"])
+    standard_signals = [row["quantitative_signal"] for row in run["line_results"]
+                        if row["line_id"] == line_id and row["sample_position"] < 4]
+    assert len(set(standard_signals)) == 4, standard_signals
     run = analysis.fit_standard_curve(run["id"], line_id, {"reason": "验证即时浓度", "fit_mode": "linear", "coordinate_type": "normal"})
     curve_id = run["curves"]["lines"][0]["snapshots"][-1]["id"]
     run = analysis.publish_standard_curve(run["id"], line_id, curve_id, "验证即时浓度")

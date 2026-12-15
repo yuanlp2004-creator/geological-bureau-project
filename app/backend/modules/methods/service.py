@@ -6,6 +6,8 @@ import json
 import sqlite3
 from copy import deepcopy
 from typing import Any
+from .line_validation import validate_spectral_lines
+from .lines import canonical_lines
 from ...db import Database, utc_now
 from ...schemas.methods import MethodCondition, MethodCreate, MethodLineEdit, MethodSave, MethodUpdate
 from .values import _condition_patch, _json, _normalize_conditions, validate_method_name, DEFAULT_CONDITIONS
@@ -15,7 +17,7 @@ from .repository import MethodRepository
 from .runtime import MethodRuntime
 from .validation import MethodValidator
 from .snapshots import MethodSnapshotReader
-from .line_editing import MethodLineEditor
+from .line_editing import MethodLineEditor, apply_line_input, bind_new_line
 from .units import convert_line_unit
 
 
@@ -182,8 +184,6 @@ class MethodService:
         return prepared_layout_geometry(layout)
 
     def _canonical_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from ..spectral_lines import canonical_lines
-
         from .legacy_values import legacy_payload
         result = legacy_payload(payload)
         conditions = result.get("conditions", deepcopy(DEFAULT_CONDITIONS))
@@ -195,8 +195,6 @@ class MethodService:
     def _validate_payload(
         self, payload: dict[str, Any], db: sqlite3.Connection
     ) -> tuple[dict[str, Any], list[dict[str, str]]]:
-        from ..spectral_lines import validate_spectral_lines
-
         canonical = self._canonical_payload(payload)
         errors = self.validation.validate_conditions(canonical["conditions"], db)
         errors.extend(validate_spectral_lines(self, db, canonical["conditions"], canonical["lines"]))
@@ -271,8 +269,6 @@ class MethodService:
         source: dict[str, Any], conditions: MethodCondition | dict[str, Any] | None,
         line_edit: MethodLineEdit | None, *, explicit_draft: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], tuple[str, str, dict[str, Any]] | None]:
-        from ..spectral_lines import apply_line_input, bind_new_line
-
         result = deepcopy(source)
         # 先以编辑器显示的单位应用谱线，再随整套方法换算一次。两处编辑共用最终校验。
         edit = apply_line_input(result["lines"], line_edit.line_id, line_edit.input) if line_edit else None
