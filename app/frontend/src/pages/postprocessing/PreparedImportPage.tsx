@@ -189,7 +189,7 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
       </div>
       <p className="prepared-storage-note">帧区间包含起止帧。保存色散更新所选 EDT 的新版工作副本。</p>
     </section>
-    {conflict && <ViewerDialog title="输出样品集已存在" onClose={()=>setConflict(false)}>
+    {conflict && <ViewerDialog width={480} title="输出样品集已存在" onClose={()=>setConflict(false)}>
       <p>“{targetName.trim()}”已有 {target?.records.length ?? 0} 条记录，请选择本次导入方式。</p>
       <p>替换更新样品集中的记录，已有样品和分析历史仍会保留。</p>
       <div className="prepared-conflict-actions"><button className="secondary-button" onClick={()=>setConflict(false)}>取消</button>

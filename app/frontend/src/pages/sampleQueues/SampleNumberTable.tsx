@@ -181,11 +181,13 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
     data-columns={columns} data-page-size={pageSize}>
     <div className="sample-number-toolbar">
       <nav aria-label="样号分页">
-        <span>第 {currentPage + 1} / {pages} 页 · 共 {items.length} 项</span>
+        <span>{pages > 1 && `第 ${currentPage + 1} / ${pages} 页 · `}共 {items.length} 项</span>
+        {pages > 1 && <>
         <button className="icon-button compact" aria-label="上一页样号" disabled={currentPage === 0 || locked}
           onClick={() => turnPage(currentPage - 1)}><ChevronLeft size={15} /></button>
         <button className="icon-button compact" aria-label="下一页样号" disabled={currentPage + 1 >= pages || locked}
           onClick={() => turnPage(currentPage + 1)}><ChevronRight size={15} /></button>
+        </>}
       </nav>
     </div>
     <div ref={scrollRef} className="sample-number-scroll" tabIndex={0} role="region" aria-label="样号表格" {...grid.events}

@@ -4,7 +4,6 @@ import { calculationProfileLabel } from '../../components/calculationProfile'
 import {
   BarChart3,
   ListChecks,
-  Play,
   ShieldAlert,
   StepForward,
   X,
@@ -33,6 +32,12 @@ import { availableId, restoreAnalysisSelection } from '../../stores/workbenchRes
 import { useAnalysisOptions } from './useAnalysisOptions'
 import { AnalysisSetup, useAnalysisSetup } from './AnalysisSetup'
 import { useAnalysisRunActions } from './useAnalysisRunActions'
+import { standardCurveLineLabel } from './StandardCurveWorkspace'
+
+function canReview(run: AnalysisRun | null) {
+  return Boolean(run && run.status !== 'draft' && (run.status === 'completed' || run.status === 'failed'
+    || run.checkpoint?.status === 'pending' || run.line_results.length || run.failure_code || run.failure_message))
+}
 
 export function AnalysisPage(props: Props) {
   return <AnalysisWorkspace key={JSON.stringify([props.token, props.userId, props.permissionsKey, props.methodVersionId])} {...props} />
@@ -71,7 +76,8 @@ function AnalysisWorkspace({
   const [adjustments, setAdjustments] = useState<Record<string, number>>({})
   const [preview, setPreview] = useState<{ title: string; html: string } | null>(null)
   const [railCollapsed, setRailCollapsed] = useState(false)
-  const [manager, setManager] = useState<'setup' | 'review' | null>(null)
+  const [requestedManager, setManager] = useState<'setup' | 'review' | null>(null)
+  const manager = requestedManager === 'review' && !canReview(selected) ? null : requestedManager
   const [checkingLine, setCheckingLine] = useState<string | null>(null)
   const [output, setOutput] = useState<'history' | 'report' | null>(null)
   const [spectrumRevision, setSpectrumRevision] = useState(0)
@@ -192,7 +198,9 @@ function AnalysisWorkspace({
     return runPageAction(onToast, '无法生成曲线预览',
       () => api.analysisCurvePreview(token, selected.id, snapshot.id, mode),
       html => {
-        setPreview({ title: `${snapshot.line_id} · ${mode === 'image' ? '图像' : '文本'}预览`, html })
+        const line = selected.curves.lines.find(item => item.line_id === snapshot.line_id)
+        const name = line ? standardCurveLineLabel(line) + ' nm' : snapshot.line_id
+        setPreview({ title: `${name} · ${mode === 'image' ? '图像' : '文本'}预览`, html })
       }, { setBusy, isCurrent: valid })
   }
 
@@ -250,7 +258,7 @@ function AnalysisWorkspace({
   }, [visit, loadedVisit, selected, manager, setup.draft, railCollapsed, viewByRun, lineByRun, curveLineId])
   const activeSnapshot = curveLine?.snapshots.find((item) => item.id === curveLine.active_curve_snapshot_id)
   const shownSnapshot = curveLine?.snapshots[curveLine.snapshots.length - 1] ?? activeSnapshot
-  const standardCurveView = manager === 'review' && currentView === 'curve' && Boolean(curveLine)
+  const standardCurveView = manager === 'review' && currentView !== 'raw' && Boolean(curveLine)
   const qcGroups =
     selected?.quality.latest_snapshot?.groups.filter((group) => !curveLineId || group.line_id === curveLineId) ?? []
   const pendingReviewCount = qcGroups.filter(qcGroupBlocksPublishing).length
@@ -320,7 +328,7 @@ function AnalysisWorkspace({
     }), numbering ? '当前分析副本的样品编号已保存' : '当前分析副本的样品编号已清除')
   }
 
-  const reviewTitle = standardCurveView ? '标准曲线' : currentView === 'standards' ? '标准点修正与管理样适配' : '分析结果与复核'
+  const reviewTitle = standardCurveView ? '标准曲线' : '分析结果与复核'
   const runsFailure = runsError && (
     <div role="alert" className="auth-error">
       <span>无法读取分析批次。{runsError}</span>
@@ -345,12 +353,6 @@ function AnalysisWorkspace({
             </p>
           </div>
           <div className="analysis-actions">
-            {selected.status === 'draft' && (
-              <button className="primary-button" onClick={() => setManager(null)} disabled={busy || !canExecute}>
-                <Play size={16} aria-hidden="true" />
-                返回谱图校线
-              </button>
-            )}
             {selected.status === 'running' && (
               <button className="primary-button" onClick={() => void act('step')} disabled={busy || !canExecute}>
                 <StepForward size={15} />
@@ -365,7 +367,7 @@ function AnalysisWorkspace({
             )}
           </div>
         </div>}
-        {selected.failure_code && (
+        {(selected.failure_code || selected.failure_message) && (
           <div className="analysis-failure">
             <ShieldAlert size={17} />
             <div>
@@ -412,7 +414,7 @@ function AnalysisWorkspace({
         )}
         {currentView !== 'raw' && (
           <div className="analysis-review-content">
-            {currentView === 'curve' && curveLine && (
+            {curveLine && (
               <AnalysisCurves
                 curveLine={curveLine}
                 canCurve={canCurve}
@@ -426,21 +428,17 @@ function AnalysisWorkspace({
                 canPrint={canPrint}
                 printCurve={printCurve}
                 selectLine={(lineId) => setLineByRun((current) => ({ ...current, [selected.id]: lineId }))}
-                onEditStandards={() => changeView('standards')}
+                corrections={{
+                  open: currentView === 'standards',
+                  toggle: open => changeView(open ? 'standards' : 'curve'),
+                  render: controls => <AnalysisStandards controls={controls}
+                    curveLine={curveLine} selected={selected} setAdjustments={setAdjustments}
+                    adjustments={adjustments} busy={busy || Boolean(pendingReviewCount)}
+                    canCurve={canCurve} curveAction={curveAction} />
+                }}
                 repeatability={pendingReviewCount
                   ? { pending: pendingReviewCount, check: () => setCheckingLine(lineKey) } : undefined}
                 next={{ disabled: nextLineDisabled, action: () => void nextLine() }}
-              />
-            )}
-            {currentView === 'standards' && curveLine && (
-              <AnalysisStandards
-                curveLine={curveLine}
-                selected={selected}
-                setAdjustments={setAdjustments}
-                adjustments={adjustments}
-                busy={busy || Boolean(pendingReviewCount)}
-                canCurve={canCurve}
-                curveAction={curveAction}
               />
             )}
           </div>
@@ -480,7 +478,7 @@ function AnalysisWorkspace({
         sampleNamesOptionsStatus={!options && optionsStatus} onRequestSampleNames={requestOptions}
         repeatDefaults={options?.method_versions.find(method => method.method_version_id === selected?.method_version_id)?.repeat_defaults}
         onSaveSampleNames={saveSampleNames} onShowRail={() => setRailCollapsed(false)}
-        onReview={() => { changeView(selected?.status === 'completed' ? 'curve' : 'raw'); setManager('review') }}
+        onReview={canReview(selected) ? () => { changeView(selected?.status === 'completed' ? 'curve' : 'raw'); setManager('review') } : undefined}
         busy={busy} paused={paused} railCollapsed={railCollapsed} followSample={options?.preferences?.look_band} onHideRail={() => setRailCollapsed(true)}
         onViewMerges={selected?.curves.merges.length ? () => setOutput('history') : undefined}
         onReport={canReport && currentMerge?.results.length ? () => setOutput('report') : undefined}
@@ -493,6 +491,8 @@ function AnalysisWorkspace({
           if (!valid()) return
           invalidate()
           setSelected(null)
+          setManager(null)
+          onCurrentRunChange?.(null)
           setPreview(null)
           setPaused(false)
           setBusy(false)
@@ -538,7 +538,7 @@ function AnalysisWorkspace({
       )}
       {preview && (
         <ViewerDialog title={preview.title} onClose={() => setPreview(null)}>
-          <PreviewFrame className="standard-curve-preview" title={preview.title} srcDoc={preview.html} />
+          <PreviewFrame fit="curve" className="standard-curve-preview" title={preview.title} srcDoc={preview.html} />
         </ViewerDialog>
       )}
     </div>

@@ -12,7 +12,7 @@
 .intensity-report-page .intensity-run-selector { margin-top: 16px; }
 .intensity-report-page .intensity-output-note { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .intensity-report-page .intensity-more-options { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
-.intensity-report-page .intensity-more-options > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.intensity-report-page .intensity-more-options > h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .intensity-report-page .intensity-more-options .analysis-actions { flex-wrap: wrap; margin: 12px 0; }
 .intensity-report-page .intensity-table-scroll { max-width: 100%; overflow: auto; margin-top: 16px; }
 .intensity-report-page .intensity-table-scroll table { width: 100%; border-collapse: collapse; font-size: 12px; }

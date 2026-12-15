@@ -15,7 +15,6 @@ import {
   RefreshCw
 } from 'lucide-react'
 import { api, type AuthUser, type SpectrumMigrationDiagnostic, type SpectrumMigrationRun } from '../../api'
-import { CopyableCode } from '../../components/InformationDisplay'
 import { MigrationCheckList } from './MigrationCheckList'
 import { MigrationLayout } from './MigrationLayout'
 import { formatDateTime } from '../../components/dateFormat'
@@ -75,7 +74,7 @@ export function SpectrumMigrationPage({
   const commit = async () => {
     if (!activeRun || !(await confirm({
       title: '提交旧谱迁移',
-      message: '确认把本次谱数据暂存原子提交到 SQLite？',
+      message: '确认将暂存的谱数据一起提交？任一项失败将全部回滚。',
       confirmLabel: '提交',
     }))) return
     setBusy(true)
@@ -84,7 +83,7 @@ export function SpectrumMigrationPage({
       const run = await api.commitSpectrumMigration(token, activeRun.id)
       setActiveRun(run)
       await load()
-      onToast(run.already_committed ? '迁移已提交，本次未生成重复记录' : '谱数据已完成原子提交')
+      onToast(run.already_committed ? '迁移已提交，本次未生成重复记录' : '谱数据已提交迁移')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '提交失败，目标数据已回滚')
     } finally {
@@ -114,13 +113,13 @@ export function SpectrumMigrationPage({
           </span>
           <button type="button" className="secondary-button" onClick={load} disabled={busy}>
             <RefreshCw size={15} className={busy ? 'spin' : ''} />
-            重新检测
+            重新检查读取器
           </button>
         </div> </div>
           </div>
           <p className="migration-note">
             <Info size={14} />
-            服务会先复制到临时目录读取，并前后核对大小、修改时间和 SHA-256；原文件不会写入或修复。
+            仅读取临时副本，校验原件是否发生变化。
           </p>
           <FormFeedback feedback={stageFeedback} />
           <LegacySourcePicker
@@ -143,7 +142,7 @@ export function SpectrumMigrationPage({
           </label>
           <div className="migration-form-footer">
             <span>支持 {diagnostic?.formats?.join(' / ').toUpperCase() ?? 'CDT / CMT / EDT / WDT'}</span>
-            <button className="primary-button" type="submit" disabled={!canWrite || busy || !diagnostic?.available}>
+            <button className="primary-button" type="submit" disabled={!canWrite || busy || !diagnostic?.available || !path.trim()}>
               <Database size={15} />
               {busy ? '正在校验…' : '只读暂存并校验'}
             </button>
@@ -161,7 +160,6 @@ export function SpectrumMigrationPage({
                 </span>
               </h2>
             </div>
-            <CopyableCode value={activeRun.fingerprint} visibleLength={16} />
           </div>
           <div className="migration-count-grid spectrum-count-grid">
             <div>
@@ -191,10 +189,9 @@ export function SpectrumMigrationPage({
               <MigrationCheckList checks={report?.checks ?? {}} status={activeRun.status} />
             </div>
             <div>
-              <h3>源文件指纹</h3>
+              <h3>源文件</h3>
               <div className="spectrum-fingerprint">
                 <strong title={activeRun.source_file.name}>{activeRun.source_file.name}</strong>
-                <code>{activeRun.source_file.sha256}</code>
                 <small>
                   {(activeRun.source_file.size / 1024 / 1024).toFixed(2)} MB ·{' '}
                   {formatDateTime(activeRun.source_file.mtime_ns / 1e6)}
@@ -204,8 +201,7 @@ export function SpectrumMigrationPage({
                 <div className="spectrum-layout-facts">
                   <span>CCD 映射</span>
                   <code>{layout.ccd_indices.join(', ')}</code>
-                  <span>端序</span>
-                  <code>{layout.endianness}</code>
+                  <span>字节序</span><span>{layout.endianness}</span>
                 </div>
               )}
             </div>
@@ -248,13 +244,13 @@ export function SpectrumMigrationPage({
               {activeRun.status === 'staged'
                 ? '提交使用单个 SQLite 事务；任一记录失败都会完整回滚。'
                 : activeRun.status === 'committed'
-                  ? '同一源文件 SHA-256 再次导入不会创建重复数据。'
+                  ? '同一文件再次导入不会创建重复数据。'
                   : '本次提交已回滚，可重新暂存后再试。'}
             </span>
             {activeRun.status === 'staged' && (
               <button className="primary-button" onClick={commit} disabled={!canWrite || busy}>
                 <CheckCircle2 size={15} />
-                原子提交
+                提交迁移
               </button>
             )}
           </div>
@@ -286,7 +282,6 @@ export function SpectrumMigrationPage({
                     {formatDateTime(run.created_at)} · {run.report.record_count} 条谱带
                   </small>
                 </div>
-                <code title={run.fingerprint}>{run.fingerprint.slice(0, 12)}</code>
                 <ChevronRight size={15} />
               </button>
             ))}

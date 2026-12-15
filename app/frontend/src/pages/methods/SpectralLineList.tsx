@@ -85,6 +85,7 @@ export function SpectralLineList({
   const angles = new Set(lines.flatMap(line => line.detectability?.angle_deg ?? []))
   if (filters.ccdFilter !== 'all' && filters.ccdFilter !== 'unassigned') ccdIndices.add(Number(filters.ccdFilter))
   if (filters.angleFilter !== 'all' && filters.angleFilter !== 'undetermined') angles.add(Number(filters.angleFilter))
+  const filtering = (Object.keys(filters) as (keyof SpectralLineFilters)[]).some(key => filters[key] !== defaultSpectralLineFilters[key])
   const batch = buildBatchPreviewSummary(lines, visibleLines, batchSelectedIds)
   const setFilter = <K extends keyof SpectralLineFilters,>(key: K, value: SpectralLineFilters[K]) =>
     setFilters({ ...filters, [key]: value })
@@ -164,10 +165,10 @@ export function SpectralLineList({
             </select>
           </label>
         </div>
-        <div className="spectral-filter-actions">
+        {filtering && <div className="spectral-filter-actions">
           <span role="status">显示 {visibleLines.length} / {lines.length} 条</span>
           <button type="button" onClick={() => setFilters(defaultSpectralLineFilters)}>重置筛选</button>
-        </div>
+        </div>}
         {selectedId != null && !visibleLines.some(line => line.id === selectedId) && (
           <div className="spectral-filter-actions spectral-selected-hidden">
             <span>当前编辑项在筛选结果外</span>
@@ -175,15 +176,15 @@ export function SpectralLineList({
           </div>
         )}
       </div>
-      <div className="spectral-sortbar">
+      {movable.length >= 2 && <div className="spectral-sortbar">
         <span>排序</span>
-        <button onClick={() => sortBy('element')} disabled={!canWrite || busy || movable.length < 2}>
+        <button onClick={() => sortBy('element')} disabled={!canWrite || busy}>
           按元素
         </button>
-        <button onClick={() => sortBy('wavelength_nm')} disabled={!canWrite || busy || movable.length < 2}>
+        <button onClick={() => sortBy('wavelength_nm')} disabled={!canWrite || busy}>
           按波长
         </button>
-      </div>
+      </div>}
       {batch.totalCount > 0 && <BatchPreview summary={batch} onClear={clearBatchSelection} />}
       <div className="spectral-line-list" ref={list}>
         {collection && !visibleLines.length && <p className="spectral-list-empty">没有符合条件的谱线</p>}

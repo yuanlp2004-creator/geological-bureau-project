@@ -124,10 +124,12 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
     {error ? <p role="alert">{error}</p> : details ? <CompactPointDetails details={details} sampleName={sampleName} bandName={bandName} />
       : <p role="status">正在读取分时数据…</p>}
   </section>
-  return <section className="spectrum-point-details" aria-label="原始积分明细">
+  return <section className="spectrum-point-details dialog-scroll-body" aria-label="原始积分明细">
     {outputMenu}
     <div className="analysis-actions">
-      <button className="secondary-button" disabled={point == null || busy} onClick={() => void load()}>{autoLoad?'刷新明细':'查看分时明细'}</button>
+      {(!autoLoad || error) && <button className="secondary-button" disabled={point == null || busy}
+        onClick={() => void load()}>{error ? '重试' : '查看分时明细'}</button>}
+      {autoLoad && point != null && !details && !error && <span role="status">正在读取分时数据…</span>}
       {details && <>
         <button className="secondary-button" disabled={unavailable} onClick={() => void copy(true)}>纵向复制</button>
         <button className="secondary-button" disabled={unavailable} onClick={() => void copy(false)}>横向复制</button>
@@ -139,7 +141,7 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
     {details && <>
       <p>CCD {details.ccd_index + 1} · 点 {details.point_index + 1} · 预激 {details.pre_excitation_seconds ?? '未记录'} 秒 ·
         燃烧 {details.burn_cycle_seconds ?? '未记录'} 秒 × {details.burn_count} · 空白 {details.dark_cycle_seconds ?? '未记录'} 秒 × {details.dark_count}</p>
-      <div className="table-scroll" style={{ maxHeight: 300, overflow: 'auto' }} tabIndex={0}
+      <div className="table-scroll dialog-scroll-region" style={{ maxHeight: 300, overflow: 'auto' }} tabIndex={0}
         onContextMenu={event => { if (point !== null) menu.open(event, point) }}><table><thead><tr><th>阶段</th><th>积分序号</th><th>原始强度 ADC</th></tr></thead>
         <tbody>{details.rows.map((row) => <tr key={`${row.phase}:${row.integration}`}>
           <td>{row.phase === 'burn' ? '燃烧' : '空白'}</td><td>{row.integration}</td><td>{row.value}</td>

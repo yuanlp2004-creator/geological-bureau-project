@@ -702,3 +702,5 @@
 :root[data-theme='dark'] .postprocessing-interval-result > div {
   background: #16283a;
 }
+
+.recalculation-settings-footer .checkbox-row { max-height: 6em; overflow: auto; }

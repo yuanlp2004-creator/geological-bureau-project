@@ -634,8 +634,11 @@ def test_s17_quality_adjust_fit_publish_merge_and_print_replay(tmp_path: Path) -
         )}
         assert audited == decisions
 
-    html = service.curve_preview(run_id, first_snapshot["id"], "text")
-    assert f"曲线快照 #{first_snapshot['id']}" in html and first_snapshot["result_sha256"] in html
+    for mode in ("text", "image"):
+        html = service.curve_preview(run_id, first_snapshot["id"], mode)
+        assert f"曲线快照 #{first_snapshot['id']}" in html
+        assert first_snapshot["result_sha256"] not in html and "SHA-256" not in html
+        assert "<details" not in html and "曲线详情" not in html
     pdf, metadata = service.print_curve(run_id, first_snapshot["id"], "image")
     assert pdf.startswith(b"%PDF") and hashlib.sha256(pdf).hexdigest() == metadata["sha256"]
     replay_pdf, replay_metadata = service.print_curve(run_id, first_snapshot["id"], "image")

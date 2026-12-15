@@ -272,3 +272,17 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+:root .app-shell .viewer-operation-dialog > .viewer-dialog-actions { justify-content: flex-end; }
+:root .app-shell .spectrum-file-fields {
+  grid-template-columns: minmax(0, 2fr) minmax(130px, 1fr);
+  margin-bottom: 0;
+}
+:root .app-shell .spectrum-print-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.spectrum-print-fields > label:first-child:nth-last-child(5) { grid-column: 1 / -1; }
+:root .app-shell .viewer-operation-dialog > .spectrum-point-details .analysis-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}

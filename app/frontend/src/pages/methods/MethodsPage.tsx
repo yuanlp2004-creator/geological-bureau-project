@@ -521,7 +521,6 @@ export function MethodsPage({
               <span className={`version-chip ${selectedVersion?.state}`}>
                 {unsaved ? '待保存' : '已保存'}
               </span>
-              {selected.is_current && <span className="current-chip">当前运行</span>}
               {selected.status !== 'active' && (
                   <span className="issue-chip">{selected.status === 'paused' ? '已停用' : '已删除'}</span>
               )}
@@ -582,7 +581,7 @@ export function MethodsPage({
             )}
           </div>
           <div className="method-library-actions file-actions">
-            <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="methods" label="打开方法" disabled={busy} onOpened={async result => {
+            <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="methods" label="打开方法文件" disabled={busy} onOpened={async result => {
               if (unsaved || formDirty || lineDirty) {
                 const next = await api.methods(token)
                 setMethods(current => [...current, ...next.filter(item => !current.some(existing => existing.id === item.id))])

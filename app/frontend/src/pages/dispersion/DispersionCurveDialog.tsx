@@ -151,12 +151,21 @@ export function DispersionCurveDialog({ active, token, canWrite, busy, gapLimits
       {error && <p className="dispersion-legacy-error" role="alert">{error}</p>}
       <FormFeedback feedback={wavelengthFeedback} />
     </dialog>
-    <SpectroscopyTaskDialog open={saveOpen} title="保存色散曲线" busy={busy} feedback={saveFeedback} onCancel={() => { saveFeedback.clear(); setSaveOpen(false) }}
+    <SpectroscopyTaskDialog width={480} open={saveOpen} title="保存色散曲线" busy={busy} feedback={saveFeedback} onCancel={() => { saveFeedback.clear(); setSaveOpen(false) }}
       actions={<button type="button" disabled={!enabled || !name.trim()} onMouseDown={event => event.preventDefault()} onClick={() => void save()}>保存</button>}>
-      <label className="field"><span>已有色散曲线</span><select aria-label="选择已有色散曲线" size={Math.max(2,Math.min(5,names.length+1))} value={names.includes(name)?name:''} disabled={busy} onChange={event=>setName(event.target.value)}>
-        <option value="">新建曲线</option>{names.map(value=><option key={value} value={value}>{value}</option>)}
-      </select></label>
-      <label className="field"><span>曲线名称</span><input {...saveFeedback.field('name')} aria-label="色散曲线名称" maxLength={120} value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+      <div className="dispersion-setup">
+        <label className="field"><span>已有色散曲线</span>
+          <select aria-label="选择已有色散曲线" value={names.includes(name) ? name : ''} disabled={busy}
+            onChange={event => setName(event.target.value)}>
+            <option value="">新建曲线</option>
+            {names.map(value => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>曲线名称</span>
+          <input {...saveFeedback.field('name')} aria-label="色散曲线名称" maxLength={120} value={name}
+            disabled={busy} onChange={event => setName(event.target.value)} />
+        </label>
+      </div>
       <p className="field-help">同名曲线保留原版本，本次保存为新版本。</p>
     </SpectroscopyTaskDialog>
   </>

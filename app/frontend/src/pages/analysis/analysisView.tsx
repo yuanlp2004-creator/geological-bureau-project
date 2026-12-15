@@ -19,7 +19,7 @@ export type Props = WorkbenchIdentity & {
   canReadMethods: boolean
   canSaveMethod?: boolean
   information?: { expanded: boolean; setExpanded: (value: boolean) => void }
-  onCurrentRunChange?: (run: AnalysisRun) => void
+  onCurrentRunChange?: (run: AnalysisRun | null) => void
   onToast: (message: string) => void
 }
 

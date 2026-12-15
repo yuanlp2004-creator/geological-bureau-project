@@ -51,17 +51,19 @@ export function ReportBuilder({ source, templates, canWrite, busy, onCreate, onT
       filters: { sample_name: sampleFilter, element: elementFilter }
     })
   }
+  if (!source) return <section className="surface report-builder">
+    <div className="empty-state report-empty">
+      <FileInput size={20} aria-hidden="true" />
+      <div><strong>尚未选择报告数据</strong><small>请打开 DAT 报告文件，或在“样品分析”中选择已完成的批次。</small></div>
+    </div>
+  </section>
   return (
     <section className="surface report-builder" onChangeCapture={feedback.clear}>
       <div className="surface-heading"><SectionHeading title="报告设置" /></div>
-      {source ? <div {...feedback.field('analysis_run_ids', 'legacy_result_ids')} className="report-current-source" data-testid="report-current-source">
+      <div {...feedback.field('analysis_run_ids', 'legacy_result_ids')} className="report-current-source" data-testid="report-current-source">
         <strong title={source.name}>{source.name}</strong>
         <span>{source.kind === 'dat' ? 'DAT 结果' : '分析批次'} · {source.sampleCount} 个样品</span>
-        {source.kind === 'analysis' && source.status !== 'completed' && <span>当前批次尚未完成分析</span>}
-      </div> : <div className="empty-state report-empty">
-        <FileInput size={20} aria-hidden="true" />
-        <div><strong>尚未选择报告数据</strong><small>请打开 DAT 报告文件，或在“样品分析”中打开要输出的批次。</small></div>
-      </div>}
+      </div>
         <FormFeedback feedback={feedback} />
         <div className="report-form">
           <div className="report-format-fields">

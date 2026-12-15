@@ -10,15 +10,25 @@ import {
   type PostProcessingRecalculationOptions,
   type PostProcessingRun
 } from '../../api'
-import { shortHash, formatMeasureTime } from './formatting'
+import { pdtConfirmation } from './pdtConfirmation'
+import { formatMeasureTime } from './formatting'
 import type { AnalysisCurveSnapshot } from '../../api'
 import type { RecalculationCurveDetail, RecalculationCurveDraft } from '../../api/postprocessing'
-import { StandardCurveWorkspace, standardCurveLineLabel, type StandardCurveAdjustment } from '../analysis/StandardCurveWorkspace'
+import { fitModes, StandardCurveWorkspace, standardCurveLineLabel, type StandardCurveAdjustment } from '../analysis/StandardCurveWorkspace'
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { useWorkbenchVisit, type WorkbenchIdentity } from '../../stores/workbenchStore'
 import { restorePostProcessingSelection } from '../../stores/workbenchRestore'
 import { recalculationIsDirty, type RegisterDirtyGuard } from '../../layout/navigationGuard'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
+
+type Source = PostProcessingRecalculationOptions['sources'][number]
+
+function sourceLabel(source: Source) {
+  if (source.kind !== 'sample') return source.label || source.id
+  const task = source.task_id == null ? source.id : `任务 #${source.task_id}`
+  const repeat = source.repeat_index == null ? '' : ` · 重复 ${source.repeat_index + 1}`
+  return `${source.label || '未编号'} · ${task}${repeat}`
+}
 
 type CurveWorkspace = Pick<AnalysisCurveSnapshot, 'points' | 'fit_mode' | 'coordinate_type'>
 type WorkingCurve = {
@@ -75,7 +85,11 @@ export function PostProcessingPage({
   const [sourceQuery, setSourceQuery] = useState('')
   const [selectedCurves, setSelectedCurves] = useState<number[]>([])
   const [profile, setProfile] = useState<'legacy_2_0_2' | 'modern_v1'>('legacy_2_0_2')
-  const [allowOlderMethod, setAllowOlderMethod] = useState(false)
+  const [confirmedSelection, setConfirmedSelection] = useState<string>()
+  const confirmationRecords = pdtConfirmation(options, selectedSources, methodVersionId)
+  const selectionKey = JSON.stringify([methodVersionId, profile, selectedSources, confirmationRecords])
+  const allowOlderMethod = confirmationRecords.length > 0 && confirmedSelection === selectionKey
+  useEffect(() => { setConfirmedSelection(undefined) }, [selectionKey])
   const [format, setFormat] = useState<'txt' | 'csv' | 'excel'>('csv')
   const [directory, setDirectory] = useState('')
   const [filename, setFilename] = useState('s18-export')
@@ -156,7 +170,7 @@ export function PostProcessingPage({
           setSourceQuery(next.sourceQuery)
           setSelectedCurves(next.selectedCurves)
           setViewedId(next.viewedCurveId)
-          setAllowOlderMethod(next.allowOlderMethod)
+          setConfirmedSelection(undefined)
           setFormat(next.format)
           setFilename(next.filename)
           setSetupOpen(next.setupOpen)
@@ -426,14 +440,14 @@ export function PostProcessingPage({
                           {selectedSources.length} / {options.sources.length}
                         </span>
                       </div>
-                      <div>
+                      {filteredSources.length > 1 && <div>
                         <button type="button" onClick={selectVisibleSources}>
                           全选
                         </button>
                         <button type="button" onClick={invertVisibleSources}>
                           反选
                         </button>
-                      </div>
+                      </div>}
                     </div>
                     <label className="postprocessing-search compact">
                       <Search size={13} />
@@ -457,12 +471,9 @@ export function PostProcessingPage({
                             onChange={() => toggleSource(source.id)}
                           />
                           <span>
-                            <strong title={source.label}>{source.label}</strong>
-                            <small title={source.id}>
-                              {source.kind === 'result' ? '结果' : '样品'} · {formatMeasureTime(source.measure_time)}
-                            </small>
+                            <strong title={sourceLabel(source)}>{sourceLabel(source)}</strong>
+                            <small>{source.kind === 'result' ? '结果' : '样品'} · {formatMeasureTime(source.measure_time)}</small>
                           </span>
-                          <code title={source.source_sha256 || source.id}>{shortHash(source.source_sha256, 9)}</code>
                         </label>
                       ))}
                     </div>
@@ -476,14 +487,14 @@ export function PostProcessingPage({
                           {selectedCurves.length} / {availableCurves.length}
                         </span>
                       </div>
-                      <div>
+                      {availableCurves.length > 1 && <div>
                         <button type="button" onClick={selectAllCurves}>
                           全选
                         </button>
                         <button type="button" onClick={invertCurves}>
                           反选
                         </button>
-                      </div>
+                      </div>}
                     </div>
                     <div className="postprocessing-choice-list curves">
                       {availableCurves.length === 0 && (
@@ -500,12 +511,11 @@ export function PostProcessingPage({
                             onChange={() => toggleCurve(curve.id)}
                           />
                           <span>
-                            <strong>{curve.line_id}</strong>
-                            <small>
-                              {curve.fit_mode} · {curve.coordinate_type}
-                            </small>
+                            <strong>{curve.element && curve.wavelength_nm != null
+                              ? standardCurveLineLabel({ element: curve.element, wavelength_nm: curve.wavelength_nm }) + ' nm'
+                              : '标准曲线'} · 快照 #{curve.id}</strong>
+                            <small>{curve.fit_mode === 'linear' ? '直线拟合' : fitModes[curve.fit_mode]} · {curve.coordinate_type === 'normal' ? '普通坐标' : '对数坐标'}</small>
                           </span>
-                          <code>#{curve.id}</code>
                         </label>
                       ))}
                     </div>
@@ -513,8 +523,11 @@ export function PostProcessingPage({
                 </div>
               </div>
               <footer className="recalculation-settings-footer">
-                <label className="checkbox-row"><input {...recalculateFeedback.field('allow_older_method')} type="checkbox" checked={allowOlderMethod} onChange={(event) => setAllowOlderMethod(event.target.checked)}/>
-                  已核对方法修改，允许重算较旧 PDT（记录此确认）</label>
+                {confirmationRecords.length > 0 && <label className="checkbox-row">
+                  <input {...recalculateFeedback.field('allow_older_method')} type="checkbox" checked={allowOlderMethod}
+                    onChange={event => setConfirmedSelection(event.target.checked ? selectionKey : undefined)} />
+                  <span>已核对方法修改，允许重算较旧 PDT（记录此确认）<br />{confirmationRecords.join('、')}</span>
+                </label>}
                 <button type="button" className="primary-button" onClick={() => setSetupOpen(false)}>确定</button>
               </footer>
             </ViewerDialog>}
@@ -531,7 +544,6 @@ export function PostProcessingPage({
                   <div className="postprocessing-run" key={run.id}>
                     <span>
                       <strong title={run.id}>{run.id}</strong>
-                      <small title={run.input_sha256}>{shortHash(run.input_sha256)}</small>
                     </span>
                     <em className={`run-status ${run.status}`}>{runStatusLabel[run.status] || run.status}</em>
                     {Array.isArray(run.result?.blocked) && run.result.blocked.length > 0 &&

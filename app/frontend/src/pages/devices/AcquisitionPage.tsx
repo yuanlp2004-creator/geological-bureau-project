@@ -298,7 +298,6 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
     finally { commandInFlight.current = false; setControlling(false) }
   }
   const indices = profile?.ccd_indices ?? lastCcds.map(item => item.ccd_index)
-  const frameHash = lastFrame?.details.simulated_points_sha256 ?? lastFrame?.details.sha256
   return <div className="page-content acquisition-page refined-page remaining-page" data-testid="acquisition-page">
     <PageFileActions target={actionsTarget} hidden={!active}>
       <button className="secondary-button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''}/>刷新诊断</button>
@@ -327,7 +326,6 @@ export function AcquisitionPage({ token, canExecute, onToast, revision = 0, acti
         <span>状态：{diagnostics?.adapter.state ?? event?.state ?? '未连接'}</span>
         {event?.event_type === 'fault' && <span role="alert" className="alignment-error">{event.message} · {String(event.details.code ?? 'unknown')}</span>}
         <span>帧序：{lastFrame?.frame_index == null ? '--' : lastFrame.frame_index + 1}</span>
-        <span title={frameHash}>帧哈希：{frameHash?.slice(0, 16) ?? '--'}</span>
         <span>0 样品 · 0 谱图</span>
       </>}/>
   </div>

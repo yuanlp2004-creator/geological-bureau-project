@@ -126,10 +126,10 @@ try {
       await capture(`${endpoint}-already-committed`)
       continue
     }
-    await page.getByRole('button', { name: '原子提交', exact: true }).waitFor()
+    await page.getByRole('button', { name: '提交迁移', exact: true }).waitFor()
     await capture(`${endpoint}-staged`)
     const response = page.waitForResponse((r) => r.url().endsWith(`/${endpoint}/commit`) && r.request().method() === 'POST')
-    await page.getByRole('button', { name: '原子提交', exact: true }).click()
+    await page.getByRole('button', { name: '提交迁移', exact: true }).click()
     if (endpoint !== 'result-migration') {
       const dialog = page.getByRole('alertdialog')
       assert.match(await dialog.textContent(), /确认把本次/)

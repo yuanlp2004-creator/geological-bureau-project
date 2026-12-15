@@ -30,7 +30,7 @@ type Props = {
   sampleNamesOptionsStatus: ReactNode
   onRequestSampleNames: () => void
   onSaveSampleNames: (ids: number[], numbering: AnalysisSampleNumber[] | null) => Promise<boolean>
-  onShowRail: () => void; onReview: () => void
+  onShowRail: () => void; onReview?: () => void
   onViewMerges?: () => void
   onReport?: () => void
   onHideRail: () => void; onPrepare: () => void; onStart: (calibration?: MeasurementCalibration) => void; onPause: () => void; onClose: () => void
@@ -373,14 +373,14 @@ export function AnalysisDesk(p: Props) {
   }
   const analysisMenu: MenuGroup[] = [[
     { label: '选择谱图', disabled: !p.canExecute || p.busy || run?.status === 'running' || run?.status === 'paused', run: p.onPrepare },
-    { label: '曲线与分析结果', disabled: !run || p.busy, run: p.onReview },
+    ...(p.onReview ? [{ label: '曲线与分析结果', disabled: p.busy, run: p.onReview }] : []),
     ...(p.onViewMerges ? [{ label: '合并记录', disabled: p.busy, run: p.onViewMerges }] : []),
     ...(p.onReport ? [{ label: '打印报告', disabled: p.busy, run: p.onReport }] : []),
     { label: '重新读取谱图', disabled: p.busy, run: () => setRefresh(value => value + 1) },
     ...(p.railCollapsed ? [{ label: '显示样品列表', run: p.onShowRail }] : [])
   ], [
     { label: '校线结果', disabled: !calibration, run: () => setDialog('calibration') },
-    ...(pointDetails ? [{ label: '点位明细', disabled: picked == null, run: () => setDialog('point') }] : [])
+    ...(band ? [{ label: '点位明细', disabled: picked == null, run: () => setDialog('point') }] : [])
   ]]
   const extras = [
     ...(p.information ? [{ label: '展开信息记录', checked: p.information.expanded, run: () => p.information?.setExpanded(!p.information.expanded) }] : []),
@@ -415,7 +415,7 @@ export function AnalysisDesk(p: Props) {
       <SpectroscopyToolButton icon="pause" label="暂停测量" aria-keyshortcuts={running ? 'Space' : undefined}
         disabled={!p.canExecute || !running} onClick={p.onPause} />
       <span className="legacy-toolbar-separator" />
-      <SpectroscopyToolButton icon="close" label={run && ['running', 'paused'].includes(run.status) ? '停止测量并关闭' : '关闭样品分析'} disabled={p.busy && !running} onClick={p.onClose} />
+      <SpectroscopyToolButton icon="close" label={run && ['running', 'paused'].includes(run.status) ? '停止测量并关闭' : '关闭样品分析'} disabled={!run || (p.busy && !running)} onClick={p.onClose} />
     </div>
     <div className={`legacy-view-body analysis-desk-body${p.railCollapsed ? ' left-hidden' : ''}`}>
       {!p.railCollapsed && <aside className="legacy-view-rail analysis-sample-rail">
@@ -461,29 +461,32 @@ export function AnalysisDesk(p: Props) {
       </section>
     </div>
     {dialog === 'names' && run && (p.sampleNamesOptionsStatus
-      ? <ViewerDialog title="输入样号" onClose={() => setDialog(null)}>{p.sampleNamesOptionsStatus}</ViewerDialog>
+      ? <ViewerDialog width={400} title="输入样号" onClose={() => setDialog(null)}>{p.sampleNamesOptionsStatus}</ViewerDialog>
       : <AnalysisSampleNamesDialog token={token}
           initialEntries={numbering?.entries ?? (validSamples ? initialEntries : [])} repeatDefaults={p.repeatDefaults}
           methodStandardNames={methodStandardNames} bandEvidence={recordIds.map(roleEvidenceFor)}
           capacity={recordIds.length} busy={namesDisabled} onSave={entries => p.onSaveSampleNames(recordIds, entries)}
           onClose={() => setDialog(null)} />)}
-    {dialog === 'calibration' && <ViewerDialog title={scope === 'reference' ? '校参考线' : '校正谱线'} onClose={() => setDialog(null)}>
+    {dialog === 'calibration' && <ViewerDialog width={observation.count > 0 ? 760 : 690} title={scope === 'reference' ? '校参考线' : '校正谱线'} onClose={() => setDialog(null)}>
       {calibrating && <p role="status">正在处理谱线位置…</p>}
       <div className="viewer-dialog-fields"><label>位置来源<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="measured">本次实测位置</option><option value="stored">还原原方法保存位置</option><option value="theoretical">复位理论位置</option></select></label></div>
-      {calibration && <div className="table-scroll"><table><thead><tr><th>谱线</th>{observation.count > 0 && <th>区间</th>}
-        <th>理论 (nm)</th><th>原保存 (nm)</th><th>实测 (nm)</th><th>偏移（点）</th><th>寻峰</th></tr></thead><tbody>
-        {calibration.positions.filter(row => scope === 'all' || row.line_type === 'baseline').map(row => <tr key={row.line_id}>
-          <td>{row.element}</td>
-          {observation.count > 0 && <td>{intervalLabel(lines.find(line => line.id === row.line_id)?.exposure_interval)}</td>}
-          <td>{row.theoretical_wavelength_nm.toFixed(5)}</td><td>{row.stored_wavelength_nm.toFixed(5)}</td>
-          <td>{row.measured_wavelength_nm.toFixed(5)}</td><td>{row.offset_points ?? '—'}</td>
-          <td>{row.found ? '有效峰' : '未找到有效峰'}</td>
-        </tr>)}
-      </tbody></table></div>}
+      {calibration && <div className="table-scroll dialog-scroll-region" role="region" aria-label="校线结果列表" tabIndex={0}>
+        <table><thead><tr><th>谱线</th>{observation.count > 0 && <th>区间</th>}
+          <th>理论 (nm)</th><th>原保存 (nm)</th><th>实测 (nm)</th><th>偏移（点）</th><th>寻峰</th></tr></thead><tbody>
+          {calibration.positions.filter(row => scope === 'all' || row.line_type === 'baseline').map(row => <tr key={row.line_id}>
+            <td>{row.element}</td>
+            {observation.count > 0 && <td>{intervalLabel(lines.find(line => line.id === row.line_id)?.exposure_interval)}</td>}
+            <td>{row.theoretical_wavelength_nm.toFixed(5)}</td><td>{row.stored_wavelength_nm.toFixed(5)}</td>
+            <td>{row.measured_wavelength_nm.toFixed(5)}</td><td>{row.offset_points ?? '—'}</td>
+            <td>{row.found ? '有效峰' : '未找到有效峰'}</td>
+          </tr>)}
+        </tbody></table>
+      </div>}
       <div className="viewer-dialog-actions"><button className="primary-button" disabled={!p.canSaveMethod || calibrating || !calibration?.positions.length || (mode === 'measured' && !calibration.save_allowed)} onClick={() => void saveCalibration()}>保存位置为方法草稿</button><button className="secondary-button" onClick={() => setDialog(null)}>关闭</button></div>
     </ViewerDialog>}
-    {dialog === 'point' && pointDetails && picked != null && <ViewerDialog title="谱图点位明细" onClose={() => setDialog(null)}>
-      <SpectrumPointDetails {...pointDetails} point={picked} />
+    {dialog === 'point' && picked != null && <ViewerDialog width={pointDetails ? 560 : 400} title="谱图点位明细" onClose={() => setDialog(null)}>
+      {pointDetails ? <SpectrumPointDetails {...pointDetails} point={picked} autoLoad />
+        : <p>当前谱带没有分时记录。</p>}
     </ViewerDialog>}
   </LegacyViewingDesk>
 }

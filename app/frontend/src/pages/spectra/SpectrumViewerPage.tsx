@@ -880,8 +880,8 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   )
   return <div className="page-content spectrum-viewer-page legacy-viewing-page" data-viewing={viewing} data-source-sha={active?.source_sha256??''} data-file-group={currentGroup} data-testid={viewing==='evaporation'?'evaporation-spectrum-page':'spectrum-viewer-page'}>
     {active?.method_notice && !openedByOperator && <p role="status" className="spectral-notice">{active.method_notice}</p>}
-    {active?.method_notice && openedByOperator && acknowledgedNotice !== noticeKey && <ViewerDialog title="谱文件与当前方法不符" onClose={() => setAcknowledgedNotice(noticeKey)}>
-      <p>{active.method_notice}</p><button className="primary-button" onClick={() => setAcknowledgedNotice(noticeKey)}>继续查看</button>
+    {active?.method_notice && openedByOperator && acknowledgedNotice !== noticeKey && <ViewerDialog width={480} title="谱文件与当前方法不符" onClose={() => setAcknowledgedNotice(noticeKey)}>
+      <p>{active.method_notice}</p><div className="viewer-dialog-actions"><button className="primary-button" onClick={() => setAcknowledgedNotice(noticeKey)}>继续查看</button></div>
     </ViewerDialog>}
     {currentMenu && active && <ContextMenu target={currentMenu} close={menu.close}
       label={menuLine ? '谱线位置菜单' : '谱图菜单'} groups={menuGroups} />}
@@ -919,8 +919,6 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
             aria-keyshortcuts="F5" disabled={isDispersion || !canCalibrate} onClick={() => void correct('reference')} />
           <SpectroscopyToolButton icon="line-correction" label="校正谱线"
             aria-keyshortcuts="F6" disabled={!canCalibrate} onClick={() => void correct('all')} />
-          <SpectroscopyToolButton icon="measure" label="开始测量" disabled/>
-          <SpectroscopyToolButton icon="pause" label="暂停测量" disabled/>
         </>}
         <span className="legacy-toolbar-separator" aria-hidden="true"/>
         <SpectroscopyToolButton icon="close" label="关闭谱图查看" disabled={!onClose || (!multiView && calibrating)} onClick={onClose}/>
@@ -1007,8 +1005,8 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
           onToast('样品编号已保存')
         }} onClose={closeOperation}/>}
     {operation&&operation!=='numbering'&&operation!=='clear-numbering'&&
-      <ViewerDialog title={{files:'选择谱文件',print:'显示与打印'}[operation]} onClose={closeOperation}>
-      {operation==='files'&&<div className="viewer-dialog-fields">
+      <ViewerDialog width={operation === 'files' ? 640 : 540} title={{files:'选择谱文件',print:'显示与打印'}[operation]} onClose={closeOperation}>
+      {operation==='files'&&<div className="viewer-dialog-fields spectrum-file-fields">
         <label>谱文件<select aria-label="当前谱文件" value={currentGroup} disabled={busy||recordLocked} onChange={event=>{
           if(event.target.value===currentGroup)return
           changeFile(event.target.value)
@@ -1016,7 +1014,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         }}>
           {requestedGroupMissing ? <option value="" disabled>{busy ? '正在读取谱图' : '所选谱图已不可用'}</option>
             : !groups.length && <option value="">尚无谱文件</option>}
-          {groups.map(item=><option key={item.key} value={item.key}>{item.task_name||fileNames[item.source_sha256]||item.source_filename||`${item.format.toUpperCase()} · ${item.source_sha256.slice(0,10)}`} · {item.record_count} 条</option>)}
+          {groups.map((item,index)=><option key={item.key} value={item.key}>{item.task_name||fileNames[item.source_sha256]||item.source_filename||`${item.format.toUpperCase()} 文件 ${index + 1}`} · {item.record_count} 条</option>)}
         </select></label>
         <label>来源<select aria-label="谱图来源" value={sourceKind} disabled={busy} onChange={event=>{cancelRestore();setSourceKind(event.target.value)}}>
           <option value="all">全部</option><option value="raw">原始谱图</option><option value="result">旧结果</option><option value="sample">新采集样品</option>
@@ -1025,14 +1023,14 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         <label>转角<input aria-label="检索转角" value={angleFilter==='all'?'':angleFilter} onChange={event=>{cancelRestore();setAngleFilter(event.target.value||'all')}}/></label>
       </div>}
       {operation==='print'&&<>
-        <div className="viewer-dialog-fields">
+        <div className="viewer-dialog-fields spectrum-print-fields">
           {raw&&<label>屏幕比例档案<select aria-label="屏幕比例档案" value={screenProfileId} onChange={event=>setScreenProfileId(Number(event.target.value))}>{screenProfiles.map(profile=><option key={profile.id} value={profile.id}>{profile.name} · {profile.screen_width_mm} mm / {profile.screen_resolution_px} px</option>)}</select></label>}
           <label>打印范围<select aria-label="CCD 打印范围" value={printScope} disabled={!raw} onChange={event=>setPrintScope(event.target.value as typeof printScope)}><option value="visible">当前图像</option><option value="ccd">当前 CCD</option></select></label>
           <label>打印内容<select aria-label="CCD 打印内容" value={printLayers.join(',')} disabled={!raw} onChange={event=>setPrintLayers(event.target.value.split(',') as typeof printLayers)}><option value="curve">峰形</option><option value="grayscale">灰度谱带</option><option value="grayscale,curve">灰度与峰形</option></select></label>
           <label>打印比例<select aria-label="CCD 打印比例" value={printScale} disabled={!raw} onChange={event=>setPrintScale(event.target.value as typeof printScale)}><option value="fit_long">纸张宽边</option><option value="fit_short">纸张窄边</option><option value="ccd_10x">十倍 CCD</option></select></label>
           <label>纸型<select aria-label="CCD 打印纸型" value={printPaper} onChange={event=>setPrintPaper(event.target.value as typeof printPaper)}><option>A4</option><option>A3</option><option>Letter</option></select></label>
         </div>
-        <button className="primary-button" disabled={!canExport||!active||busy} onClick={()=>void printVisible()}>保存谱图 PDF</button>
+        <div className="viewer-dialog-actions"><button className="primary-button" disabled={!canExport||!active||busy} onClick={()=>void printVisible()}>保存谱图 PDF</button></div>
       </>}
     </ViewerDialog>}
   </div>

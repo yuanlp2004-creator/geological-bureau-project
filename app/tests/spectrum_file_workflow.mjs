@@ -169,7 +169,7 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
     dialog.getByRole('button', { name: '继续查看' }).click())
   const toolbarIcons = (scope, name) => scope.getByRole('toolbar', { name, exact: true })
     .locator('[data-spectroscopy-icon]').evaluateAll(icons => icons.map(icon => icon.dataset.spectroscopyIcon))
-  const lineIcons = ['sample-input', 'reference-correction', 'line-correction', 'measure', 'pause', 'close']
+  const lineIcons = ['sample-input', 'reference-correction', 'line-correction', 'close']
   const imageIcons = ['previous-band','next-band','previous-ccd','next-ccd','select-ccd','crosshair','box-zoom',
     'fit','scale-1','scale-4','scale-10','zoom-x-in','zoom-x-out','zoom-y-in','zoom-y-out','reset-y']
   const singleImageIcons = [...imageIcons.slice(0, 7), 'pan', ...imageIcons.slice(7), 'print']
@@ -196,7 +196,8 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
     assert.deepEqual(await toolbarIcons(viewer, '谱线与曝光操作'), lineIcons)
     assert.deepEqual(await toolbarIcons(viewer, '图像查看工具'), imageIcons)
     assert.deepEqual(await toolbarIcons(viewer, '样品列表操作'), ['sample-list-input','sample-list-clear','multi-view','record-lock'])
-    for (const name of ['开始测量', '暂停测量', '上一条记录', '上一 CCD', '横向缩小', '纵向缩小', '纵向还原']) {
+    assert.equal(await viewer.getByRole('button', { name: /^(开始测量|暂停测量)$/ }).count(), 0)
+    for (const name of ['上一条记录', '上一 CCD', '横向缩小', '纵向缩小', '纵向还原']) {
       assert.equal(await viewer.getByRole('button', { name, exact: true }).isDisabled(), true)
     }
     assert.ok(await openedMenu.evaluate(node => {
@@ -428,6 +429,16 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   const selectedBeforeNumbering = await viewer.locator('.spectrum-record-row[aria-selected="true"]').first().locator('td').nth(1).textContent()
   await viewer.getByRole('button', { name: '录入样品编号', exact: true }).click()
   const editor = page.getByRole('dialog', { name: '输入样号', exact: true })
+  const sampleGrid = editor.getByRole('region', { name: '样号表格' })
+  await sampleGrid.waitFor()
+  assert.equal(await sampleGrid.getByRole('columnheader').count(), 11)
+  assert.ok(await sampleGrid.locator('tbody tr').count() >= 20)
+  assert.ok(await sampleGrid.evaluate(grid => {
+    const dialog = grid.closest('dialog')
+    const footer = dialog.querySelector('footer').getBoundingClientRect()
+    return grid.clientHeight >= 15 * grid.querySelector('tbody tr').offsetHeight
+      && grid.getBoundingClientRect().bottom <= footer.top + 1 && footer.bottom <= dialog.getBoundingClientRect().bottom
+  }), '显示完整样号网格，确认和退出固定在表格下方')
   await editor.getByRole('button', { name: '样号位置 1', exact: true }).click()
   await editor.getByRole('textbox', { name: '样号输入', exact: true }).fill('验收样号')
   await editor.getByRole('button', { name: '确定', exact: true }).click()
@@ -540,9 +551,8 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   assert.deepEqual(await toolbarIcons(evaporation, '图像查看工具'), singleImageIcons)
   assert.equal(await evaporation.getByRole('toolbar', { name: '样品列表操作', exact: true }).count(), 0)
   assert.equal(await evaporation.getByLabel('曝光区间', { exact: true }).isEnabled(), true)
-  for (const name of ['录入样品编号', '开始测量', '暂停测量']) {
-    assert.equal(await evaporation.getByRole('button', { name, exact: true }).isDisabled(), true)
-  }
+  assert.equal(await evaporation.getByRole('button', { name: /^(开始测量|暂停测量)$/ }).count(), 0)
+  assert.equal(await evaporation.getByRole('button', { name: '录入样品编号', exact: true }).isDisabled(), true)
   assert.equal(await evaporation.locator('[data-spectroscopy-icon="reference-correction"]').count(), 1)
   const evaporationReference = await calibrate(evaporation, 'reference', 'F5')
   await waitForSpectrumInk(evaporation)

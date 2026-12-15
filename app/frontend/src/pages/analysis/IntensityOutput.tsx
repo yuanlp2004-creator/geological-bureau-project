@@ -69,9 +69,9 @@ export function IntensityOutput({token,runId,defaults,canPrint,canSaveMethod,can
       <button className="secondary-button" disabled={busy||disabled} onClick={()=>void output({save_intensity:false,print_intensity:false,print_to_text:true,save_positions:false})}><FileText size={15}/>文本</button>
       <button className="secondary-button" disabled={busy||disabled||!canPrint} onClick={()=>void output({save_intensity:false,print_intensity:true,print_to_text:false,save_positions:false})}><Printer size={15}/>打印</button>
     </div>
-    <details className="intensity-more-options"><summary>更多选项：强度文件与输出默认设置</summary>
+    <section className="intensity-more-options"><h3>强度文件与输出默认设置</h3>
       <p className="intensity-output-note">“保存强度文件”保存 JSON 强度快照，包含方法和计算信息。</p>{choices}
-    </details>
+    </section>
   </section>
   return <section className="surface"><h3>分析强度输出</h3>{choices}</section>
 }

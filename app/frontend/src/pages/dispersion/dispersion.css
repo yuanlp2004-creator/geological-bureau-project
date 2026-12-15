@@ -359,6 +359,7 @@
 }
 .dispersion-version-list {
   display: grid;
+  grid-auto-rows: max-content;
   gap: 9px;
   margin: 0;
   padding: 0;
@@ -436,4 +437,19 @@
   .dispersion-bind {
     grid-template-columns: 1fr;
   }
+}
+
+:root .app-shell .dispersion-sidebar > header.dispersion-source {
+  height: auto;
+  align-items: stretch;
+  flex-direction: column;
+  padding: 6px;
+}
+.dispersion-source :is(select, span) {
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
 }

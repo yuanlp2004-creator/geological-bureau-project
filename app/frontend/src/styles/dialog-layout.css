@@ -53,6 +53,37 @@
 :root .app-shell dialog :is(.viewer-dialog-actions, .analysis-actions, .line-actions, footer) { flex-wrap: wrap; }
 :root .app-shell dialog :is(.table-scroll, .dispersion-line-table, .viewer-frame-table) { min-width: 0; max-width: 100%; overflow: auto; }
 
+/* Short lists keep their natural height. Only the marked region shrinks at the dialog limit. */
+:root .app-shell dialog.viewer-operation-dialog[open]:has(> .dialog-scroll-region, > .dialog-scroll-body),
+:root .app-shell dialog.viewer-operation-dialog > .dialog-scroll-body {
+  display: flex;
+  flex-direction: column;
+}
+.viewer-operation-dialog > .dialog-scroll-body,
+.viewer-operation-dialog .dialog-scroll-region {
+  min-width: 0;
+  min-height: 0;
+}
+.viewer-operation-dialog:has(> .dialog-scroll-region, > .dialog-scroll-body) > :not(.dialog-scroll-region, .dialog-scroll-body),
+.viewer-operation-dialog > .dialog-scroll-body > :not(.dialog-scroll-region) {
+  flex: none;
+}
+.viewer-operation-dialog .dialog-scroll-region {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.viewer-operation-dialog .dialog-scroll-region table { border-spacing: 0; }
+.viewer-operation-dialog .dialog-scroll-region thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-soft);
+}
+.viewer-operation-dialog > .dialog-scroll-region + .viewer-dialog-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
 :root .app-shell dialog.action-confirmation { width: 420px; }
 .action-confirmation > header h2 { display: flex; align-items: center; gap: 9px; }
 .action-confirmation > header h2 svg { flex: none; color: var(--ui-warning); }
@@ -114,21 +145,20 @@
 :root .app-shell dialog.device-debug-evidence .mercury-evidence { min-width: 0; overflow: auto; }
 :root .app-shell dialog.help-image-dialog { overflow: auto; }
 :root .app-shell :is(.analysis-preview-modal, .report-preview-modal) { padding: 16px; }
-:root .app-shell :is(.analysis-preview-modal, .report-preview-modal) > div {
-  width: min(1100px, calc(100vw - 32px));
-  height: calc(100dvh - 32px);
+:root .app-shell iframe[data-fit] {
+  box-sizing: border-box;
+  display: block;
+  width: min(var(--document-width, 650px), calc(100vw - 76px));
   min-width: 0;
-  min-height: 0;
-  max-height: 900px;
-  grid-template-rows: auto minmax(0, 1fr);
-  background: var(--surface);
 }
+:root .app-shell .report-preview-modal > div:not(:has(iframe)) { width: min(360px, 100%); }
 :root .app-shell :is(.analysis-preview-modal, .report-preview-modal) header { gap: 12px; min-width: 0; color: var(--ink); }
 :root .app-shell :is(.analysis-preview-modal, .report-preview-modal) header strong { min-width: 0; overflow-wrap: anywhere; }
 :root .app-shell :is(.analysis-preview-modal, .report-preview-modal) header button { flex: 0 0 auto; }
-:root .app-shell :is(.analysis-preview-modal, .report-preview-modal) iframe { min-height: 0; min-width: 0; }
-:root .app-shell .report-preview-modal > .report-preview-ready { grid-template-rows: auto minmax(0, 1fr) auto; }
-.report-preview-output { border-top: 1px solid var(--line); padding: 8px 14px; }
+/* 长标题与打印机名称按正文宽度换行，避免撑宽短报告。 */
+:root .app-shell :is(.report-preview-modal, .viewer-operation-dialog:has(iframe[data-fit])) header,
+:root .app-shell :is(.report-preview-output, .analysis-report-actions) { contain: inline-size; }
+.report-preview-output { flex: none; border-top: 1px solid var(--line); padding: 8px 14px; }
 .report-preview-output .field-hint { margin: 0 0 6px; }
 .report-preview-tools, .report-preview-tools .report-export-form {
   display: flex;

@@ -51,13 +51,24 @@ class CurvePrintingService:
         curve = self.repository._curve_row(row)
         run = db.execute("SELECT method_version_id FROM analysis_runs WHERE id=?", (row["run_id"],)).fetchone()
         snapshot = self.repository.methods.bind_snapshots(db).by_id(run[0])
-        curve["unit"] = next((line.get("unit", "") for line in snapshot.payload.get("lines", [])
-                              if str(line.get("id")) == str(row["line_id"])), "") if snapshot else ""
+        line = next((item for item in snapshot.payload.get("lines", [])
+                     if str(item.get("id")) == str(row["line_id"])), {}) if snapshot else {}
+        curve["unit"] = line.get("unit", "")
+        if line.get("element") and isinstance(line.get("wavelength_nm"), (int, float)):
+            curve["line_label"] = f"{line['element']} {line['wavelength_nm']:.4f} nm"
         return curve
 
     @staticmethod
+    def _curve_title(curve: dict[str, Any]) -> str:
+        fit = {"linear": "直线拟合", "quadratic": "二次曲线", "cubic": "三次曲线", "spline": "样条函数"}
+        axes = {"normal": "普通坐标", "logarithmic": "对数坐标"}
+        return " · ".join((curve.get("line_label") or "标准曲线",
+                           fit.get(curve["fit_mode"], curve["fit_mode"]),
+                           axes.get(curve["coordinate_type"], curve["coordinate_type"])))
+
+    @staticmethod
     def _curve_preview_html(curve: dict[str, Any], mode: str) -> str:
-        title = f"{curve['line_id']} · {curve['fit_mode']} / {curve['coordinate_type']} · 分析值 ({curve.get('unit', '')})"
+        title = f"{CurvePrintingService._curve_title(curve)} · 分析值 ({curve.get('unit', '')})"
         diagnostics = curve["diagnostics"]
         if mode == "text":
             rows = "".join(
@@ -112,8 +123,8 @@ class CurvePrintingService:
             f"""height:auto;background:#f8fafb}}svg rect{{fill:#fff;stroke:#9fb2bd}}polyline{{fill:none;"""
             f"""stroke:#267d88;stroke-width:2.4}}circle{{fill:#ed8c4a;stroke:#fff;stroke-width:2}}"""
             f"""footer{{margin-top:14px;color:#768590}}@media print{{body{{margin:0}}}}</style></head>"""
-            f"""<body><header><h1>{html.escape(title)}</h1><small>曲线快照 #{curve["id"]} · SHA-256 """
-            f"""{curve["result_sha256"]}</small></header>{content}<footer>相关系数 """
+            f"""<body><header><h1>{html.escape(title)}</h1><small>曲线快照 #{curve["id"]}</small>"""
+            f"""</header>{content}<footer>相关系数 """
             f"""{diagnostics.get("correlation") if diagnostics.get("correlation") is not None else "—"} · """
             f"""RMSE {diagnostics["rmse"]:.8g}</footer></body></html>"""
         )
@@ -123,7 +134,7 @@ class CurvePrintingService:
         output = io.BytesIO()
         width, height = landscape(A4)
         pdf = canvas.Canvas(output, pagesize=(width, height), pageCompression=1, invariant=1)
-        pdf.setTitle(f"GeoSpectrum 标准曲线 {curve['line_id']}")
+        pdf.setTitle(f"GeoSpectrum 标准曲线 {self._curve_title(curve)}")
         pdf.setFont(font, 16)
         pdf.setFillColor(colors.HexColor("#245f69"))
         pdf.drawString(18 * mm, height - 18 * mm, "GeoSpectrum 标准曲线")
@@ -132,7 +143,7 @@ class CurvePrintingService:
         pdf.drawString(
             18 * mm,
             height - 25 * mm,
-            f"{curve['line_id']}  ·  {curve['fit_mode']} / {curve['coordinate_type']}  ·  快照 #{curve['id']}  ·  分析值 ({curve.get('unit', '')})",
+            f"{self._curve_title(curve)}  ·  快照 #{curve['id']}  ·  分析值 ({curve.get('unit', '')})",
         )
         if mode == "text":
             y = height - 38 * mm
@@ -187,9 +198,6 @@ class CurvePrintingService:
                 x = left + (transform(item['standard_value']) - min_x) / span_x * plot_width
                 y = bottom + (transform(item['adjusted_intensity']) - min_y) / span_y * plot_height
                 pdf.circle(x, y, 2.2, stroke=0, fill=1)
-        pdf.setFont(font, 7)
-        pdf.setFillColor(colors.HexColor("#7e8e98"))
-        pdf.drawString(18 * mm, 10 * mm, f"SHA-256 {curve['result_sha256']}")
         pdf.showPage()
         pdf.save()
         return output.getvalue()

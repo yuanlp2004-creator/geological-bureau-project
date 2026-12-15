@@ -85,7 +85,7 @@ export async function checkCaptureOperations(page, result, output) {
     assert.equal(await host.getByRole('textbox', { name: '曝光区间', exact: true }).inputValue(), '1-35')
     assert.equal(await host.getByRole('textbox', { name: '重复摄谱', exact: true }).inputValue(), '1')
     assert.equal(await host.getByRole('button', { name: '停止摄谱', exact: true }).isDisabled(), true)
-    assert.equal(await page.getByRole('button', { name: '返回任务列表', exact: true }).isVisible(), true)
+    assert.equal(await page.getByRole('button', { name: '结束', exact: true }).isVisible(), true)
     assert.equal(await desk.getByRole('button', { name: '任务详情', exact: true }).isVisible(), true)
     assert.equal(await desk.getByRole('button', { name: '谱图读数', exact: true }).isVisible(), true)
     await page.screenshot({ path: path.join(output, `operations-${layout.name}.png`) })

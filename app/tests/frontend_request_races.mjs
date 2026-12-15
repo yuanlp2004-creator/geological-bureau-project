@@ -207,7 +207,7 @@ export async function checkRequestRaces(page, checks) {
   const taskRow = (name) => host.getByRole('row').filter({ hasText: name })
   const enterTask = (name) => taskRow(name).getByRole('button', { name: '进入摄谱', exact: true })
   const console = host.getByTestId('spectroscopy-console')
-  const returnToTasks = host.getByRole('button', { name: '返回任务列表', exact: true })
+  const returnToTasks = host.getByRole('button', { name: '结束', exact: true })
   await enterTask('RACE-TASK-A').click()
   await console.getByText('RACE-TASK-A', { exact: true }).waitFor()
   await console.getByRole('button', { name: '试样摄谱', exact: true }).click()

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { createPortal } from 'react-dom'
 import './context-menu.css'
 
-export type MenuItem = { label: string; run?: () => void; checked?: boolean; disabled?: boolean; children?: MenuGroup[] }
+export type MenuItem = { label: string; hint?: string; run?: () => void; checked?: boolean; disabled?: boolean; children?: MenuGroup[] }
 export type MenuGroup = MenuItem[]
 type MenuTarget = { x: number; y: number; element: Element; container: Element }
 
@@ -78,7 +78,7 @@ export function ContextMenu({ target, groups, label, close }: {
         aria-checked={item.checked} aria-haspopup={item.children ? 'menu' : undefined} disabled={item.disabled} onClick={() => {
           if (item.children) setSubmenu(item.label)
           else { close(); focusOrigin(); item.run?.() }
-        }}><span aria-hidden="true">{item.checked ? '✓' : ''}</span><span>{item.label}</span>{item.children && <span aria-hidden="true">›</span>}</button>)}
+        }}><span aria-hidden="true">{item.checked ? '✓' : ''}</span><span>{item.label}{item.hint && <small>（{item.hint}）</small>}</span>{item.children && <span aria-hidden="true">›</span>}</button>)}
     </div>)}
   </div>, target.container)
 }

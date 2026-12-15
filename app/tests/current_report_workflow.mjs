@@ -47,7 +47,7 @@ export async function checkCurrentReport(page,result,output){
     return response.json()
   }
   assert.equal(await source.count(),0)
-  assert.equal(await create.isDisabled(),true)
+  assert.equal(await create.count(),0)
   assert.equal(await host.locator('.report-run-row').count(),0)
   assert.equal(await host.getByRole('checkbox').count(),0)
   assert.equal(await host.getByText('报告来源',{exact:true}).count(),0)
@@ -115,8 +115,8 @@ export async function checkCurrentReport(page,result,output){
   await navigate(page,'analysis-tests','样品分析','.analysis-page')
   await page.locator('.analysis-run-list button').filter({hasText:'旧数据测试｜03'}).click()
   await navigate(page,'data','打印与导出','[data-testid="reports-page"]')
-  await source.filter({hasText:'旧数据测试｜03'}).waitFor()
-  assert.equal(await create.isDisabled(),true)
+  await host.getByText('尚未选择报告数据').waitFor()
+  assert.equal(await create.count(),0)
   result.checks.push('页签往返保持当前文件；打开未完成批次会替换来源并阻止建立报告')
   await open(paths[0])
   result.layouts=[]

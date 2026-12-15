@@ -65,7 +65,7 @@ type PageContext = {
   onSettingsChange: (settings: Settings) => void
   onCurrentMethodChange: (method: CurrentMethodState) => void
   onViewSpectra: (group: string, recordId?: string) => void
-  onCurrentRunChange: (run: AnalysisRun) => void
+  onCurrentRunChange: (run: AnalysisRun | null) => void
   reportSource: ReportSource | null
   onReportSourceChange: (source: ReportSource) => void
   onToast: (message: string) => void

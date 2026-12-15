@@ -76,7 +76,7 @@ export function SpectroscopyTaskList({ title, tasks, busy, runningId, onChoose, 
         </div></td>
       </tr>)}</tbody>
     </table></div> : <div className="empty-state">{history?.search ? '未找到匹配的任务，请更换关键词或清空搜索框。' : `暂无${title}任务，请点击右上角“新建任务”。`}</div>}
-    {onDelete && <SpectroscopyTaskDialog open={deleteTarget !== null} title={`删除${title}任务`} busy={deleting}
+    {onDelete && <SpectroscopyTaskDialog width={460} open={deleteTarget !== null} title={`删除${title}任务`} busy={deleting}
       error={deleteError} onCancel={() => setDeleteTarget(null)} actions={
         <button type="button" className="primary-button" disabled={busy || deleting || runningId !== undefined}
           onClick={() => void confirmDelete()}>确认删除</button>

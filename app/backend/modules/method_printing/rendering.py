@@ -79,7 +79,7 @@ class MethodRenderer:
                 "<header><span>GEOSPECTRUM / METHOD PARAMETERS</span>"
                 f"<strong>{html.escape(method['name'])}</strong><small>v{version['version']} · {version['state']}</small></header>"
                 f"<main>{''.join(body)}</main>"
-                f"<footer><span>SHA-256 {version['content_sha256'][:16]}</span><span>{page_index} / {document['page_count']}</span></footer>"
+                f"<footer><span>GeoSpectrum</span><span>{page_index} / {document['page_count']}</span></footer>"
                 "</article>"
             )
         orientation = settings["orientation"]
@@ -158,7 +158,7 @@ footer {{ position:absolute; left:{settings["margin_left_mm"]}mm; right:{setting
             pdf.line(left, bottom + 12, right, bottom + 12)
             pdf.setFillColor(colors.HexColor("#8091a1"))
             pdf.setFont(regular_font, 7)
-            pdf.drawString(left, bottom + 2, f"SHA-256 {version['content_sha256'][:16]}")
+            pdf.drawString(left, bottom + 2, "GeoSpectrum")
             pdf.drawRightString(right, bottom + 2, f"{page_index} / {document['page_count']}")
             pdf.showPage()
         pdf.save()

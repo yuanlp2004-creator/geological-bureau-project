@@ -3,7 +3,6 @@ import { StepForward } from 'lucide-react'
 import { SpectroscopyIcon } from '../../components/SpectroscopyIcon'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
-import { SampleInputToolButton } from './SampleInputToolButton'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { CaptureLineBar } from './CaptureLineBar'
 import { LegacyDeskDock } from './legacyDesk'
@@ -21,7 +20,7 @@ type Props = SpectroscopyStatusInput & {
   ccd: number; ccdIndices: number[]; onCcdChange: (ccd: number) => void; hash?: string
   children: (detailDock: HTMLElement | null) => ReactNode
   bandTitle?: string; showRepeats?: boolean
-  showMeasurementTransport?: boolean; showSimulationTransport?: boolean; commandShortcuts?: boolean
+  showSimulationTransport?: boolean; commandShortcuts?: boolean
   context?: ReactNode; turnPages?: ReactNode; singleTurn?: Command; monitoring?: ReactNode
 }
 
@@ -83,7 +82,8 @@ export function SpectroscopyConsole(props: Props) {
     const lockable = kind === 'start' && props.showRepeats !== false
     const shortcut = shortcutsActive && kind !== 'single-turn' ? commandShortcuts[kind] : undefined
     const description = !value.enabled && value.disabledReason ? value.disabledReason :
-      lockable && captureLocked ? '已锁定键盘焦点，按 Esc 解除锁定' : undefined
+      lockable && captureLocked ? '已锁定键盘焦点，按 Esc 解除锁定'
+        : kind === 'finish' ? value.enabled ? '返回任务列表' : '请完成或停止摄谱后返回任务列表' : undefined
     return <button type="button" ref={lockable ? captureButton : undefined} aria-label={text}
       data-command={kind} aria-keyshortcuts={shortcut}
       aria-description={description}
@@ -92,7 +92,7 @@ export function SpectroscopyConsole(props: Props) {
         if (lockable && event.key === 'Escape') setCaptureLocked(false)
         if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
       }}
-      title={description ? `${text}\n${description}` : text}
+      title={description && kind !== 'finish' ? `${text}\n${description}` : text}
       disabled={!value.enabled} onClick={event => {
         if (event.currentTarget.closest('[hidden], [inert], [aria-hidden="true"]')) return
         menu.close(); void value.run()
@@ -106,12 +106,8 @@ export function SpectroscopyConsole(props: Props) {
       {props.lineBar ?? <CaptureLineBar />}
       <div className="legacy-main-actions" role="group" aria-label="工作台操作">
         {props.topActions}
-        {props.showMeasurementTransport !== false && <>
-          <SpectroscopyToolButton icon="measure" label="启动测量" disabled />
-          <SpectroscopyToolButton icon="pause" label="暂停" disabled />
-        </>}
-        <span className="legacy-tool-separator" />
-        <SpectroscopyToolButton icon="close" label="关闭摄谱工作台" disabled={!finish.enabled} onClick={() => void finish.run()} />
+        {!rightOpen && <button className="secondary-button" type="button" disabled={!finish.enabled}
+          onClick={() => void finish.run()}>返回任务列表</button>}
       </div>
     </div>
   return <section className={`spectroscopy-console legacy-capture-desk ${props.className} ${!leftOpen ? 'left-closed' : ''} ${!rightOpen ? 'right-closed' : ''}`}
@@ -138,11 +134,7 @@ export function SpectroscopyConsole(props: Props) {
       <aside className="spectroscopy-operator spectrum-point-rail" ref={setDetailDock} hidden={!rightOpen} aria-label="摄谱输入与控制">
         <header className="legacy-dock-caption"><h2>摄谱窗口</h2><button type="button" className="legacy-dock-close" aria-label="隐藏摄谱窗口"
           disabled={keepControls} title={keepControls ? '摄谱或停机处理期间不能隐藏窗口' : undefined} onClick={() => setRightExpanded(false)}>×</button></header>
-        <div className="spectroscopy-input-toolbar" aria-label="样号输入工具">{props.inputToolbar ?? <>
-          <SampleInputToolButton icon="input-samples" label="录入样品编号" disabled />
-          <SampleInputToolButton icon="insert-sample" label="插入样品" disabled />
-          <SampleInputToolButton icon="clear-samples" label="清除待测样号" disabled />
-        </>}</div>
+        {props.inputToolbar && <div className="spectroscopy-input-toolbar" aria-label="样号输入工具">{props.inputToolbar}</div>}
         <fieldset className="spectroscopy-sample-input" data-repeats={props.showRepeats !== false}><legend>样号输入</legend>
           {props.sampleInput ?? <>
             <label><span>{props.recordTitle ?? '谱带名称'}:</span>{props.showRepeats === false
@@ -173,7 +165,6 @@ export function SpectroscopyConsole(props: Props) {
     {menu.target && <ContextMenu target={menu.target} close={menu.close} label={menu.target.data === 'caption' ? '工作台菜单' : '摄谱按钮菜单'}
       groups={menu.target.data === 'caption' ? [[
         { label: '恢复样品表与摄谱窗口', run: () => { setLeftOpen(true); setRightExpanded(true) } },
-        { label: '返回任务列表', disabled: !finish.enabled, run: () => void finish.run() }
       ]] : [[{ label: captureLocked ? '解除锁定' : '锁定按钮', run: () => setCaptureLocked(value => !value) }]]} />}
   </section>
 }

@@ -68,13 +68,13 @@ export function LegacySourcePicker({
           }}
         >
           <RefreshCw size={14} className={busy ? 'spin' : ''} />
-          自动检测
+          扫描文件
         </button>
         <button type="button" className="secondary-button" disabled={busy || disabled} onClick={() => void choose()}>
           <FolderOpen size={14} />
           选择旧版目录
         </button>
-        <span>选择文件后自动填入下方路径</span>
+        <span>选择文件后可只读暂存，或手动填写路径</span>
       </div>
       {error && (
         <p className="auth-error" role="alert">

@@ -59,7 +59,7 @@ export async function checkDirectOpen(page, fixture, result, output) {
     return response.json()
   }
   await navigate(page,'methods','方法管理与参数','.methods-page')
-  const methods = await open('methods',paths.mtd,'打开方法')
+  const methods = await open('methods',paths.mtd,'打开方法文件')
   assert.equal(methods.method_ids.length,3)
   assert.ok((await call(page,'/api/v1/methods')).some(item => item.id === methods.method_ids[0]))
   await page.screenshot({path:`${output}/methods.png`})
@@ -68,7 +68,7 @@ export async function checkDirectOpen(page, fixture, result, output) {
   const original = await preExcitation.inputValue()
   const draft = original === '4' ? '5' : '4'
   await preExcitation.fill(draft)
-  await open('methods',paths.mtd,'打开方法')
+  await open('methods',paths.mtd,'打开方法文件')
   assert.equal(await preExcitation.inputValue(),draft)
   await preExcitation.fill(original)
   mark('打开方法保留当前未保存的方法编辑内容')

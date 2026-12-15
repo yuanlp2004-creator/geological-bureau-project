@@ -112,8 +112,9 @@ export async function closeSpectrumReadout(scope) {
   if (await close.isVisible()) await close.click()
 }
 
-export async function openViewerFiles(scope, dispersion = false) {
-  const title = dispersion ? '选择色散文件' : '选择谱文件'
+export async function openViewerFiles(scope) {
+  const title = '选择谱文件'
+
   await scope.locator('.legacy-view-rail > header').first().click({ button: 'right' })
   await scope.page().getByRole('menuitem', { name: title, exact: true }).click()
   const dialog = scope.getByRole('dialog', { name: title, exact: true })
@@ -122,11 +123,21 @@ export async function openViewerFiles(scope, dispersion = false) {
 }
 
 export async function selectViewerFile(scope, group, dispersion = false) {
-  const dialog = await openViewerFiles(scope, dispersion)
-  const select = dialog.getByLabel(dispersion ? '色散数据文件' : '当前谱文件')
+  if (dispersion) {
+    const header = scope.locator('.dispersion-source[data-source]')
+    await header.waitFor()
+    if (await header.getAttribute('data-source') !== group) {
+      await header.getByLabel('色散数据文件').selectOption(group)
+      await scope.locator(`.dispersion-source[data-source=${JSON.stringify(group)}]`).waitFor()
+    }
+    assert.equal(await scope.getByRole('dialog', { name: '选择色散文件' }).count(), 0)
+    return
+  }
+  const dialog = await openViewerFiles(scope)
+  const select = dialog.getByLabel('当前谱文件')
   await select.locator(`option[value=${JSON.stringify(group)}]`).waitFor({ state: 'attached' })
   if (await select.inputValue() === group) await dialog.getByRole('button', {
-    name: dispersion ? '关闭选择色散文件' : '关闭选择谱文件', exact: true
+    name: '关闭选择谱文件', exact: true
   }).click()
   else await select.selectOption(group)
   await dialog.waitFor({ state: 'hidden' })

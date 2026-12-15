@@ -126,7 +126,6 @@ class MethodDocument:
             self._row("item", "方法名称", method["name"]),
             self._row("item", "版本", f"v{version['version']} / {version['state']}"),
             self._row("item", "说明", method["description"] or "-"),
-            self._row("item", "内容 SHA-256", version["content_sha256"]),
             self._row("item", "版本创建时间", str(version["created_at"])),
             self._row("section", "方法条件"),
         ]

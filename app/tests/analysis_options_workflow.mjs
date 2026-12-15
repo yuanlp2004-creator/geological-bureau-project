@@ -83,6 +83,14 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await print.getByRole('button', { name: '确定', exact: true }).click()
     const preview = page.getByRole('dialog', { name: /QA-ANALYSIS-REPORT.*报告预览/ })
     await preview.waitFor()
+    await preview.frameLocator('iframe').locator('tbody tr').first().waitFor()
+    const layout = await preview.evaluate(dialog => {
+      const frame = dialog.querySelector('iframe')
+      const last = frame.contentDocument.body.lastElementChild.getBoundingClientRect()
+      return { width: dialog.offsetWidth, gap: frame.clientHeight - last.bottom, overflow: dialog.scrollWidth - dialog.clientWidth }
+    })
+    assert.ok(layout.width < 800 && layout.gap >= -1 && layout.gap < 40 && layout.overflow <= 1,
+      `短报告应随内容收紧且末行完整可见 ${JSON.stringify(layout)}`)
     const downloading = page.waitForEvent('download')
     await preview.getByRole('button', { name: '确认并保存', exact: true }).click()
     const download = await downloading
@@ -113,11 +121,38 @@ export async function checkAnalysisOptions(page, checks, fixture) {
       ['control', 'control', 'standard', 'standard'])
     assert.equal(requests, 0, 'the second task is correctly grouped and classified before opening any of its spectra')
     checks.push('真实双任务同名重复草稿在首屏显示 1、1、2、2，管理样和标准样角色正确，未读取候选')
+    await plot.locator('svg.spectrum-plot > .plot-background').click({ button: 'right', position: { x: 10, y: 35 } })
+    await page.getByRole('menuitem', { name: '分析操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '校线结果' }).waitFor()
+    assert.equal(await page.getByRole('menuitem', { name: '曲线与分析结果' }).count(), 0)
+    await page.keyboard.press('Escape')
     await batch.selectOption(String(fixture.run_id))
     await waitForSpectrumInk(plot)
     assert.equal(await host.getByLabel('选择分析批次').inputValue(), String(fixture.run_id))
+    await plot.locator('svg.spectrum-plot > .plot-background').click({ position: { x: 180, y: 90 } })
+    const pointPath = url => url.pathname.endsWith('/point-details') && !url.searchParams.has('all_points')
+    const failPoint = route => route.fulfill({ status: 422, json: { detail: '分时读取失败' } })
+    await page.route(pointPath, failPoint)
+    await action('点位明细')
+    const details = page.getByRole('dialog', { name: '谱图点位明细', exact: true })
+    const retryPoint = details.getByRole('button', { name: '重试', exact: true })
+    await retryPoint.waitFor()
+    await page.unroute(pointPath, failPoint)
+    await retryPoint.click()
+    await details.locator('tbody tr').first().waitFor()
+    await details.getByRole('button', { name: '关闭谱图点位明细', exact: true }).click()
+    checks.push('点位明细直接读取，首次请求失败后重试加载分时数据')
     await action('曲线与分析结果')
     await host.getByRole('heading', { name: '标准曲线', exact: true }).waitFor()
+    await host.getByRole('tab', { name: '标准点修正' }).click()
+    await host.getByText('暂无管理样', { exact: true }).waitFor()
+    assert.equal(await host.getByLabel(/给定含量/).count(), 0)
+    assert.ok(await host.getByLabel('修正强度').first().isEnabled())
+    await host.getByLabel('修正强度').nth(1).focus()
+    assert.equal(await host.getByLabel('曲线标准点').inputValue(), '1')
+    assert.equal(await host.locator('.curve-correction .analysis-point-active input').first().isDisabled(), true)
+    assert.equal(await host.locator('.standard-curve-toolbar').getByText('强度还原', { exact: true }).count(), 0)
+    await host.getByRole('tab', { name: '标准列表' }).click()
     assert.equal(requests, 0, 'opening existing analysis and curves does not read candidates')
     assert.equal(await host.getByRole('dialog', { name: '数据检查' }).count(), 0)
     assert.equal(await host.locator('.analysis-review-qc,.analysis-sidebar').count(), 0)
@@ -139,6 +174,7 @@ export async function checkAnalysisOptions(page, checks, fixture) {
       await started
       await host.getByRole('button', { name: '关闭样品分析', exact: true }).click()
       assert.equal(await batch.inputValue(), '')
+      assert.equal(await host.getByRole('button', { name: '关闭样品分析', exact: true }).isDisabled(), true)
       const reply = page.waitForResponse(groupedDetailsUrl)
       releaseDetails()
       await (await reply).finished()
@@ -167,7 +203,13 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await task.locator('input').check()
     assert.equal(await form.locator('.analysis-sample-check input:checked').count(), 2)
     await form.getByRole('button', { name: '清空选择' }).click()
-    const sample = form.locator(`.analysis-sample-check[data-sample-id="${source.id}"]`)
+    const row = form.locator('.analysis-picker-row').filter({has: page.locator(`[data-sample-id="${source.id}"]`)})
+    const single = options.samples.filter(item => item.acquisition_task_id === source.acquisition_task_id).length === 1
+    const sample = single ? row.locator('.analysis-task-check') : row.locator(`.analysis-sample-check[data-sample-id="${source.id}"]`)
+    if (single) {
+      assert.equal(await row.getByRole('checkbox').count(), 1)
+      assert.equal(await row.locator('.analysis-picker-repeats').innerText(), String(source.repeat_index + 1))
+    }
     await sample.locator('input').check()
     await form.getByLabel('计算模式').selectOption('legacy_2_0_2')
     await form.getByRole('checkbox', { name: /逐谱线慢进/ }).uncheck()
@@ -197,6 +239,42 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     if (await batch.inputValue() !== String(created.id)) await batch.selectOption(String(created.id))
     assert.equal(requests, 3, 'opening a previously created draft does not load options')
     await calibrateOperatorDesk(page, host)
+    await action('校线结果')
+    const calibration = page.getByRole('dialog', { name: '校正谱线', exact: true })
+    const list = calibration.getByRole('region', { name: '校线结果列表' })
+    await list.locator('tbody tr').first().waitFor()
+    // Stress the real layout without changing calibration data for the subsequent measurement.
+    const layout = await list.evaluate(region => {
+      const dialog = region.closest('dialog')
+      const tbody = region.querySelector('tbody')
+      const original = tbody.rows.length
+      try {
+        while (tbody.rows.length < 300) tbody.append(tbody.rows[0].cloneNode(true))
+        const controls = [...dialog.querySelectorAll('header, select, thead, .viewer-dialog-actions button')]
+        const positions = () => controls.map(control => control.getBoundingClientRect().top)
+        const bounds = dialog.getBoundingClientRect()
+        const top = positions()
+        region.scrollTop = region.scrollHeight
+        const last = tbody.lastElementChild.getBoundingClientRect()
+        const table = region.getBoundingClientRect()
+        return {
+          scrolled: region.scrollTop > 0 && dialog.scrollHeight <= dialog.clientHeight + 1,
+          pinned: positions().every((y, i) => Math.abs(y - top[i]) <= 1),
+          visible: controls.every(control => {
+            const rect = control.getBoundingClientRect()
+            return rect.top >= bounds.top && rect.bottom <= bounds.bottom
+          }),
+          lastRow: last.top >= table.top && last.bottom <= table.bottom + 1
+        }
+      } finally {
+        while (tbody.rows.length > original) tbody.lastElementChild.remove()
+        region.scrollTop = 0
+      }
+    })
+    assert.deepEqual(layout, { scrolled: true, pinned: true, visible: true, lastRow: true })
+    await calibration.getByRole('button', { name: '保存位置为方法草稿', exact: true }).waitFor()
+    await calibration.getByRole('button', { name: '关闭', exact: true }).click()
+    checks.push('校线结果扩至 300 行时仅表格滚动，表头、位置来源和底部按钮不移动，末行完整可见')
     await host.getByRole('button', { name: '开始测量', exact: true }).click()
     const calculation = page.getByRole('dialog', { name: '分析计算', exact: true })
     await calculation.waitFor()

@@ -2,7 +2,7 @@ import { api, type AnalysisCurveSnapshot, type AnalysisRun } from '../../api'
 import type { AnalysisCurveLine } from '../../api/analysis'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { ChevronDown } from 'lucide-react'
-import { StandardCurveWorkspace, standardCurveLineLabel, type StandardCurveAdjustment } from './StandardCurveWorkspace'
+import { StandardCurveWorkspace, standardCurveLineLabel, type StandardCurveAdjustment, type CurveCorrections } from './StandardCurveWorkspace'
 import { currentCurveFit, findPreviousCurveSnapshot } from './standardCurveModel'
 
 type PanelProps = {
@@ -18,13 +18,13 @@ type PanelProps = {
   canPrint: boolean
   printCurve: (snapshot: AnalysisCurveSnapshot, mode: 'image' | 'text') => Promise<void>
   selectLine: (lineId: string) => void
-  onEditStandards: () => void
+  corrections: CurveCorrections
   repeatability?: { pending: number; check: () => void }
   next: { disabled: boolean; action: () => void }
 }
 
 export function AnalysisCurves({
-  curveLine, canCurve, curveAction, busy, selected, mutate, token, shownSnapshot, showPreview, canPrint, printCurve, selectLine, onEditStandards, repeatability, next,
+  curveLine, canCurve, curveAction, busy, selected, mutate, token, shownSnapshot, showPreview, canPrint, printCurve, selectLine, corrections, repeatability, next,
 }: PanelProps) {
   const { workspace, line_id: lineId } = curveLine
   const legacy = selected.calculation_profile === 'legacy_2_0_2'
@@ -44,7 +44,7 @@ export function AnalysisCurves({
 
   return <StandardCurveWorkspace key={`${selected.id}/${lineId}`} line={curveLine} workspace={workspace}
     profile={selected.calculation_profile} shownSnapshot={shownSnapshot} previousSnapshot={previousSnapshot} currentFit={currentFit}
-    canEdit={canEdit} fit={fit} adjust={adjust} samplePreview={currentFit ? samplePreview : []} onEditStandards={onEditStandards}
+    canEdit={canEdit} fit={fit} adjust={adjust} samplePreview={currentFit ? samplePreview : []} corrections={corrections}
     toolbar={<>
       <button type="button" disabled={next.disabled} onClick={next.action}>下一谱线</button>
       <select aria-label="分析谱线" value={lineId} disabled={busy} onChange={(event) => selectLine(event.target.value)}>

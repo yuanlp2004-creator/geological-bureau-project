@@ -30,7 +30,7 @@ export async function checkFullSpectroscopy(page, result, output) {
     await leaveLegacyCapture(page)
     const entry = entries.find(entry => entry.page === item.mode && (!entry.view || entry.view === 'capture'))
     await navigate(page, entry.group, entry.label, `[data-testid="${item.mode}-page"]`)
-    const back = page.getByRole('button', { name: '返回任务列表', exact: true })
+    const back = page.getByRole('button', { name: /^(结束|返回任务列表)$/ })
     if (await back.isVisible()) await back.click()
     const host = page.getByTestId(`${item.mode}-page`)
     await host.locator(`[data-task-id="${item.task.id}"]`).getByRole('button').click()

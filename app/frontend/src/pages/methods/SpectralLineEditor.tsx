@@ -143,14 +143,37 @@ export function SpectralLineEditor({
           <SlidersHorizontal size={25} />
           <p>选择一条谱线查看完整参数。</p>
         </div>
+      ) : isBaseline ? (
+        <section aria-label="参考基线摘要">
+          <div className="baseline-notice">
+            <Info size={16} />
+            <span>参考基线只读。如需修改，请前往“方法管理与参数”。</span>
+          </div>
+          <dl className="baseline-values">
+            <div><dt>基线波长</dt><dd>{draft.wavelength_nm.toFixed(4)} nm</dd></div>
+            <div><dt>实际波长</dt><dd>{(draft.actual_wavelength_nm ?? draft.wavelength_nm).toFixed(4)} nm</dd></div>
+            <div><dt>线宽</dt><dd>{draft.scan_width_points} 点</dd></div>
+            <div><dt>单位</dt><dd>{draft.unit || '—'}</dd></div>
+          </dl>
+          <div className={`detectability-card ${detectability == null ? 'checking' : detectability.detectable ? 'detectable' : 'undetectable'}`}>
+            <strong>CCD 落点</strong>
+            <span>{detectability?.detectable
+              ? `${detectability.ccd_label} · 点位 ${detectability.point_index} · 角度位 ${detectability.angle_slot}${detectability.angle_deg == null ? '' : ` (${detectability.angle_deg}°)`}`
+              : detectability?.message ?? '正在计算 CCD 落点…'}</span>
+          </div>
+          <dl className="baseline-values baseline-parameters">
+            <div><dt>状态</dt><dd>{draft.enabled ? '启用' : '停用'}{draft.critical_band && ' · 关键波段'}</dd></div>
+            <div><dt>背景位置</dt><dd>{draft.background_offset_points} 点</dd></div>
+            <div><dt>峰值方式</dt><dd>{draft.peak_mode === 'gaussian' ? '高斯曲线' : '最大值'}</dd></div>
+            <div><dt>峰宽</dt><dd>{draft.peak_width_points} 点</dd></div>
+            <div><dt>小数位数</dt><dd>{draft.decimal_places}</dd></div>
+            <div><dt>峰值下限</dt><dd>{draft.lower_peak}</dd></div>
+            <div><dt>最小峰比</dt><dd>{draft.minimum_peak_ratio}</dd></div>
+            <div><dt>优先级</dt><dd>{draft.priority}</dd></div>
+          </dl>
+        </section>
       ) : (
         <>
-          {isBaseline && (
-            <div className="baseline-notice">
-              <Info size={16} />
-              <span>参考基线全方法唯一，波长、实际波长、线宽和单位由“方法条件”维护。</span>
-            </div>
-          )}
           <div className="spectral-form-grid">
             {creating && manualAngles.length > 1 && <label className="field"><span>归属转角</span>
               <select aria-label="新增谱线归属转角" value={draft.new_line_angle_deg ?? ''} disabled={!canWrite}
@@ -159,7 +182,7 @@ export function SpectralLineEditor({
                 {manualAngles.map((angle, index) => <option key={index} value={angle}>{angle}°</option>)}
               </select>
             </label>}
-            {!isBaseline && <section className="spectral-exposure-block" aria-label="谱线曝光区间">
+            <section className="spectral-exposure-block" aria-label="谱线曝光区间">
               <h3>谱线曝光区间</h3>
               <p className="method-exposure-help">{exposureEnabled
                 ? `分别设置每条谱线使用的帧，范围为 1–${frameCount}。${singleFrameExposure ? '起始帧和结束帧可以相同。' : '至少连续两帧。'}未单独指定时使用完整采集区间。`
@@ -178,19 +201,18 @@ export function SpectralLineEditor({
                     ...previous, exposure_start_frame: previous.exposure_start_frame ?? 1, exposure_end_frame: value
                   }))} />
               </label>
-            </section>}
+            </section>
             <label className="field">
               <span>谱线类型</span>
               <select
                 {...validation('line_type')}
                 value={draft.line_type}
                 onChange={(event) => setLineType(event.target.value as SpectralLineInput['line_type'])}
-                disabled={!canWrite || isBaseline}
+                disabled={!canWrite}
               >
                 <option value="analysis">分析线</option>
                 <option value="internal_standard">内标线</option>
                 <option value="positioning">定位线</option>
-                {isBaseline && <option value="baseline">参考基线</option>}
               </select>
             </label>
             <label className="field">
@@ -199,7 +221,7 @@ export function SpectralLineEditor({
                 {...validation('element')}
                 value={draft.element}
                 onChange={(event) => updateDraft('element', event.target.value)}
-                disabled={!canWrite || isBaseline}
+                disabled={!canWrite}
               >
                 {options?.element_symbols.map((element) => (
                   <option key={element}>{element}</option>
@@ -213,7 +235,7 @@ export function SpectralLineEditor({
               min={160}
               max={800}
               step="any"
-              disabled={!canWrite || isBaseline}
+              disabled={!canWrite}
               onChange={(value) =>
                 setDraft((previous) => ({
                   ...previous,
@@ -230,7 +252,7 @@ export function SpectralLineEditor({
               min={160}
               max={800}
               step="any"
-              disabled={!canWrite || isBaseline}
+              disabled={!canWrite}
               onChange={(value) => updateDraft('actual_wavelength_nm', value)}
             />
           </div>
@@ -269,7 +291,7 @@ export function SpectralLineEditor({
                 type="checkbox"
                 checked={draft.enabled}
                 onChange={(event) => updateDraft('enabled', event.target.checked)}
-                disabled={!canWrite || isBaseline}
+                disabled={!canWrite}
               />
               <span>
                 <strong>启用谱线</strong>
@@ -282,7 +304,7 @@ export function SpectralLineEditor({
                 type="checkbox"
                 checked={draft.critical_band}
                 onChange={(event) => updateDraft('critical_band', event.target.checked)}
-                disabled={!canWrite || isBaseline}
+                disabled={!canWrite}
               />
               <span>
                 <strong>关键波段</strong>
@@ -301,7 +323,7 @@ export function SpectralLineEditor({
                 {...validation('alignment_line_id')}
                 value={draft.alignment_line_id ?? ''}
                 onChange={(event) => updateDraft('alignment_line_id', event.target.value || null)}
-                disabled={!canWrite || isBaseline}
+                disabled={!canWrite}
               >
                 <option value="">参考线定位</option>
                 {alignmentLines.map((line) => (
@@ -327,7 +349,7 @@ export function SpectralLineEditor({
                       : previous.background_line_id
                   }))
                 }}
-                disabled={!canWrite || isBaseline || draft.line_type !== 'analysis'}
+                disabled={!canWrite || draft.line_type !== 'analysis'}
               >
                 <option value="none">无内标</option>
                 <option value="background">背景做内标</option>
@@ -350,7 +372,7 @@ export function SpectralLineEditor({
               value={draft.scan_width_points}
               min={5}
               max={31}
-              disabled={!canWrite || isBaseline}
+              disabled={!canWrite}
               onChange={(value) => updateDraft('scan_width_points', value)}
             />
             <NumberField
@@ -359,7 +381,7 @@ export function SpectralLineEditor({
               value={draft.background_offset_points}
               min={-100}
               max={100}
-              disabled={!canWrite || isBaseline}
+              disabled={!canWrite}
               onChange={(value) => updateDraft('background_offset_points', value)}
             />
             <label className="field">
@@ -375,7 +397,7 @@ export function SpectralLineEditor({
                       event.target.value === 'max_single_point' ? 1 : Math.max(3, previous.peak_width_points | 1)
                   }))
                 }
-                disabled={!canWrite || isBaseline}
+                disabled={!canWrite}
               >
                 <option value="max_single_point">最大值</option>
                 <option value="gaussian">高斯曲线</option>
@@ -388,7 +410,7 @@ export function SpectralLineEditor({
               min={1}
               max={9}
               step={draft.peak_mode === 'gaussian' ? 2 : 1}
-              disabled={!canWrite || isBaseline || draft.peak_mode === 'max_single_point'}
+              disabled={!canWrite || draft.peak_mode === 'max_single_point'}
               onChange={(value) => updateDraft('peak_width_points', value)}
             />
             <label className="field">
@@ -397,7 +419,7 @@ export function SpectralLineEditor({
                 {...validation('fit_mode')}
                 value={draft.fit_mode}
                 onChange={(event) => updateDraft('fit_mode', event.target.value as SpectralLineInput['fit_mode'])}
-                disabled={!canWrite || isBaseline}
+                disabled={!canWrite}
               >
                 <option value="linear">直线函数</option>
                 <option value="quadratic">二次曲线</option>
@@ -408,10 +430,10 @@ export function SpectralLineEditor({
             <label className="toggle-row compact-toggle">
               <input {...validation('coordinate_type')} type="checkbox" checked={draft.coordinate_type === 'logarithmic'}
                 onChange={(event) => updateDraft('coordinate_type', event.target.checked ? 'logarithmic' : 'normal')}
-                disabled={!canWrite || isBaseline} />
+                disabled={!canWrite} />
               <strong>对数坐标</strong>
             </label>
-            <AnalysisUnitSelect label="单位" value={draft.unit} disabled={!canWrite || isBaseline}
+            <AnalysisUnitSelect label="单位" value={draft.unit} disabled={!canWrite}
               validation={validation('unit')}
               onChange={(unit) => setDraft((previous) => convertLineUnit(previous, unit))} />
             <NumberField
@@ -420,7 +442,7 @@ export function SpectralLineEditor({
               value={draft.decimal_places}
               min={0}
               max={decimalLimit(draft.unit)}
-              disabled={!canWrite || isBaseline}
+              disabled={!canWrite}
               onChange={(value) => updateDraft('decimal_places', value)}
             />
             <NumberField
@@ -429,7 +451,7 @@ export function SpectralLineEditor({
               value={draft.lower_peak}
               min={100}
               max={600}
-              disabled={!canWrite || isBaseline}
+              disabled={!canWrite}
               onChange={(value) => updateDraft('lower_peak', value)}
             />
             <NumberField
@@ -439,7 +461,7 @@ export function SpectralLineEditor({
               min={1.1}
               max={2.5}
               step={0.1}
-              disabled={!canWrite || isBaseline}
+              disabled={!canWrite}
               onChange={(value) => updateDraft('minimum_peak_ratio', value)}
             />
           </div>
@@ -450,7 +472,7 @@ export function SpectralLineEditor({
               invalidFields={invalidFields} errorId={errorId}
               onChange={(points) => updateDraft('standard_points', points)} />
           )}
-          {canWrite && !isBaseline && !copying && (
+          {canWrite && !copying && (
             <div className="spectral-savebar">
               <span>顶部“保存”会同时保存方法参数和当前谱线。单独保存谱线只更新草稿。</span>
               <button className="primary-button" onClick={save} disabled={busy || !detectability?.detectable ||

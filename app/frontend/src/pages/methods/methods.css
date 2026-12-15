@@ -1283,3 +1283,18 @@
 .method-open-dialog form > p { color: var(--muted); font-size: 12px; }
 .method-open-dialog footer { justify-content: flex-end; margin-top: 20px; }
 .method-open-file { padding-top: 16px; margin-top: 18px; border-top: 1px solid var(--line); }
+
+.baseline-values {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px 12px;
+  padding: 14px;
+  background: var(--ui-soft);
+  border-radius: 6px;
+}
+.baseline-values dt { color: var(--ui-muted); font-size: 12px; }
+.baseline-values dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.baseline-parameters { margin-bottom: 0; }
+@media (max-width: 1200px) {
+  .baseline-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

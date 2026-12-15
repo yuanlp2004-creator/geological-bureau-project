@@ -64,7 +64,7 @@ export function SpectrumSampleNumbersDialog({ token, group, mode = 'edit', canUs
     busy={busy} onSave={save} onClose={onClose}/>
 
   const title = mode === 'clear' ? '清除样品编号' : '输入样号'
-  return <ViewerDialog title={title} onClose={onClose} closeDisabled={busy}>
+  return <ViewerDialog width={400} title={title} onClose={onClose} closeDisabled={busy}>
     {error ? <p role="alert">{error}</p> : !snapshot ? <p>正在读取样号…</p> : <>
       <p>清除当前 {snapshot.records.length} 条谱图记录中的样品编号？</p>
       <div className="viewer-dialog-actions">

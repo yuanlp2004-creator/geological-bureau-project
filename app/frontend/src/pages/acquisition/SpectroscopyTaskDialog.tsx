@@ -4,9 +4,10 @@ import { FormFeedback, type useFormFeedback } from '../../components/FormFeedbac
 import { hardwareLockStore, OpenDeviceRecoveryContext, useHardwareLock } from '../../stores/hardwareLockStore'
 
 /** The page owns the draft; closing this dialog keeps its fields mounted. */
-export function SpectroscopyTaskDialog({ open, title, busy, error, feedback, actions, dismissLabel, onCancel, children }: {
+export function SpectroscopyTaskDialog({ open, title, busy, error, feedback, actions, dismissLabel, onCancel, children, width }: {
   open: boolean
   title: string
+  width?: number
   busy: boolean
   error?: string | null
   feedback?: ReturnType<typeof useFormFeedback>
@@ -38,7 +39,7 @@ export function SpectroscopyTaskDialog({ open, title, busy, error, feedback, act
   }, [open])
   useEffect(() => () => { dialog.current?.close() }, [])
   return <dialog ref={dialog} className="spectroscopy-task-dialog refined-page remaining-page"
-    aria-labelledby={titleId} onCancel={event => { event.preventDefault(); if (!busy) onCancel() }}>
+    aria-labelledby={titleId} style={width ? { width } : undefined} onCancel={event => { event.preventDefault(); if (!busy) onCancel() }}>
     <header><h2 id={titleId}>{title}</h2>
       <button type="button" className="icon-button" aria-label={`${dismissLabel ?? '取消'}${title}`} disabled={busy}
         onMouseDown={event => event.preventDefault()} onClick={onCancel}><X size={17} /></button>

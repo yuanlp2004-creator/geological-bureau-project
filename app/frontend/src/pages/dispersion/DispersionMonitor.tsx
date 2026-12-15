@@ -113,7 +113,7 @@ export function DispersionMonitor({
   return (
     <SpectroscopyConsole className="dispersion-run-panel" recordTitle="色散谱带名" recordChoices={recordChoices} showRepeats={false}
       turnPages={turnPages}
-      showMeasurementTransport={false} showSimulationTransport={simulationTransport} commandShortcuts={activeWorkspace}
+      showSimulationTransport={simulationTransport} commandShortcuts={activeWorkspace}
       leadingActions={lineEditToolbar} topActions={workflowToolbar}
       recordValue={String(formal?.id ?? '')} onRecordChoose={onRecordChoose} recordDisabled={recordDisabled} repeats={1}
       context={isPreheat && <>

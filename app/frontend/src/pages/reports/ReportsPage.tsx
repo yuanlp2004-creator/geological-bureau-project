@@ -14,7 +14,7 @@ type Props = { source: ReportSource | null; onSourceChange: (source: ReportSourc
 type SelectedPreview = ReportPreviewState & { reportId: number; requestId: number; selectionId: number }
 
 export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActive = true, embedded = false, canReadAnalysis = true, token, canWrite, canExport, onToast }: Props) {
-  const currentSource = source?.kind === 'analysis' && !canReadAnalysis ? null : source
+  const currentSource = source?.kind === 'analysis' && (!canReadAnalysis || source.status !== 'completed') ? null : source
   const [reports, setReports] = useState<ReportSummary[]>([])
   const [templates, setTemplates] = useState<ReportTemplate[]>([])
   const [printers, setPrinters] = useState<PrinterOption[]>([])

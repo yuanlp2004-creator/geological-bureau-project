@@ -83,7 +83,7 @@ export function ReportOutput({ reports, active, selectedId, loading, error, retr
   )
 }
 
-export type ReportPreviewState = { title: string; html: string }
+export type ReportPreviewState = { title: string; html: string; kind?: 'report' | 'intensity' }
 
 // 预览对话框保持在主网格之外，加载和关闭逻辑由父页面统一处理。
 export function ReportPreview({
@@ -106,7 +106,7 @@ export function ReportPreview({
           aria-modal="true"
           aria-label={previewState?.title ?? '正在生成报告预览'}
         >
-          <div className={previewState && children ? 'report-preview-ready' : undefined}>
+          <div>
             {previewState ? (
               <>
                 <header>
@@ -115,7 +115,7 @@ export function ReportPreview({
                     关闭
                   </button>
                 </header>
-                <PreviewFrame title={previewState.title} srcDoc={previewState.html} />
+                <PreviewFrame fit={previewState.kind ?? 'report'} title={previewState.title} srcDoc={previewState.html} />
                 {children}
               </>
             ) : (

@@ -45,11 +45,14 @@ export type PreparedImportInput = {
 }
 
 export type PostProcessingRecalculationOptions = {
-  methods: Array<{ method_version_id: number; method_id: number; version: number; name: string }>
+  methods: Array<{ method_version_id: number; method_id: number; version: number; name: string
+    legacy_modified_at?: string | { value?: string } | null }>
   sources: Array<{
     id: string
     kind: 'result' | 'sample'
     format?: string
+    task_id?: number
+    repeat_index?: number
     label: string
     source_sha256: string | null
     method_id?: number | null

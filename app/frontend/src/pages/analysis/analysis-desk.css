@@ -30,14 +30,14 @@
 :root .app-shell .analysis-desk-spectrum .legacy-grayscale { height:106px; flex-basis:106px; }
 :root .app-shell .analysis-desk-error { padding:5px 8px; color:#b42318; background:#fff4f2; font-size:12px; }
 :root .app-shell .analysis-desk-error button { margin-left:12px; }
-:root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-spectrum-picker, .analysis-merge-history) {
+:root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-spectrum-picker) {
   width: min(760px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
 }
-.analysis-merge-history { display: grid; gap: 12px; font-size: 13px; }
+.analysis-merge-history { gap: 12px; font-size: 13px; }
 .analysis-merge-history label { display: flex; align-items: center; gap: 8px; }
-.analysis-merge-history code { overflow-wrap: anywhere; }
-.analysis-merge-history summary { cursor: pointer; color: var(--ui-muted); }
+.analysis-merge-history > .analysis-matrix { margin-top: 0; }
+.analysis-merge-history > span { max-height: 16dvh; overflow: auto; overflow-wrap: anywhere; }
 :root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-calculation-confirmation) { width:min(420px,calc(100vw - 32px)); }
 .analysis-calculation-options {
   display:grid;
@@ -109,16 +109,21 @@
 }
 .analysis-numbering-toolbar button:disabled { opacity: .48; }
 .analysis-numbering-clipboard-hint { display: block; padding: 4px 8px; color: var(--muted); }
-.analysis-numbering-grid { height: min(65dvh, 680px); overflow: auto; scroll-padding-top: 25px; }
+.analysis-numbering-grid {
+  --sample-row-height: 25px;
+  max-height: min(68dvh, 701px);
+  max-height: calc(round(down, min(68dvh, 700px), var(--sample-row-height)) + 1px);
+  scroll-padding-top: var(--sample-row-height);
+}
 .analysis-numbering-grid table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 :root .app-shell .analysis-numbering-grid :is(th, td) {
-  height: 25px;
+  height: var(--sample-row-height);
   padding: 0;
   text-align: center;
   border: 1px solid var(--line);
 }
-.analysis-numbering-grid thead { position: sticky; top: 0; z-index: 1; }
 .analysis-numbering-grid th { background: var(--surface-soft); font-weight: 500; }
+.analysis-numbering-grid thead th:first-child { width: 60px; }
 .analysis-numbering-grid td[data-sample-role] {
   background: var(--sample-role-bg, transparent);
   box-shadow: inset 2px 0 var(--sample-role-mark, transparent);
@@ -128,7 +133,7 @@
 .analysis-numbering-grid td button {
   display: block;
   width: 100%;
-  height: 24px;
+  height: calc(var(--sample-row-height) - 1px);
   padding: 0 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -139,7 +144,15 @@
   background: transparent;
 }
 .analysis-numbering-grid button[data-sample-active="true"] { box-shadow: inset 0 0 0 1px var(--ui-accent); }
-.analysis-numbering-status { display: block; padding: 4px 8px; border-top: 1px solid var(--line); }
+.analysis-numbering-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 20px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+}
+.analysis-numbering-status { margin-right: auto; }
 @media(max-width:1150px) {
  :root .app-shell .analysis-desk-body { grid-template-columns:210px minmax(0,1fr); }
  :root .app-shell .analysis-desk-body.left-hidden { grid-template-columns:minmax(0,1fr); }

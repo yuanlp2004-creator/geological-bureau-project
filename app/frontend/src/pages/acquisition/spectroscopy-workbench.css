@@ -235,7 +235,7 @@
 :root .app-shell .spectroscopy-task-summary dt { color: var(--muted); font-size: 12px; }
 :root .app-shell .spectroscopy-task-summary dd { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
 :root .app-shell dialog.spectroscopy-task-dialog {
-  width: min(760px, calc(100vw - 40px)); max-width: none; max-height: calc(100dvh - 48px);
+  width: 760px; max-width: calc(100vw - 40px); max-height: calc(100dvh - 48px);
   padding: 0; border: 1px solid var(--ui-control-border); border-radius: 8px;
   background: var(--surface); color: var(--ink); overflow: hidden;
 }
@@ -245,18 +245,14 @@
 :root .app-shell dialog.spectroscopy-task-dialog:has(.sample-number-form) { width: min(440px, calc(100vw - 40px)); }
 :root .app-shell .spectroscopy-task-fields .sample-number-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 :root .app-shell .sample-number-form .field-hint { margin: 0; }
-:root .app-shell dialog.spectroscopy-task-dialog:has(.preliminary-form) { width: min(680px, calc(100vw - 40px)); }
+:root .app-shell dialog.spectroscopy-task-dialog:has(.preliminary-form) { width: min(520px, calc(100vw - 40px)); }
 :root .app-shell .preliminary-form { display: block; }
 :root .app-shell .spectroscopy-task-fields form.preliminary-form { display: block; }
-:root .app-shell .preliminary-caption { margin: 0 0 18px; font-size: 16px; font-weight: 600; color: var(--primary); }
-:root .app-shell .preliminary-condition-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 32px; }
-:root .app-shell .preliminary-pre { grid-area: 1 / 1; }
-:root .app-shell .preliminary-period { grid-area: 2 / 1; }
-:root .app-shell .preliminary-count { grid-area: 2 / 2; }
-:root .app-shell .preliminary-dark { grid-area: 3 / 1; }
-:root .app-shell .preliminary-save { grid-area: 3 / 2; align-self: end; min-height: 30px; }
+:root .app-shell .preliminary-caption { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--primary); }
+:root .app-shell .preliminary-condition-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+:root .app-shell .preliminary-save { grid-column: 1 / -1; min-height: 24px; }
 :root .app-shell .preliminary-save input { width: 16px; min-height: 16px; height: 16px; }
-:root .app-shell .preliminary-name { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+:root .app-shell .preliminary-name { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 :root .app-shell .spectroscopy-task-dialog > header {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 16px 20px; border-bottom: 1px solid var(--line); flex: 0 0 auto;

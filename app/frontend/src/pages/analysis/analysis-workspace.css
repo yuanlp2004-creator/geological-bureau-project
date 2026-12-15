@@ -69,7 +69,6 @@
 :root .app-shell .analysis-workbench.remaining-page .analysis-spectrum > .field input { max-width: 90px; }
 :root .app-shell .analysis-workbench.remaining-page .analysis-spectrum > output { font-size: 11px; margin-left: 10px; }
 :root .app-shell .analysis-workbench.remaining-page .analysis-observation-options { margin: 6px 0 8px; padding: 8px 0; border-block: 1px solid var(--analysis-rule); font-size: 11px; }
-:root .app-shell .analysis-workbench.remaining-page .analysis-observation-options summary { color: var(--ui-muted); cursor: pointer; }
 :root .app-shell .analysis-workbench.remaining-page .analysis-observation-options > .analysis-actions { justify-content: flex-start; gap: 8px; margin-top: 10px; }
 @media (max-width: 1150px) {
   :root .app-shell .analysis-workbench.remaining-page { padding: 12px 14px; }

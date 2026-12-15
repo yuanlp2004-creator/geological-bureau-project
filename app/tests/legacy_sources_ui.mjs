@@ -45,6 +45,7 @@ try {
   const methodPanel = page.getByTestId('legacy-migration-page')
   await methodPanel.getByText('Jet 读取器就绪', { exact: true }).waitFor()
   assert.equal(await methodPanel.getByText('32 位读取通道', { exact: true }).count(), 0)
+  assert.equal(await methodPanel.locator('.migration-paths').isVisible(), true)
   for (const [label, file] of paths)
     await methodPanel.getByLabel(label, { exact: true }).fill(path.join(source, file))
   await methodTab.press('ArrowRight')
@@ -69,7 +70,7 @@ try {
   const cases = [
     { label: '方法与配置', testId: 'legacy-migration-page', endpoint: 'legacy-migration', submitLabel: '只读暂存并校验' },
     { label: '谱图数据', testId: 'spectrum-migration-page', endpoint: 'spectrum-migration', submitLabel: '只读暂存并校验', input: '谱文件路径', file: 'sample.cdt' },
-    { label: '分析结果', testId: 'result-migration-page', endpoint: 'result-migration', submitLabel: '暂存解析', input: '文件路径', file: 'result.dat' }
+    { label: '分析结果', testId: 'result-migration-page', endpoint: 'result-migration', submitLabel: '只读暂存并校验', input: '文件路径', file: 'result.dat' }
   ]
   for (const item of cases) {
     await switcher.getByRole('tab', { name: item.label, exact: true }).click()
@@ -77,15 +78,16 @@ try {
     await panel.getByRole('button', { name: '选择旧版目录', exact: true }).waitFor()
     assert.equal(await panel.getByText('指定其他目录', { exact: true }).count(), 0)
     assert.equal(await panel.getByText('读取通道技术详情', { exact: true }).count(), 0)
+    if (item.input) assert.equal(await panel.getByLabel(item.input, { exact: true }).isVisible(), true)
     if (item.input) await panel.getByLabel(item.input, { exact: true }).fill(path.join(source, item.file))
     const staged = await stage(item.endpoint, panel.getByRole('button', { name: item.submitLabel, exact: true }))
     assert.ok(staged.ok(), await staged.text())
     assert.equal((await staged.json()).status, 'staged')
     const response = page.waitForResponse(reply => reply.url().endsWith(`/${item.endpoint}/commit`))
-    await panel.getByRole('button', { name: '原子提交', exact: true }).click()
+    await panel.getByRole('button', { name: '提交迁移', exact: true }).click()
     if (item.endpoint !== 'result-migration') {
       const dialog = page.getByRole('alertdialog')
-      assert.match(await dialog.textContent(), /确认把本次/)
+      assert.match(await dialog.textContent(), /确认将暂存/)
       await dialog.getByRole('button', { name: '提交', exact: true }).click()
     }
     const committed = await response

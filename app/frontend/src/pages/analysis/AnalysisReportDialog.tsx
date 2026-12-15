@@ -108,7 +108,7 @@ export function AnalysisReportDialog({ token, run, canWrite, canExport, onClose,
     const title = `${report.report_number} v${report.version} · 报告预览`
     return <ViewerDialog title={title} onClose={close} closeDisabled={busy}>
       <div className="analysis-report-preview" aria-busy={busy}>
-        <PreviewFrame title={title} srcDoc={preview} />
+        <PreviewFrame fit="report" title={title} srcDoc={preview} />
         {error && <p className="auth-error" role="alert">{error}</p>}
         <ReportActions token={token} report={report} save={save} print={print}
           canWrite={canWrite} canExport={canExport} busy={busy} current={current} perform={perform}

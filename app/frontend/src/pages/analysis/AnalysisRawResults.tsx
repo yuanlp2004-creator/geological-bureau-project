@@ -8,6 +8,7 @@ type PanelProps = {
 export function AnalysisRawResults({
   selected,
 }: PanelProps) {
+  if (!selected.line_results.some(item => item.line_type === 'analysis')) return null
   return (
     <div className="analysis-matrix">
       <div className="surface-heading">

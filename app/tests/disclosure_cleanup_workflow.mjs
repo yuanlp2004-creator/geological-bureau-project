@@ -47,21 +47,15 @@ export async function checkDisclosureCleanup(page, data, output, checks, logIn) 
   await page.setViewportSize({ width: 1060, height: 680 })
   await setWorkspaceTheme(page, 'dark')
   await navigate(page, 'system', '审计记录', '.audit-table')
-  const details = page.locator('.audit-table .audit-details').first()
-  await details.waitFor()
-  assert.equal(await details.textContent(), longDetails)
-  assert.equal(await details.evaluate(node => getComputedStyle(node).userSelect), 'text')
-  assert.equal(await page.locator('.audit-table details').count(), 0)
-  assert.ok(await details.evaluate(node => {
-    const scroller = node.closest('.auth-table-wrap')
-    return node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight > node.clientHeight
-      && scroller.scrollWidth <= scroller.clientWidth + 1 && node.closest('tr').cells[2].clientWidth >= 150
-  }))
-  await details.evaluate(node => { node.scrollTop = node.scrollHeight })
-  assert.ok(await details.evaluate(node => node.scrollTop > 0))
-  await details.evaluate(node => { node.scrollTop = 0 })
-  await page.screenshot({ path: path.join(output, 'audit-details-dark-1060.png') })
-  checks.push('audit displays complete selectable details and wraps a long unbroken value inside the table at 1060px')
+  const audit = page.locator('.audit-table')
+  await audit.locator('tbody tr').first().waitFor()
+  assert.deepEqual(await audit.locator('thead th').allTextContents(), ['时间', '操作者', '动作', '目标'])
+  assert.equal(await audit.locator('details,summary').count(), 0)
+  assert.equal((await audit.textContent()).includes('审计原文'), false)
+  assert.equal((await audit.textContent()).includes('ABC0123456789'), false)
+  assert.ok(await audit.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  await page.screenshot({ path: path.join(output, 'audit-compact-dark-1060.png') })
+  checks.push('audit keeps actions and targets readable without rendering raw events or long JSON at 1060px')
 
   const task = await call(page, '/api/v1/dispersion/tasks', {
     name: '版本管理验证', ccd_indices: [0], frame_count: 1, dark_frame_count: 0, pre_excitation_seconds: 0,
@@ -77,6 +71,7 @@ export async function checkDisclosureCleanup(page, data, output, checks, logIn) 
   const openVersions = async current => {
     await navigate(current, 'analysis-tests', '色散曲线', '[data-testid="dispersion-page"][data-view="curve"]')
     const host = current.getByTestId('dispersion-page')
+    await host.locator('.dispersion-task-list button').first().waitFor()
     await host.locator('.dispersion-sidebar > header').click({ button: 'right' })
     await current.getByRole('menuitem', { name: '色散曲线版本管理', exact: true }).click()
     const dialog = current.getByRole('dialog', { name: '色散曲线版本管理', exact: true })

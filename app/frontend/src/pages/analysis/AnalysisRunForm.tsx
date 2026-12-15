@@ -65,7 +65,9 @@ function AcquiredSpectra({ setup, options, busy }: PanelProps) {
           <span title={sampleName}>{sampleName}</span>
           <span title={version}>{version}</span>
           <div className="analysis-picker-repeats">
-            {samples.map(item => <label key={item.id} data-sample-id={item.id} className="analysis-sample-check"
+            {samples.length === 1
+              ? <span data-sample-id={samples[0].id} title={`记录 #${samples[0].id}`}>{samples[0].repeat_index + 1}</span>
+              : samples.map(item => <label key={item.id} data-sample-id={item.id} className="analysis-sample-check"
               title={`${item.sample_name || '未编号'} · 记录 #${item.id}`}>
               <input type="checkbox" checked={selected.has(item.id)} disabled={busy}
                 aria-label={`${item.sample_name || '未编号'} · 重复 ${item.repeat_index + 1}`}

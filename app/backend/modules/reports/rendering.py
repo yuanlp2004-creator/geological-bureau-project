@@ -135,7 +135,7 @@ def _pdf(report: dict[str, Any]) -> tuple[bytes, int]:
         pdf.setFont(font,fontsize)
         pdf.drawString(margins[0],size[1]-margins[2]-11*mm,_report_time(report))
         pdf.setFont(font,7)
-        pdf.drawString(margins[0],margins[3],f"GeoSpectrum · 第{count}页 · SHA-256 {report['model_sha256']}")
+        pdf.drawString(margins[0],margins[3],f"GeoSpectrum · 第{count}页")
     flagged = {row["display_value"]: row["range_label"] for row in report["model"]["rows"] if row.get("range_label")}
     # Prefer wrapping at the space before a number, so a scientific exponent stays with its mantissa.
     flagged_style = ParagraphStyle("flagged", parent=body, wordWrap="LTR")
@@ -159,10 +159,6 @@ def _pdf(report: dict[str, Any]) -> tuple[bytes, int]:
         table=Table(values,colWidths=columns,repeatRows=1,hAlign='LEFT')
         table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#eaf1f3')),('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBELOW',(0,0),(-1,-1),.3,colors.HexColor('#dfe7eb')),('TOPPADDING',(0,0),(-1,-1),3),('BOTTOMPADDING',(0,0),(-1,-1),3)]))
         story.append(table)
-    sources=report['model'].get('legacy_sources',[])
-    if sources:
-        story.extend([PageBreak(),Paragraph('旧 DAT 来源记录',body)])
-        for source in sources:story.append(Paragraph(_xml(f"DAT #{source['id']} · SHA-256 {source['source_sha256']}"),body))
     runs=report['model'].get('runs',[])
     if runs:
         story.append(Spacer(1,4*mm))
@@ -176,7 +172,6 @@ def render_html(report: dict[str, Any]) -> str:
     tables=[]
     for rows in _page_tables(report):
         tables.append('<section><table><thead><tr>'+''.join('<th>'+_xml(value)+'</th>' for value in rows[0])+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+_xml(value)+'</td>' for value in row)+'</tr>' for row in rows[1:])+'</tbody></table></section>')
-    sources=''.join('<li>'+_xml(f"DAT #{source['id']} · SHA-256 {source['source_sha256']}")+'</li>' for source in report['model'].get('legacy_sources',[]))
     provenance=_xml(report['model'].get('provenance_note',''))
     runs=''.join('<p>'+_xml(f"方法 {run.get('method_name','')} v{run.get('method_version','')} · {run.get('calculation_profile','')} · 运行 #{run.get('id','')}")+'</p>' for run in report['model'].get('runs',[]))
     margins=' '.join(str(printing.get('margin_'+side+'_mm',12))+'mm' for side in ('top','right','bottom','left'))
@@ -184,4 +179,4 @@ def render_html(report: dict[str, Any]) -> str:
 <style>@page{{size:{paper_css(printing.get('paper','A4'), printing.get('orientation','portrait'))};margin:{margins}}}
 body{{font-family:'Microsoft YaHei',sans-serif;color:#263d4d;font-size:{font}pt}}table{{width:100%;border-collapse:collapse;table-layout:fixed}}th,td{{border-bottom:1px solid #dfe7eb;padding:5px;overflow-wrap:anywhere}}th{{background:#eaf1f3}}thead{{display:table-header-group}}section+section{{break-before:page}}</style></head>
 <body><h1>分析报告 {_xml(report['report_number'])} v{report['version']}</h1><p>{_xml(_report_time(report))}</p><p>{provenance}</p>{''.join(tables)}{runs}
-<details><summary>版本与来源详情</summary><small>SHA-256 {_xml(report['model_sha256'])}</small>{'<h2>旧 DAT 来源</h2><ul>'+sources+'</ul>' if sources else ''}</details></body></html>"""
+</body></html>"""

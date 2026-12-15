@@ -11,26 +11,26 @@
 .analysis-report-dialog .viewer-dialog-actions { justify-content: flex-end; }
 .analysis-report-dialog p:not(.auth-error) { color: var(--muted); }
 :root .app-shell .viewer-operation-dialog:has(> .analysis-report-preview) {
-  width: min(1100px, calc(100vw - 32px));
-  height: min(900px, calc(100dvh - 32px));
+  width: fit-content;
+  max-height: min(1000px, calc(100dvh - 32px));
   display: flex;
   flex-direction: column;
 }
 .analysis-report-preview {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 .analysis-report-preview iframe {
-  flex: 1;
-  width: 100%;
-  min-height: 180px;
+  flex: 0 1 auto;
+  min-height: 96px;
   border: 1px solid var(--line);
   background: white;
 }
 .analysis-report-preview p { margin: 0; }
+.analysis-report-preview > :not(iframe) { flex: none; }
 .analysis-report-actions {
   display: flex;
   align-items: end;

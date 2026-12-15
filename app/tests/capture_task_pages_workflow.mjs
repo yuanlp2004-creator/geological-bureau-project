@@ -73,7 +73,7 @@ export async function checkCaptureTaskPages(page, result, output) {
   const input = (scope, label) => scope.locator('label.field').filter({ has: page.getByText(label, { exact: true }).and(page.locator('span')) }).locator('input,select').first()
   const fill = async (scope, label, value) => { await input(scope, label).fill(String(value)); await input(scope, label).blur() }
   const back = async () => {
-    const button = bench.getByRole('button', { name: '返回任务列表', exact: true })
+    const button = bench.getByRole('button', { name: /^(结束|返回任务列表)$/ })
     if (await button.isVisible()) { await button.click(); await tabs.waitFor() }
   }
   const go = async mode => {
@@ -108,7 +108,7 @@ export async function checkCaptureTaskPages(page, result, output) {
     const response = page.waitForResponse(r => new URL(r.url()).pathname === `/api/v1/${domain}/tasks/${task.id}/start` && r.request().method() === 'POST')
     await host.getByRole('button', { name: '试样摄谱', exact: true }).click()
     assert.equal((await response).status(), 200)
-    assert.equal(await bench.getByRole('button', { name: '返回任务列表', exact: true }).isDisabled(), true)
+    assert.equal(await bench.getByRole('button', { name: /^(结束|返回任务列表)$/ }).isDisabled(), true)
     let current
     for (let i = 0; i < 100; i++) {
       current = await call(page, `/api/v1/${domain}/tasks/${task.id}`)

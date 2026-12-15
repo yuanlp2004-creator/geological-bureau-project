@@ -777,9 +777,6 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
             <button type="button" className="secondary-button" disabled={busy || loading || Boolean(runningTask)}
               onClick={() => isSample ? void chooseCaptureSample(existingNext ? `task:${existingNext.id}` : `queue:${nextItem?.id}`) : void openCreate()}>
               {isSample ? '下一样品' : '新一轮摄谱'}</button>}
-          <button type="button" className="secondary-button" disabled={busy || loading || Boolean(runningTask)}
-            title={runningTask ? '请完成或停止摄谱后返回任务列表' : undefined}
-            onClick={() => { if (!runningTask && !busy) setScreen('tasks') }}>返回任务列表</button>
         </> : <>
           <button type="button" className="secondary-button" onClick={() => void load(historyPage.offset, historyPage.search)} disabled={loading || busy}>
             <RefreshCw size={15} className={loading ? 'spin' : ''} />刷新
@@ -920,13 +917,13 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
               {isSample && <label><span>重复摄谱:</span><input aria-label="重复摄谱" readOnly value={pending?.repeats ?? (!inputCleared ? inputTask?.repeat_count ?? 1 : 1)} /></label>}
             </>}
             canFinish={!busy && !loading && !runningTask}
-            inputToolbar={<>
+            inputToolbar={isSample && <>
               <SampleInputToolButton icon="input-samples" label="录入样品编号"
                 disabled={!canEnterNumbers || !onOpenSamples} onClick={() => openSampleEditor()} />
               <SampleInputToolButton icon="insert-sample" label="插入样品"
                 disabled={!canEnterNumbers || !insertBefore && !onOpenSamples} onClick={() => openSampleEditor(true)} />
               <SampleInputToolButton icon="clear-samples" label="清除待测样号"
-                disabled={!isSample || busy || loading || Boolean(runningTask)} onClick={clearPendingSamples} />
+                disabled={busy || loading || Boolean(runningTask)} onClick={clearPendingSamples} />
             </>}
             selected={selected}
             apply={apply}

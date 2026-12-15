@@ -93,8 +93,9 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   const [sampleEntryRequest, setSampleEntryRequest] = useState(0)
   const [recoveryRequest, setRecoveryRequest] = useState(0)
   const openDeviceRecovery = useCallback(() => setRecoveryRequest(current => current + 1), [])
-  const rememberAnalysis = useCallback((run: AnalysisRun) => setReportSource({
-    kind: 'analysis', id: run.id, name: run.name, sampleCount: run.samples.length, status: run.status
+  const rememberAnalysis = useCallback((run: AnalysisRun | null) => setReportSource(previous => {
+    if (!run) return previous?.kind === 'analysis' ? null : previous
+    return { kind: 'analysis', id: run.id, name: run.name, sampleCount: run.samples.length, status: run.status }
   }), [])
   const [toast, setToast] = useState<ToastNotice | null>(null)
   const [loading, setLoading] = useState(true)

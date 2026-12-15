@@ -110,7 +110,7 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
         <option value="crosshair">十字线</option><option value="pan">滚动工具</option><option value="box">区域放大</option>
       </select>
     </div>
-    <details className="analysis-observation-options"><summary>校线</summary><div className="analysis-actions">
+    <section className="analysis-observation-options"><strong>校线</strong><div className="analysis-actions">
       <button className="secondary-button" disabled={busy || !data} onClick={() => void previewCalibration()}>日常校线预览</button>
       <label>校线范围 <select disabled={busy} value={scope} onChange={(event) => { setScope(event.target.value as typeof scope); setCalibration(null) }}>
         <option value="all">全部谱线</option><option value="reference">仅参考线</option></select></label>
@@ -123,7 +123,7 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
         setCcd(row.ccd_index); setTurnIndex(row.turn_index); setFocus({ ccd: row.ccd_index, point: row[`${positionMode}_point`] })
       }}><td>{row.element}</td><td>{row.theoretical_wavelength_nm.toFixed(5)}</td><td>{row.stored_wavelength_nm.toFixed(5)}</td><td>{row.measured_wavelength_nm.toFixed(5)}</td><td>{row.found ? '有效峰' : '未找到有效峰，禁止保存实测位置'}</td></tr>)}
     </tbody></table></div>}
-    </details>
+    </section>
     {error && <p role="alert">{error}</p>}
     {observation.error && <p role="alert">{observation.error}</p>}
     {band && <>
@@ -155,7 +155,6 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
       {data?.acquisition_sample_id && observation.count > 0 && <SpectrumPointDetails token={token} recordId={`sample:${data.acquisition_sample_id}`}
         ccd={ccd} point={cursor?.datum.point.point_index ?? point - 1} onToast={onToast}
         analysis={{ runId: run.id, samplePosition: sample, bandPosition }} />}
-      <small>输入谱带 SHA-256：{band.mean_sha256}</small>
     </>}
   </section>
 }

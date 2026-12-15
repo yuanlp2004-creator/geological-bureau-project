@@ -49,7 +49,7 @@ def intensity_output(service,run_id: int,options: dict,actor: int) -> dict:
     print_intensity = options.get('print_intensity')
     if fmt == 'pdf' or print_intensity:
         printing = AppService(service.database).get_settings()['printing']
-        pdf = table_pdf(table, '分析强度表', printing, f"{run['calculation_profile']} · SHA-256 {digest}")
+        pdf = table_pdf(table, '分析强度表', printing, f"分析批次 #{run_id}")
         if fmt == 'pdf':
             files.append({'filename':f'analysis-{run_id}-intensity.pdf','content_base64':base64.b64encode(pdf).decode(),'media_type':'application/pdf'})
     if options.get('save_intensity'):files.append({'filename':f'analysis-{run_id}-intensity.json','content_base64':base64.b64encode(content).decode(),'media_type':'application/json'})

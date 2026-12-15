@@ -201,6 +201,7 @@ class PostProcessingRepository:
                     "method_id": item.method.id,
                     "version": item.version,
                     "name": item.method.name,
+                    "legacy_modified_at": (item.payload.get("legacy_migration") or {}).get("modified_at"),
                 }
                 for item in reader.published()
             ]
@@ -223,7 +224,7 @@ class PostProcessingRepository:
                     }
                 )
             for row in db.execute(
-                "SELECT s.id, s.result_sha256, s.sample_name, t.method_version_id, "
+                "SELECT s.id, s.result_sha256, s.sample_name, s.task_id, s.repeat_index, t.method_version_id, "
                 "json_extract(t.simulator_json, '$.measure_time') AS measure_time "
                 "FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id "
                 "WHERE s.finalized=1 ORDER BY s.id DESC LIMIT ?",
@@ -234,6 +235,8 @@ class PostProcessingRepository:
                         "id": self._id("sample", row["id"]),
                         "kind": "sample",
                         "label": row["sample_name"],
+                        "task_id": row["task_id"],
+                        "repeat_index": row["repeat_index"],
                         "source_sha256": row["result_sha256"],
                         "method_version_id": row["method_version_id"],
                         "measure_time": row["measure_time"],

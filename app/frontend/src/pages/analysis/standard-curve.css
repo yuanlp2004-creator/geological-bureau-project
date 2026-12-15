@@ -67,7 +67,7 @@
 .standard-curve-toolbar :is(label, select) { min-width: 0; max-width: 100%; }
 .standard-curve-window input[type="checkbox"] { margin: 0; accent-color: var(--curve-checkbox); }
 .standard-curve-window :is(button, select) { font: inherit; }
-:root .app-shell .standard-curve-window .standard-curve-toolbar :is(button, select) {
+:root .app-shell .standard-curve-window :is(.standard-curve-toolbar, .correction-actions) :is(button, select) {
   min-height: 27px;
   padding: 2px 6px;
   border-radius: 2px;
@@ -205,7 +205,13 @@
   padding-inline: 3px;
   background: var(--curve-label-bg);
 }
-.standard-curve-preview { display: block; border: 0; width: 100%; height: min(68dvh, 720px); background: white; }
+:root .app-shell .viewer-operation-dialog:has(> .standard-curve-preview) {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  max-height: min(1000px, calc(100dvh - 32px));
+}
+.standard-curve-preview { flex: 0 1 auto; min-height: 96px; border: 0; background: white; }
 
 .standard-curve-residuals {
   flex: none;
@@ -261,7 +267,21 @@
   .standard-curve-toolbar { gap: 3px 5px; padding-block: 4px; font-size: 11px; }
   .standard-curve-manager .standard-curve-toolbar { column-gap: 3px; }
   .standard-curve-panes { grid-template-columns: minmax(0, 46fr) minmax(0, 54fr); }
-  :root .app-shell .standard-curve-window .standard-curve-toolbar :is(button, select) { padding-inline: 4px; }
+  :root .app-shell .standard-curve-window :is(.standard-curve-toolbar, .correction-actions) :is(button, select) { padding-inline: 4px; }
   :root .app-shell .standard-curve-window .standard-curve-table :is(th, td) { padding-inline: 2px; font-size: 11px; }
 }
 
+
+:root .app-shell .standard-curve-table .curve-corrections { min-width: 0; padding: 6px; overflow: visible; }
+.curve-corrections > h3 { margin: 12px 0 6px; font-size: 13px; }
+.curve-correction { border-top: 1px solid var(--line); padding: 9px 8px; }
+.curve-correction[data-selected="true"] { box-shadow: inset 3px 0 var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 5%, var(--surface)); }
+.curve-corrections .analysis-actions.correction-actions { justify-content: flex-start; gap: 8px; }
+:root .app-shell .standard-curve-window .curve-correction .correction-actions button:first-child { color: var(--ui-accent); }
+.curve-correction > header, .curve-corrections .analysis-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+}
+.curve-correction > header { justify-content: space-between; margin-bottom: 8px; }
+.curve-corrections .analysis-actions label { display: inline-flex; align-items: center; gap: 6px; }
+.curve-corrections :is(input:not([type=checkbox]), select) { max-width: 150px; }
+.curve-correction p { color: var(--ui-muted); }

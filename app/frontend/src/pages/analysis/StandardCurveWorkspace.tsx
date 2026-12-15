@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import type { AnalysisCurveSnapshot, AnalysisRun } from '../../api'
-import type { AnalysisCurveLine, AnalysisValueRange } from '../../api/analysis'
+import type { AnalysisCurveLine, AnalysisCurvePoint, AnalysisValueRange } from '../../api/analysis'
 import { nudgeStandardIntensity } from '../../components/legacyObservation'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { CurveChart, curveChartLimits } from './CurveChart'
@@ -9,14 +9,14 @@ import { SampleAnalysisValue } from './SampleAnalysisValue'
 import { canToggleCurvePoint, computeCurveKpis, formatCurveNumber as displayNumber, relativeErrorTier } from './standardCurveModel'
 import './standard-curve.css'
 
-const fitModes = {
+export const fitModes = {
   linear: '直线函数',
   quadratic: '二次曲线',
   cubic: '三次曲线',
   spline: '样条函数',
 }
 
-const pointNumber = (index: number) => index.toString(16).toUpperCase()
+export const pointNumber = (index: number) => index.toString(16).toUpperCase()
 export const standardCurveLineLabel = (line: Pick<AnalysisCurveLine, 'element' | 'wavelength_nm'>) =>
   `${line.element}  ${line.wavelength_nm.toFixed(4)}`
 
@@ -34,6 +34,19 @@ export type CurveSamplePreview = AnalysisValueRange & {
   management_sample?: boolean
 }
 
+export type CorrectionControls = {
+  selectedPoint: number
+  selectPoint: (index: number) => void
+  canTogglePoint: (item: AnalysisCurvePoint) => boolean
+  togglePoint: (index: number, active: boolean) => void
+  currentFit: boolean
+}
+export type CurveCorrections = {
+  open: boolean
+  toggle: (open: boolean) => void
+  render: (controls: CorrectionControls) => ReactNode
+}
+
 type WorkspaceProps = {
   line: Pick<AnalysisCurveLine, 'element' | 'wavelength_nm' | 'unit'> & { decimal_places?: number }
   workspace: Pick<AnalysisCurveLine['workspace'], 'points' | 'fit_mode' | 'coordinate_type'>
@@ -46,12 +59,12 @@ type WorkspaceProps = {
   adjust: (payload: StandardCurveAdjustment, message: string, refit?: boolean) => void
   samplePreview: CurveSamplePreview[]
   toolbar?: ReactNode
-  onEditStandards?: () => void
+  corrections?: CurveCorrections
   status?: string
 }
 
 export function StandardCurveWorkspace({
-  line, workspace, profile, shownSnapshot, previousSnapshot, currentFit, canEdit, fit, adjust, samplePreview, toolbar, onEditStandards, status,
+  line, workspace, profile, shownSnapshot, previousSnapshot, currentFit, canEdit, fit, adjust, samplePreview, toolbar, corrections, status,
 }: WorkspaceProps) {
   const { points, coordinate_type: coordinate } = workspace
   const [selection, setSelectedPoint] = useState<number | undefined>()
@@ -118,7 +131,7 @@ export function StandardCurveWorkspace({
         [{ label: '参与拟合', checked: menuPoint.active, disabled: !canTogglePoint(menuPoint), run: () => togglePoint(menuPoint.point_index, !menuPoint.active) }],
         [{ label: '强度还原', disabled: !canRestorePoint(menuPoint), run: () => restorePoint(menuPoint.point_index) },
           { label: '全部还原', disabled: !canRestoreAll, run: restoreAll }],
-        ...(onEditStandards ? [[{ label: '标准点修正与管理样适配', run: onEditStandards }]] : []),
+        ...(corrections ? [[{ label: '标准点修正与管理样适配', run: () => corrections.toggle(true) }]] : []),
       ]} />}
       <div className="standard-curve-toolbar" role="group" aria-label="标准曲线工具">
         <label>标准 <select aria-label="曲线标准点" value={selectedPoint} onChange={(event) => setSelectedPoint(Number(event.target.value))}>
@@ -128,11 +141,13 @@ export function StandardCurveWorkspace({
         <label>标尺 <select aria-label="标准点标尺" value={ruler} onChange={(event) => setRuler(Number(event.target.value) as 1 | 5)}>
           <option value={1}>1</option><option value={5}>5</option>
         </select></label>
-        <label title={legacy && point?.active && activeCount <= 4 ? '旧版拟合至少需要四个有效标准点' : undefined}>
-          <input type="checkbox" checked={point?.active ?? false} disabled={!canTogglePoint(point)} onChange={event => togglePoint(selectedPoint, event.target.checked)} />
-          参与拟合
-        </label>
-        <button type="button" disabled={!canRestorePoint(point)} onClick={() => restorePoint(selectedPoint)}>强度还原</button>
+        {!corrections?.open && <>
+          <label title={legacy && point?.active && activeCount <= 4 ? '旧版拟合至少需要四个有效标准点' : undefined}>
+            <input type="checkbox" checked={point?.active ?? false} disabled={!canTogglePoint(point)} onChange={event => togglePoint(selectedPoint, event.target.checked)} />
+            参与拟合
+          </label>
+          <button type="button" disabled={!canRestorePoint(point)} onClick={() => restorePoint(selectedPoint)}>强度还原</button>
+        </>}
         <button type="button" disabled={!canRestoreAll} onClick={restoreAll}>全部还原</button>
         <button type="button" disabled={!canEdit} onClick={fit}>重新拟合</button>
         <select aria-label="拟合方式" value={workspace.fit_mode} disabled={!canEdit} onChange={(event) =>
@@ -145,11 +160,18 @@ export function StandardCurveWorkspace({
       <div className="standard-curve-panes">
         <section className="standard-curve-list" aria-label="标准曲线数据">
           <div className="standard-curve-tabs" role="tablist" aria-label="标准曲线数据视图">
-            <button type="button" role="tab" aria-selected={tab === 'standards'} onClick={() => setTab('standards')}>标准列表</button>
-            <button type="button" role="tab" aria-selected={tab === 'samples'} onClick={() => setTab('samples')}>数据预览</button>
+            <button type="button" role="tab" aria-selected={!corrections?.open && tab === 'standards'}
+              onClick={() => { if (corrections?.open) corrections.toggle(false); setTab('standards') }}>标准列表</button>
+            <button type="button" role="tab" aria-selected={!corrections?.open && tab === 'samples'}
+              onClick={() => { if (corrections?.open) corrections.toggle(false); setTab('samples') }}>数据预览</button>
+            {corrections && <button type="button" role="tab" aria-selected={corrections.open}
+              onClick={() => corrections.toggle(true)}>标准点修正</button>}
           </div>
-          <div className="standard-curve-table" role="tabpanel" aria-label={tab === 'standards' ? '标准列表' : '数据预览'}>
-            {tab === 'standards' ? <>
+          <div className="standard-curve-table" role="tabpanel"
+            aria-label={corrections?.open ? '标准点修正与管理样适配' : tab === 'standards' ? '标准列表' : '数据预览'}>
+            {corrections?.open ? corrections.render({
+              selectedPoint, selectPoint: setSelectedPoint, canTogglePoint, togglePoint, currentFit
+            }) : tab === 'standards' ? <>
               <p>分析谱线：{label}　拟合方式：{fitModes[workspace.fit_mode]}{logarithmic && '　对数坐标'}</p>
               <table><thead><tr>{['序号', '测量强度', '修正强度', '标准含量', '校正含量', '相对误差%', '拟合'].map((label) => <th key={label}>{label}</th>)}</tr></thead>
                 <tbody>{points.map((item) => {
@@ -198,7 +220,7 @@ export function StandardCurveWorkspace({
                 title={legacy ? '启停标准点或切换拟合方式时自动拟合，其余调整后请点击「重新拟合」' : '调整标准点或拟合条件后，请点击「重新拟合」'}>待拟合</span>}
               {currentFit && status && <span role="status">{status}</span>}
             </div>
-            {tab === 'standards' && <>
+            {!corrections?.open && tab === 'standards' && samplePreview.some(item => item.management_sample) && <>
               <p>标准样品分析结果</p>
               {samplePreview.filter((item) => item.management_sample).map((item, index) =>
                 <p key={index}>{item.sample_name}　<SampleAnalysisValue result={item} digits={6} /></p>)}

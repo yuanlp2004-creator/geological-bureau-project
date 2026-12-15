@@ -79,7 +79,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const [detailDock, setDetailDock] = useState<HTMLElement | null>(null)
   useEffect(() => setProcessingOpen(false), [active?.id])
   const [versionsOpen, setVersionsOpen] = useState(false)
-  const [filesOpen, setFilesOpen] = useState(false)
+  const [readFailed, setReadFailed] = useState(false)
   const fileMenu = useContextMenu<null>()
   const lineMenu = useContextMenu<{ taskId: number; lineId: number }>()
   const [prioritizeLine,setPrioritizeLine] = useState(true)
@@ -213,12 +213,16 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       if (!hardwareLockStore.completeOperation(hardware, { capture: captureActivity(fresh) ?? undefined })) return
       if (valid()) {
         setSelectedCcd(current => fresh.ccd_indices.includes(current) ? current : fresh.ccd_indices[0] ?? 0)
+        setReadFailed(false)
         applyTask(fresh)
         if (view !== 'curve') setScreen('capture')
       }
     } catch (error) {
       hardwareLockStore.failOperation(hardware, error, recovery)
-      if (valid()) onToast(error instanceof Error ? error.message : '读取任务失败')
+      if (valid()) {
+        if (view === 'curve') setReadFailed(true)
+        onToast(error instanceof Error ? error.message : '读取任务失败')
+      }
     } finally { if (valid()) setBusy(false) }
   }
   const loadRequest = useRef(0)
@@ -249,6 +253,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
         setPreSeconds(saved.pre_excitation_seconds); setSamplingPeriod(saved.sampling_period_seconds)
         setFrameCount(saved.frame_count); setDarkFrameCount(saved.dark_frame_count)
       }
+      setReadFailed(false)
       setOptions(nextOptions)
       const visibleTasks = view === 'curve' ? nextTasks.filter((task) => !task.condition.preheat) : nextTasks
       setTasks(visibleTasks)
@@ -258,7 +263,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       setMethods(nextMethods.filter((item) => item.current_version !== null && item.status !== 'deleted'))
       setBindMethodId((current) => current ?? nextMethods.find((item) => item.current_version !== null)?.id ?? null)
     } catch (error) {
-      if (valid()) onToast(error instanceof Error ? error.message : '无法读取色散任务')
+      if (valid()) {
+        setReadFailed(true)
+        onToast(error instanceof Error ? error.message : '无法读取色散任务')
+      }
     } finally {
       if (valid()) setBusy(false)
     }
@@ -665,13 +673,16 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
     const key = currentSource
     const groups=Array.from(new Set(tasks.filter(task=>!task.condition.preheat).map(sourceKey)))
     const fileSelectionDisabled = busy || Boolean(runningTask)
+    const fileName = (group: string) => group === 'native' ? '本机色散采集'
+      : options?.legacy_sources?.find(source => source.source_sha256 === group)?.source_filename || `WDT 文件 ${groups.indexOf(group) + 1}`
+    const hasVersions = Boolean(active?.calibrations.length)
     const openFileMenu = (event: React.MouseEvent) => fileMenu.open(event, null)
     return <div ref={shortcuts} className="dispersion-page legacy-viewing-page" data-testid="dispersion-page" data-view="curve" onContextMenuCapture={openLineMenu} onKeyDown={moveKey}>
       {positionMenu}
       {fileActions}
       {fileMenu.target && <ContextMenu target={fileMenu.target} close={fileMenu.close} label="色散文件菜单" groups={[[
-        { label: '选择色散文件', disabled: fileSelectionDisabled, run: () => setFilesOpen(true) },
-        { label: '色散曲线版本管理', disabled: fileSelectionDisabled || !active, run: () => setVersionsOpen(true) },
+        { label: '色散曲线版本管理', disabled: fileSelectionDisabled || !hasVersions || readFailed,
+          hint: readFailed ? '请先重新读取' : !hasVersions ? '当前记录暂无版本' : undefined, run: () => setVersionsOpen(true) },
         ...(!showCurveLines ? [{ label: '显示色散谱线列表', run: () => setShowCurveLines(true) }] : [])
       ]]} />}
       <LegacyViewingDesk>
@@ -682,7 +693,19 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
           <SpectroscopyToolButton icon="close" label="关闭色散曲线" disabled={!onCloseCurve||busy||Boolean(runningTask)} onClick={onCloseCurve}/>
         </div>
         <div className={`legacy-view-body${showCurveLines?' has-line-rail':''}`}>
-          <aside className="legacy-view-rail dispersion-sidebar" aria-label="色散文件" tabIndex={0} onContextMenu={openFileMenu}><header><h2>色散文件</h2></header>
+          <aside className="legacy-view-rail dispersion-sidebar" aria-label="色散文件" tabIndex={0} onContextMenu={openFileMenu}>
+            <header className="dispersion-source" data-source={groups.length ? key : undefined}>
+              <h2>色散文件</h2>
+              {groups.length > 1 ? <select aria-label="色散数据文件" value={key} disabled={fileSelectionDisabled}
+                title={fileName(key)} onChange={event => {
+                  const task = tasks.find(item => !item.condition.preheat && sourceKey(item) === event.target.value)
+                  if (task) void choose(task.id)
+                }}>
+                {groups.map(group => <option value={group} key={group}>{fileName(group)}</option>)}
+              </select> : <span title={groups.length ? fileName(key) : undefined}>{groups.length ? fileName(key) : '尚无色散文件'}</span>}
+            </header>
+            {readFailed && <div role="alert">色散数据读取失败 <button disabled={fileSelectionDisabled}
+              onClick={() => void load()}>重新读取</button></div>}
             <div className="legacy-view-table-wrap dispersion-task-list"><table className="legacy-view-table"><thead><tr><th className="row-indicator"/><th>谱带名称</th></tr></thead><tbody>
               {curveBands.map(task=><tr key={task.id} aria-selected={active?.id===task.id}><td className="row-indicator">{active?.id===task.id&&<RowSelectionArrow />}</td><td>
                 <button disabled={busy || Boolean(runningTask && runningTask.id!==task.id)} onClick={()=>void choose(task.id)} title={bandName(task)}>{bandName(task)}</button></td></tr>)}
@@ -700,20 +723,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
           </aside>}
         </div>
       </LegacyViewingDesk>
-      {filesOpen && <ViewerDialog title="选择色散文件" onClose={() => setFilesOpen(false)}>
-        <div className="viewer-dialog-fields"><label>色散文件<select aria-label="色散数据文件" value={key} disabled={fileSelectionDisabled} onChange={event=>{
-          const task=tasks.find(task=>!task.condition.preheat&&sourceKey(task)===event.target.value)
-          if(task){setFilesOpen(false);void choose(task.id)}
-        }}>
-          {!groups.length&&<option value="">尚无色散文件</option>}
-          {groups.map(group=><option value={group} key={group}>{group==='native'?'本机色散采集':options?.legacy_sources?.find(source=>source.source_sha256===group)?.source_filename||`WDT · ${group.slice(0,12)}`}</option>)}
-        </select></label></div>
-      </ViewerDialog>}
       {processingOpen && active && <DispersionCurveDialog key={active.id} active={active} token={token} busy={busy}
         canWrite={canWrite && !runningTask} gapLimits={options?.gap_limits_um ?? [9659,9959]} curves={options?.calibration_versions ?? []} change={change} onClose={() => setProcessingOpen(false)} />}
-      {versionsOpen && <ViewerDialog title="色散曲线版本管理" onClose={() => setVersionsOpen(false)}>
-      {!active?.calibrations.length && <p>当前记录没有色散曲线版本。</p>}
-      <ul className="dispersion-version-list">
+      {versionsOpen && hasVersions && !readFailed && <ViewerDialog width={600} title="色散曲线版本管理" onClose={() => setVersionsOpen(false)}>
+      <ul className="dispersion-version-list dialog-scroll-region" aria-label="色散曲线版本" tabIndex={0}>
         {active?.calibrations.map((calibration) => (
           <li key={calibration.id}>
             <span>

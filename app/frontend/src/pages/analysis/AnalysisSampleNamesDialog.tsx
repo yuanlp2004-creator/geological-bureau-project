@@ -5,7 +5,8 @@ import { api, saveFile } from '../../api'
 import type { AnalysisRepeatDefaults, AnalysisSampleFileFormat, AnalysisSampleNumber } from '../../api/analysis'
 import { NumericInput, reportInvalidNumericInput } from '../../components/NumericInput'
 import {
-  ANALYSIS_SAMPLE_COLUMNS as gridColumns, analysisSampleBandCount as bandCount, analysisSampleCapacityError,
+  ANALYSIS_SAMPLE_COLUMNS as gridColumns, SAMPLE_QUEUE_ROWS, analysisSampleBandCount as bandCount,
+  analysisSampleCapacityError,
   analysisSampleCommand, incrementalSampleFill, isSampleComposition, isSampleFillKey,
   nextSampleGridPosition, rowMajorPosition as positionFor, sampleTypingKey, type SampleGridChange,
 } from '../../components/sampleGridFlow'
@@ -28,7 +29,6 @@ type Props = {
   onClose: () => void
 }
 
-const gridRows = Array.from({ length: 100 }, (_, row) => row)
 const columns = Array.from({ length: gridColumns }, (_, column) => column)
 const cellFor = (position: number): SampleCell => ({ row: Math.floor(position / gridColumns), column: position % gridColumns })
 const blankEntry = () => ({ name: '', repeats: 0 })
@@ -42,6 +42,7 @@ function editorValue(entries: AnalysisSampleNumber[], index: number, repeats: nu
 
 export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, repeatDefaults, methodStandardNames, bandEvidence,
   busy, allowEmpty = false, enableFiles = true, onSave, onClose }: Props) {
+  const rowCount = Math.max(SAMPLE_QUEUE_ROWS, Math.ceil(capacity / gridColumns))
   const sampleRepeats = repeatDefaults?.sample_repeats ?? 1
   const [entries, setEntries] = useState(initialEntries)
   const [importedFile, setImportedFile] = useState(false)
@@ -131,7 +132,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
     const beginning = positionFor(origin)
     const cells = sequential && matrix.every(row => row.length === 1)
       ? matrix.map(([name], offset) => ({ position: beginning + offset, name }))
-      : samplePasteCells(matrix, origin, gridRows.length, gridColumns).map(cell => ({ position: positionFor(cell), name: cell.name }))
+      : samplePasteCells(matrix, origin, rowCount, gridColumns).map(cell => ({ position: positionFor(cell), name: cell.name }))
     applyNames(entries, cells, beginning, sequential)
   }
 
@@ -152,7 +153,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
   }
 
   const canSelect = (cell: SampleCell) =>
-    cell.row >= 0 && cell.row < gridRows.length && cell.column >= 0 && cell.column < gridColumns && positionFor(cell) < capacity
+    cell.row >= 0 && cell.row < rowCount && cell.column >= 0 && cell.column < gridColumns && positionFor(cell) < capacity
   const selection = useSampleGrid({
     active: cellFor(index),
     disabled: locked,
@@ -302,8 +303,9 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
     })
   })
 
+  // 所有格子仍参与定位与粘贴，短名单只预留少量空行。
   return <><ViewerDialog title="输入样号" onClose={onClose} closeDisabled={busy}>
-    <form ref={form} className="analysis-numbering" noValidate onSubmit={(event) => void confirm(event)}>
+    <form ref={form} className="analysis-numbering dialog-scroll-body" noValidate onSubmit={(event) => void confirm(event)}>
       <div className="analysis-numbering-toolbar" aria-label="样号录入工具">
         <label>样号输入
           <input ref={input} aria-label="样号输入" value={draft.name} maxLength={20} disabled={locked}
@@ -359,11 +361,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
             if (selected) void openSampleFile(selected)
           }} />
           <button type="button" disabled={locked} onClick={() => file.current?.click()}>打开样品号</button>
-          <button type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('xlsx')}>导出 Excel</button>
-          <button type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('sam')}>保存样品号</button>
         </>}
-        <button type="submit" disabled={locked}>确定</button>
-        <button type="button" disabled={locked} onClick={onClose}>退出</button>
       </div>
       {menu && <div className="analysis-numbering-toolbar" aria-label="样号表操作">
         <button type="button" disabled={locked || bandCount(entries) >= capacity} onClick={insertBlank}>插入空样</button>
@@ -371,7 +369,9 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
         <button type="button" disabled={locked || !entries.length} onClick={() => { setImportedFile(false); move([], 0) }}>全部清除</button>
       </div>}
       <small className="analysis-numbering-clipboard-hint">{sampleClipboardHint}。单列名单也可粘贴到样号输入框，按顺序录入。</small>
-      <div className="analysis-numbering-grid" ref={grid} {...selection.events} onKeyDown={event => {
+      <div className="analysis-numbering-grid dialog-scroll-region"
+        role="region" aria-label="样号表格"
+        ref={grid} {...selection.events} onKeyDown={event => {
         if (locked || event.defaultPrevented || blockComposition(event)) return
         if (event.key === 'Tab') advance(event, true)
         else if (isSampleFillKey(event.nativeEvent)) {
@@ -381,7 +381,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
       }}>
         <table aria-label="样号顺序表">
           <thead><tr><th>顺序号</th>{columns.map(column => <th key={column}>{column + 1}</th>)}</tr></thead>
-          <tbody>{gridRows.map((row) => <tr key={row}><th scope="row">{row * gridColumns}</th>
+          <tbody>{Array.from({ length: rowCount }, (_, row) => <tr key={row}><th scope="row">{row * gridColumns}</th>
             {columns.map((column) => {
               const cell = { row, column }
               const position = positionFor(cell)
@@ -413,7 +413,17 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
         </table>
       </div>
       {error && <p role="alert" className="auth-error">{error}</p>}
-      <output className="analysis-numbering-status">谱带限制 {capacity}　谱带数量 {bandCount(entries)}　样号总数 {entries.length}　有效样数 {entries.filter(entry => entry.name).length}</output>
+      <footer className="analysis-numbering-footer">
+        <output className="analysis-numbering-status">谱带限制 {capacity}　谱带数量 {bandCount(entries)}　样号总数 {entries.length}　有效样数 {entries.filter(entry => entry.name).length}</output>
+        {enableFiles && <div className="viewer-dialog-actions">
+          <button className="secondary-button" type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('xlsx')}>导出 Excel</button>
+          <button className="secondary-button" type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('sam')}>保存样品号</button>
+        </div>}
+        <div className="viewer-dialog-actions">
+          <button type="submit" className="primary-button" disabled={locked}>确定</button>
+          <button type="button" className="secondary-button" disabled={locked} onClick={onClose}>退出</button>
+        </div>
+      </footer>
     </form>
   </ViewerDialog>{samPreview}</>
 }

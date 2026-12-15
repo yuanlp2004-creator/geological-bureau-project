@@ -302,7 +302,7 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
               disabled={loading || locked}
               onChange={(event) => void chooseQueue(queues.find((queue) => queue.id === Number(event.target.value)) ?? null)}
             >
-              <option value="">{loading ? '正在读取…' : '新建队列'}</option>
+              <option value="" disabled hidden>{loading ? '正在读取…' : '选择已有队列'}</option>
               {queues.map((queue) => (
                 <option key={queue.id} value={queue.id}>
                   {queue.name} · {queue.record_count} 条记录 · {queue.expanded_bands} 谱带
@@ -325,10 +325,9 @@ export function SampleQueuePage({ token, onToast, entryRequest = 0, confirmation
                 if (file) void importFile(file)
               }}
             />
-          <button className="secondary-button" disabled={locked} onClick={() => void chooseQueue(null)}>
-            <Plus size={15} />
-            新建队列
-          </button>
+          {selected && <button className="secondary-button" disabled={locked || loading} onClick={() => void chooseQueue(null)}>
+            <Plus size={15} />新建队列
+          </button>}
           <button className="secondary-button" onClick={() => void exportQueue('xlsx')} disabled={!selected?.items.length || locked}>
             <Download size={15} />导出 Excel
           </button>

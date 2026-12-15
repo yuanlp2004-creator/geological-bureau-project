@@ -8,7 +8,8 @@ import { assertViewerPlotMenu, openViewerPlotMenu, selectViewerFile, setViewerDi
 // FmView.dfm TlbLines and TlbTsImage. FmViewMulti hides pan and print.
 // Describe every visible control in order, including controls without an image.
 const fields = ['选择谱线', '定位谱线', '曝光区间']
-const sampleActions = ['sample-input', 'reference-correction', 'line-correction', 'measure', 'pause', 'close']
+const viewerActions = ['sample-input', 'reference-correction', 'line-correction', 'close']
+const sampleActions = [...viewerActions.slice(0, 3), 'measure', 'pause', 'close']
 const wdtBar = ['add-line', 'delete-line', ...fields, 'line-correction', 'fit-curve', 'close']
 const singleObservation = [
   'previous-band', 'next-band', 'previous-ccd', 'next-ccd', 'select-ccd',
@@ -94,8 +95,9 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
       .getByRole('button', { name: label, exact: true }).getAttribute('title'), label)
     const enter = host.locator(`[data-task-id="${task.id}"]`).getByRole('button', { name: '进入摄谱' })
     await enter.waitFor()
-    const actions = mode === 'sample' ? [...sampleActions.slice(0, 3), 'crosshair', ...sampleActions.slice(3)] : sampleActions
-    const expected = wdt ? wdtBar : [...fields, ...actions]
+    const actions = viewerActions.slice(0, 3)
+    if (mode === 'sample') actions.push('crosshair')
+    const expected = wdt ? wdtBar.slice(0, -1) : [...fields, ...actions]
     await checkTaskList(host, label)
     captureTasks.push({label, host, enter, selector})
     await enter.click()
@@ -104,14 +106,18 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
     assert.equal(await desk.locator('.legacy-main-toolbar + .legacy-dock-body').count(), 1, label+'谱线栏应紧接谱图工作区')
     const observation = await checkRow(desk.getByRole('group', { name: '谱图观察工具', exact: true })
       .or(desk.getByRole('toolbar', { name: '图像查看工具' })), singleObservation, label+'观察')
-    const input = await checkRow(desk.locator('.spectroscopy-input-toolbar'), ['input-samples','insert-sample','clear-samples'], label+'预录')
+    const input = mode === 'sample' ? await checkRow(desk.locator('.spectroscopy-input-toolbar'),
+      ['input-samples','insert-sample','clear-samples'], label+'预录') : []
+    if (mode !== 'sample') assert.equal(await desk.locator('.spectroscopy-input-toolbar').count(), 0)
     const excitation = await checkRow(desk.locator('.spectroscopy-controls'), ['capture','preheat','stop','finish'], label+'激发')
     const record = mode === 'sample' ? await checkRow(desk.locator('.capture-record-actions'),
       ['sample-list-input','sample-list-clear','record-lock'], label+'已摄记录') : []
     assert.deepEqual(main.filter(item => !item.disabled).map(item => item.control),
-      mode === 'sample' ? ['crosshair', 'close'] : ['close'], label+'空任务可用操作')
+      mode === 'sample' ? ['crosshair'] : [], label+'空任务可用操作')
     result[label] = { preparation: [], main, observation, input, excitation, record }
-    await desk.getByRole('button', { name: '关闭摄谱工作台' }).click()
+    assert.equal(await desk.getByRole('button', { name: '返回任务列表' }).count(), 0)
+    await desk.getByRole('button', { name: '隐藏摄谱窗口' }).click()
+    await desk.getByRole('button', { name: '返回任务列表' }).click()
     await checkTaskList(host, label)
   }
   // Go directly from an open console to each other mode. Returning to a
@@ -132,7 +138,13 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
       await modes.getByRole('button', {name:source.label, exact:true}).click()
       await activeBar.waitFor()
       assert.equal(await visibleToolbars.count(), 1)
-      await activeBar.getByRole('button',{name:'关闭摄谱工作台'}).click()
+      const desk = source.host.getByTestId('spectroscopy-console')
+      if (await desk.getByRole('button',{name:'返回任务列表'}).isVisible()) {
+        await desk.locator('.legacy-window-caption').click({button:'right'})
+        assert.equal(await page.getByRole('menuitem',{name:'返回任务列表'}).count(), 0)
+        await page.getByRole('menuitem',{name:'恢复样品表与摄谱窗口'}).click()
+      }
+      await desk.getByRole('button',{name:'结束',exact:true}).click()
       await checkTaskList(source.host, source.label)
       switches.push([source.label,target.label])
     }
@@ -185,7 +197,7 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
       await page.keyboard.press('Escape')
     }
     const expected = label === '色散曲线' ? wdtBar : label === '样品分析' ?
-      ['选择分析谱线','定位分析谱线','曝光区间', ...sampleActions] : [...fields, ...sampleActions]
+      ['选择分析谱线','定位分析谱线','曝光区间', ...sampleActions] : [...fields, ...viewerActions]
     const main = await checkRow(host.locator('.legacy-view-top'), expected, label+'操作')
     const observation = await checkRow(host.getByRole('toolbar', { name:'图像查看工具' }),
       label === '谱图查看' ? multiObservation : singleObservation, label+'观察')
@@ -195,7 +207,7 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
       ['sample-list-input', 'sample-list-clear', ...(multi ? ['multi-view'] : []), 'record-lock'], label+'记录') : []
     if (multi || label === '蒸发曲线') {
       assert.deepEqual(main.filter(item => item.disabled).map(item => item.control),
-        [...(multi ? [] : ['sample-input']), 'measure', 'pause'], label+'旧文件可用操作')
+        multi ? [] : ['sample-input'], label+'旧文件可用操作')
     }
     result[label] = { main, observation, record }
   }
@@ -225,9 +237,9 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
   await selectViewerFile(viewer, 'raw:'+groups.dispersion)
   await waitForSpectrumInk(viewer)
   const viewerBar = viewer.getByRole('toolbar', { name: '谱线与曝光操作' })
-  const wdtViewerRow = await checkRow(viewerBar, [...fields, ...sampleActions], '谱图查看打开旧 WDT')
+  const wdtViewerRow = await checkRow(viewerBar, [...fields, ...viewerActions], '谱图查看打开旧 WDT')
   assert.deepEqual(wdtViewerRow.filter(item => item.icon && item.disabled).map(item => item.control),
-    ['sample-input', 'reference-correction', 'measure', 'pause'])
+    ['sample-input', 'reference-correction'])
   assert.equal(await viewerBar.getByRole('button', { name: '校正谱线', exact: true }).getAttribute('aria-keyshortcuts'), 'F6')
   result['谱图查看 WDT'] = wdtViewerRow
   await writeFile(path.join(output,'toolbar-parity.json'), JSON.stringify(result,null,2))

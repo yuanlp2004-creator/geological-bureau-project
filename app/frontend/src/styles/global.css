@@ -1484,24 +1484,12 @@ button {
 .audit-table {
   table-layout: fixed;
 }
-.audit-table th:nth-child(1) { width: 84px; }
-.audit-table th:nth-child(2) { width: 72px; }
-.audit-table th:nth-child(3) { width: 156px; }
-.audit-table th:nth-child(4) { width: 120px; }
+.audit-table th:nth-child(1) { width: 22%; }
+.audit-table th:nth-child(2) { width: 16%; }
+.audit-table th:nth-child(3) { width: 31%; }
 .audit-table td {
   vertical-align: top;
   overflow-wrap: anywhere;
-}
-.audit-details {
-  display: block;
-  max-height: 12rem;
-  overflow: auto;
-  color: var(--ink);
-  font-size: 11px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  user-select: text;
 }
 @media (max-width: 1180px) {
   .page-content {
@@ -2853,16 +2841,18 @@ button {
   place-items: center;
 }
 .report-preview-modal > div {
-  width: min(1100px, 95vw);
-  height: 90vh;
-  background: #fff;
-  border-radius: 12px;
-  overflow: hidden;
-  display: grid;
-  grid-template-rows: auto 1fr;
+  width: fit-content;
+  max-width: calc(100vw - 32px);
+  max-height: min(1000px, calc(100dvh - 32px));
+  background: var(--surface);
+  border-radius: 10px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
   box-shadow: 0 20px 70px rgba(0, 0, 0, 0.25);
 }
 .report-preview-modal header {
+  flex: none;
   padding: 11px 14px;
   border-bottom: 1px solid #dfe7eb;
   display: flex;
@@ -2870,10 +2860,10 @@ button {
   justify-content: space-between;
 }
 .report-preview-modal iframe {
-  width: 100%;
-  height: 100%;
+  flex: 0 1 auto;
+  min-height: 96px;
   border: 0;
-  background: #eef2f4;
+  background: white;
 }
 .report-preview-loading {
   display: grid;

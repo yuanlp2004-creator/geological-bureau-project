@@ -5,7 +5,6 @@ import { LegacySourcePicker } from '../../components/LegacySourcePicker'
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Archive, CheckCircle2, RefreshCw, Upload } from 'lucide-react'
 import { api, type AuthUser, type ResultMigrationDiagnostic, type ResultMigrationRun } from '../../api'
-import { CopyableCode } from '../../components/InformationDisplay'
 import { MigrationCheckList } from './MigrationCheckList'
 import { MigrationLayout } from './MigrationLayout'
 import { formatDateTime } from '../../components/dateFormat'
@@ -60,7 +59,7 @@ export function ResultMigrationPage({
     return runPageAction(onToast, '结果矩阵提交失败', () => api.commitResultMigration(token, activeRun.id), next => {
       setActiveRun(next)
       setRuns((current) => current.map((item) => (item.id === next.id ? next : item)))
-      onToast('结果矩阵已原子提交')
+      onToast('结果矩阵已提交')
     }, { setBusy })
   }
   const record = activeRun?.staging?.records?.[0]
@@ -68,11 +67,6 @@ export function ResultMigrationPage({
   const checks = activeRun?.report?.checks
   const issues = activeRun?.report?.issues ?? []
   const source = activeRun?.source_file
-  const sourceDetails = [
-    source?.size == null ? undefined : `${(source.size / 1024).toFixed(1)} KB`,
-    activeRun?.parser?.encoding,
-    activeRun?.parser?.endianness,
-  ].filter(Boolean).join(' · ')
   const sourceContent = (
       <section className="surface migration-source-surface">
         <div className="surface-heading">
@@ -82,9 +76,13 @@ export function ResultMigrationPage({
         setBatchRunId(result.run_id)
         await load(); setActiveRun(await api.resultMigrationRun(token, result.run_id))
       }}/>
+          <span className={`migration-reader-pill ${diagnostic?.available ? 'ready' : 'unavailable'}`} title={diagnostic?.message}>
+            <span className={`status-dot ${diagnostic?.available ? 'online' : 'offline'}`} />
+            {!diagnostic ? '正在检查读取器' : diagnostic.available ? '读取器就绪' : '读取器不可用'}
+          </span>
           <button type="button" className="secondary-button" onClick={() => void load()} disabled={busy}>
             <RefreshCw size={15} />
-            刷新
+            重新检查读取器
           </button>
         </div> </div>
         </div>
@@ -108,18 +106,8 @@ export function ResultMigrationPage({
           </label>
           <button className="primary-button" onClick={() => void stage()} disabled={!canWrite || busy || !path.trim()}>
             <Upload size={15} />
-            暂存解析
+            只读暂存并校验
           </button>
-        </div>
-        <div className="reader-status">
-          <span className="status-dot online" />
-          <div>
-            <strong>{diagnostic?.message ?? '正在检查解析器'}</strong>
-            <span>
-              {diagnostic?.parser_version ?? 's09-result-1'} ·{' '}
-              {diagnostic?.formats?.join(' / ').toUpperCase() ?? 'DAT / PDT'} · 小端序
-            </span>
-          </div>
         </div>
       </section>
   )
@@ -134,7 +122,6 @@ export function ResultMigrationPage({
                 </span>
               </h2>
             </div>
-            <CopyableCode value={activeRun.fingerprint} visibleLength={16} />
           </div>
           <div className="migration-count-grid spectrum-count-grid">
             <div>
@@ -171,17 +158,18 @@ export function ResultMigrationPage({
               <h3>源文件与方法</h3>
               <div className="spectrum-fingerprint">
                 <strong title={source?.name}>{source?.name ?? '未记录源文件名'}</strong>
-                <code>{source?.sha256 ?? '—'}</code>
-                <small>{sourceDetails || '—'}</small>
+                {source?.size != null && <small>{(source.size / 1024).toFixed(1)} KB</small>}
               </div>
               {record && (
                 <div className="spectrum-layout-facts">
                   <span>测量时间</span>
                   <code>{record.measure_time}</code>
+                  {activeRun.parser?.encoding && <><span>字符编码</span><span>{activeRun.parser.encoding}</span></>}
+                  {activeRun.parser?.endianness && <><span>字节序</span><span>{activeRun.parser.endianness}</span></>}
                   <span>方法引用</span>
                   <code>
-                    {record.method_match_status}
-                    {record.method_legacy_id === null ? '' : ` · legacy ${record.method_legacy_id}`}
+                    {{ matched: '已匹配', orphan: '未匹配', not_present: '未记录' }[record.method_match_status] ?? record.method_match_status}
+                    {record.method_legacy_id == null ? '' : ` · 旧方法 ${record.method_legacy_id}`}
                   </code>
                 </div>
               )}
@@ -226,13 +214,13 @@ export function ResultMigrationPage({
               {activeRun.status === 'staged'
                 ? '提交将把整份矩阵写入 SQLite 单事务。'
                 : activeRun.status === 'committed'
-                  ? '相同源 SHA-256 再次导入不会产生重复矩阵。'
+                  ? '同一文件再次导入不会产生重复矩阵。'
                   : '提交已回滚，可重新暂存。'}
             </span>
             {activeRun.status === 'staged' && (
               <button className="primary-button" onClick={() => void commit()} disabled={!canWrite || busy}>
                 <CheckCircle2 size={15} />
-                原子提交
+                提交迁移
               </button>
             )}
           </div>
@@ -273,7 +261,6 @@ export function ResultMigrationPage({
                     {formatDateTime(run.created_at)} · {run.format.toUpperCase()} · {run.report?.counts?.bands ?? '—'} 波段
                   </small>
                 </div>
-                <code title={run.fingerprint}>{run.fingerprint.slice(0, 12)}</code>
               </button>
             ))}
           </div>

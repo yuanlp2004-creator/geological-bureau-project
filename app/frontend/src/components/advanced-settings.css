@@ -4,12 +4,12 @@
   margin-top: 12px;
   border-top: 1px solid var(--ui-border, #dce5ed);
 }
-.advanced-settings > summary {
+.advanced-settings > h3 {
+  margin: 0;
   padding: 12px 0;
   color: var(--ui-muted, #64748b);
   font-size: 13px;
   font-weight: 600;
-  cursor: pointer;
 }
 .advanced-settings-body {
   display: grid;
