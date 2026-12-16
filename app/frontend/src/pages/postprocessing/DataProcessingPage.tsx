@@ -53,7 +53,7 @@ export function DataProcessingPage({
     <div className={`page-content data-processing-page refined-page remaining-page${recalculate ? ' data-processing-recalculate' : ''}`} data-testid="data-processing-page">
       {canReadReports && (reportsActive || visitedReports) && <div id="output-panel-reports" role="tabpanel" aria-labelledby="output-tab-reports"
         hidden={!reportsActive}>
-        <ReportsPage embedded actionsTarget={actionsTarget} actionsActive={reportsActive} token={token} canWrite={permissions.includes('reports.write')}
+        <ReportsPage actionsTarget={actionsTarget} actionsActive={reportsActive} token={token} canWrite={permissions.includes('reports.write')}
           source={reportSource} onSourceChange={onReportSourceChange}
           canExport={permissions.includes('reports.export')} canReadAnalysis={canReadAnalysis} onToast={onToast} />
       </div>}
@@ -72,7 +72,7 @@ export function DataProcessingPage({
       </div>
       {!recalculate && outputTab === 'full-time' &&
         <div id="output-panel-full-time" role="tabpanel" aria-labelledby="output-tab-full-time">
-          <FullTimeExportPanel token={token} canExport={permissions.includes('postprocessing.export')} onToast={onToast} />
+          <FullTimeExportPanel actionsTarget={actionsTarget} token={token} canExport={permissions.includes('postprocessing.export')} onToast={onToast} />
         </div>}
     </div>
   </>

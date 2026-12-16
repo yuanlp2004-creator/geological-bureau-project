@@ -3,7 +3,8 @@ import path from 'node:path'
 import {call,navigate} from './contract_browser_support.mjs'
 
 export async function checkCurrentReport(page,result,output){
-  const host=page.getByTestId('reports-page'),source=host.getByTestId('report-current-source')
+  const host=page.getByTestId('reports-page'),source=host.getByLabel('报告数据',{exact:true})
+  const selected = () => source.evaluate(element => element.selectedOptions[0]?.text || '')
   const create=host.getByRole('button',{name:'预览报告',exact:true})
   const native=!!process.env.QA_CDP
   const paths=['测试15-5_20190421_1842.dat','测试15-5_20260529_0805.dat'].map(name=>path.join(process.cwd(),'..','Spec Source','Bin','DATA',name))
@@ -29,9 +30,9 @@ export async function checkCurrentReport(page,result,output){
           return fetch.call(window,input,init)
         }
       },cancel?[]:[file])
-      await control.getByRole('button',{name:'打开报告文件',exact:true}).click()
+      await control.getByRole('button',{name:'打开文件',exact:true}).click()
     }else{
-      await control.getByRole('button',{name:'打开报告文件',exact:true}).click()
+      await control.getByRole('button',{name:'打开文件',exact:true}).click()
       if(cancel)await control.getByRole('button',{name:'关闭文件打开面板',exact:true}).click()
       else{
         await control.getByRole('textbox').fill(file)
@@ -42,21 +43,22 @@ export async function checkCurrentReport(page,result,output){
     const response=await pending
     if(fail){assert.ok(response.status()>=400);await control.getByRole('alert').waitFor();return}
     assert.equal(response.status(),200,await response.text())
-    await source.getByText(path.basename(file),{exact:true}).waitFor()
     await page.waitForFunction(()=>!document.querySelector('.open-legacy-file[data-purpose="reports"] > button')?.disabled)
+    assert.ok((await selected()).includes(path.basename(file)))
     return response.json()
   }
-  assert.equal(await source.count(),0)
-  assert.equal(await create.count(),0)
+  await page.waitForFunction(()=>!document.querySelector('select[aria-label="报告数据"]')?.disabled)
+  assert.equal(await source.evaluate(el=>el.selectedIndex),0)
+  assert.equal(await create.count(),1)
   assert.equal(await host.locator('.report-run-row').count(),0)
   assert.equal(await host.getByRole('checkbox').count(),0)
   assert.equal(await host.getByText('报告来源',{exact:true}).count(),0)
-  result.checks.push('报告页初始无自动来源、无候选和全选控件，未打开数据不能建立')
+  result.checks.push('预置库默认选中最近来源，报告数据为单选下拉框')
 
   await navigate(page,'analysis-tests','样品分析','.analysis-page')
   await page.locator('.analysis-run-list button').filter({hasText:'旧数据测试｜01'}).click()
   await navigate(page,'data','打印与导出','[data-testid="reports-page"]')
-  await source.filter({hasText:'旧数据测试｜01'}).waitFor()
+  await page.waitForFunction(()=>document.querySelector('select[aria-label="报告数据"]')?.selectedOptions[0]?.text.includes('旧数据测试｜01'))
   const runs=await call(page,'/api/v1/analyses/runs'),run=runs.find(r=>r.name.startsWith('旧数据测试｜01'))
   async function build(prefix){
     await host.getByLabel('报告编号（可选）',{exact:true}).fill(`${prefix}-${Date.now()}`)
@@ -97,21 +99,21 @@ export async function checkCurrentReport(page,result,output){
 
   const second=await open(paths[1])
   assert.notDeepEqual(second.record_ids,first.record_ids)
-  assert.ok(!(await source.innerText()).includes(path.basename(paths[0])))
+  assert.ok(!(await selected()).includes(path.basename(paths[0])))
   assert.equal(await host.getByLabel('旧结果单位',{exact:true}).count(),0)
   assert.equal(await host.locator('.report-summary').count(),0)
   await host.getByLabel('报告编号（可选）',{exact:true}).fill('取消或失败仍保留的编号')
   await open(paths[0],{cancel:true})
-  assert.ok((await source.innerText()).includes(path.basename(paths[1])))
+  assert.ok((await selected()).includes(path.basename(paths[1])))
   assert.equal(await host.getByLabel('报告编号（可选）',{exact:true}).inputValue(),'取消或失败仍保留的编号')
   await open(paths[1]+'.missing.dat',{fail:true})
-  assert.ok((await source.innerText()).includes(path.basename(paths[1])))
+  assert.ok((await selected()).includes(path.basename(paths[1])))
   assert.equal(await host.getByLabel('报告编号（可选）',{exact:true}).inputValue(),'取消或失败仍保留的编号')
   result.checks.push('打开另一文件替换当前来源并清空旧详情；取消和失败保留来源与草稿')
 
   await page.getByTestId('page-heading').getByRole('tab',{name:'强度数据',exact:true}).click()
   await page.getByTestId('page-heading').getByRole('tab',{name:'分析报告',exact:true}).click()
-  assert.ok((await source.innerText()).includes(path.basename(paths[1])))
+  assert.ok((await selected()).includes(path.basename(paths[1])))
   await navigate(page,'analysis-tests','样品分析','.analysis-page')
   await page.locator('.analysis-run-list button').filter({hasText:'旧数据测试｜03'}).click()
   await navigate(page,'data','打印与导出','[data-testid="reports-page"]')
@@ -129,5 +131,5 @@ export async function checkCurrentReport(page,result,output){
     result.layouts.push({width,height,...geometry})
     if(width===1060)await host.screenshot({path:path.join(output,'current-dat-narrow.png')})
   }
-  result.checks.push('宽/窄实际布局无横向越界，只有当前文件摘要及报告设置')
+  result.checks.push('宽窄布局中报告数据下拉框与报告设置无横向越界')
 }

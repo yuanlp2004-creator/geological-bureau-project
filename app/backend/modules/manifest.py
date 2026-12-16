@@ -254,7 +254,8 @@ LEGACY_MIGRATION_MANIFEST = ModuleManifest(
     api_prefix="/api/v1",
     route="/migration",
     permissions=("migration.read", "migration.write"),
-    audit_actions=("legacy_migration.stage", "legacy_migration.commit",'legacy_migration.preferences.apply'),
+    audit_actions=("legacy_migration.stage", "legacy_migration.commit", "legacy_migration.open",
+                   "legacy_migration.preferences.apply"),
     dependencies=("core", "auth", "methods"),
     capabilities=(
         "legacy-source-discovery",
@@ -729,6 +730,7 @@ POSTPROCESSING_MANIFEST = ModuleManifest(
         "postprocessing.export",
         'postprocessing.intensity.output',
         'postprocessing.full_time.export',
+        'postprocessing.source.select',
         'postprocessing.prepared.import',
         'postprocessing.prepared.dispersion',
     ),

@@ -128,6 +128,7 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
             payload = {'source_id': identifier, 'method_version_id': version_id, 'start_frame': 1, 'end_frame': 2}
             response = client.post(root + '/export', json=payload)
             assert response.is_success, response.text
+            assert client.get(root).json()['sources'][0]['id'] == identifier
             workbook = load_workbook(BytesIO(response.content), read_only=True)
             try:
                 frame_rows = list(workbook['逐帧强度'].values)

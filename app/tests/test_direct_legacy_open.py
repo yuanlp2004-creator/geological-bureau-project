@@ -101,3 +101,66 @@ def test_invalid_file_or_missing_permissions_never_creates_formal_data(workspace
     client.headers['Authorization'] = 'Bearer ' + auth['access_token']
     assert client.get('/api/v1/legacy-migration/open-options').json() == {}
     assert client.post('/api/v1/legacy-migration/open-file', json={'path': str(path), 'purpose': 'recalculate'}).status_code == 403
+
+
+@pytest.mark.parametrize(('fmt', 'tab'), [('dat', 'reports'), ('pdt', 'intensity'), ('cmt', 'full-time')])
+def test_recent_output_sources_survive_reopen_and_ignore_invalid_choices(workspace, tmp_path, monkeypatch, fmt, tab):
+    client, runtime = workspace
+    catalog = '/api/v1/postprocessing/output-sources/' + tab
+    url = '/api/v1/postprocessing/full-time' if tab == 'full-time' else catalog
+
+    def listed():
+        response = client.get(url)
+        assert response.is_success, response.text
+        return response.json()['sources']
+
+    def opened(file):
+        response = client.post('/api/v1/legacy-migration/open-file', json={'purpose': tab, 'path': str(file)})
+        assert response.is_success, response.text
+        return response.json()
+
+    monkeypatch.setattr(SpectrumAccessReader, 'read', lambda *args: (payload('cmt'), {}))
+    first = tmp_path / ('same.' + fmt)
+    second = tmp_path / 'other' / first.name
+    second.parent.mkdir()
+    for file, date in [(first, '20190421_1842'), (second, '20260529_0805')]:
+        file.write_bytes(date.encode() if fmt == 'cmt' else
+                         next(source_file(fmt).parent.glob(f'*{date}.{fmt}')).read_bytes())
+    assert listed() == []
+    initial = opened(first)
+    original_id = listed()[0]['id']
+    other = opened(second)
+    second_id = listed()[0]['id']
+    assert original_id != second_id
+    renamed = first.rename(tmp_path / ('renamed.' + fmt))
+    assert opened(renamed)['reused']
+    renamed.unlink()
+    assert [(s['name'], s['id']) for s in listed()] == [('renamed.' + fmt, original_id), (second.name, second_id)]
+    assert client.post(catalog + '/select', json={'source_id': second_id}).is_success
+    assert client.post(catalog + '/select', json={'source_id': 'missing'}).status_code == 404
+    assert [s['id'] for s in listed()] == [second_id, original_id]
+    if fmt == 'pdt':
+        for args in ({}, {'format': 'excel'}):
+            assert client.post('/api/v1/postprocessing/legacy-intensity-output',
+                               json={'record_ids': initial['record_ids'], **args}).is_success
+            assert listed()[0]['id'] == (original_id if args else second_id)
+    if fmt == 'dat':
+        reports = runtime.reports_service()
+        report = reports.create({'legacy_result_ids': initial['record_ids'], 'analysis_run_ids': []}, 1)
+        assert listed()[0]['id'] == original_id
+        reports.confirm(report['id'], 1)
+        reports.create({'legacy_result_ids': other['record_ids'], 'analysis_run_ids': []}, 1)
+        assert listed()[0]['id'] == second_id
+        reports.export(report['id'], {'format': 'excel', 'download': True}, 1)
+        assert listed()[0]['id'] == original_id
+    role = client.post('/api/v1/roles', json={'name': 'limited', 'description': 'read',
+                                                'permission_keys': ['analysis.read']}).json()
+    client.post('/api/v1/users', json={'username': 'limited', 'password': 'correct-horse', 'role_ids': [role['id']]})
+    auth = client.post('/api/v1/auth/login', json={'username': 'limited', 'password': 'correct-horse'}).json()
+    client.headers['Authorization'] = 'Bearer ' + auth['access_token']
+    if fmt == 'pdt':
+        assert listed() == []
+        assert client.post(catalog + '/select', json={'source_id': original_id}).status_code == 404
+    else:
+        assert client.get(url).status_code == 403
+        assert client.post(catalog + '/select', json={'source_id': original_id}).status_code == 403

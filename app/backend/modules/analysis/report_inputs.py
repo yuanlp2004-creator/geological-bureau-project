@@ -34,6 +34,22 @@ class AnalysisReportReader:
         self._connection = connection
         self._methods = methods.bind_snapshots(connection)
 
+    def completed_sources(self) -> list[dict[str, Any]]:
+        """List every completed run without loading spectra, results or method snapshots."""
+        methods = {}
+        sources = []
+        for row in self._connection.execute("""
+            SELECT r.id, r.name, r.method_id, r.method_version, coalesce(r.completed_at, r.created_at) AS created_at,
+                   (SELECT count(*) FROM analysis_run_samples s WHERE s.run_id=r.id) AS record_count
+            FROM analysis_runs r WHERE r.status='completed' ORDER BY r.id DESC
+        """):
+            method_id = row['method_id']
+            if method_id not in methods:
+                methods[method_id] = self._methods.identity(method_id)
+            if method := methods[method_id]:
+                sources.append({**dict(row), 'method_name': method.name})
+        return sources
+
     def run(self, run_id: int) -> dict[str, Any] | None:
         row = self._connection.execute("SELECT * FROM analysis_runs WHERE id=?", (run_id,)).fetchone()
         if row is None:

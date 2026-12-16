@@ -71,7 +71,8 @@ class SpectrumMigrationService:
     def source_records(connection, formats: tuple[str, ...], *, include_ignition: bool = False) -> list[dict[str, Any]]:
         marks = ",".join("?" for _ in formats)
         names = SpectrumMigrationService.file_names(connection)
-        ignition = ",ignition_json" if include_ignition else ""
+        ignition = (",ignition_json, (SELECT committed_at FROM spectrum_migration_runs "
+                    "WHERE id=spectrum_bands.import_run_id) AS imported_at") if include_ignition else ""
         return [
             dict(row) | {'source_filename': names.get(row['source_sha256'])}
             for row in connection.execute(

@@ -30,9 +30,9 @@ from ..schemas.postprocessing_responses import (
     RecalculationCurveDetail,
 )
 from ..auth import Session
-from ..modules.postprocessing import PostProcessingError
+from ..modules.postprocessing import OutputSources, PostProcessingError
 from ..runtime import Runtime
-from .dependencies import get_runtime, require_permission
+from .dependencies import get_runtime, require_permission, require_session
 from .errors import http_error, translate_errors
 
 router = APIRouter()
@@ -71,10 +71,42 @@ def export_intensity_table(record_ids: list[int],format: str=Query(default='txt'
     return Response(content,media_type=media,headers={'Content-Disposition':'attachment; filename=pdt-intensity.'+('pdf' if format in {'pdf','print'} else 'xls' if format=='excel' else format)})
 
 
+OutputTab = Literal['reports', 'intensity', 'full-time']
+
+
+class SourceSelection(BaseModel):
+    source_id: str = Field(min_length=1, max_length=128)
+
+
+def _output_sources(runtime: Runtime, session: Session, tab: OutputTab, selection: SourceSelection | None = None):
+    permission = {'reports': 'reports.read', 'intensity': 'analysis.read', 'full-time': 'postprocessing.read'}[tab]
+    if permission not in session.permissions:
+        raise HTTPException(403, detail='permission denied')
+    catalog = OutputSources(runtime.database, runtime.analysis_service(), runtime.postprocessing_service().full_time)
+    access = dict(include_analysis='analysis.read' in session.permissions,
+                  include_pdt='postprocessing.export' in session.permissions)
+    if selection:
+        with translate_errors(PostProcessingError):
+            return catalog.select(tab, selection.source_id, session.user_id, **access)
+    return catalog.options(tab, **access)
+
+
+@router.get('/api/v1/postprocessing/output-sources/{tab}', tags=['postprocessing'])
+def output_sources(tab: Literal['reports', 'intensity'], session: Session = Depends(require_session),
+                   runtime: Runtime = Depends(get_runtime)) -> dict:
+    return _output_sources(runtime, session, tab)
+
+
+@router.post('/api/v1/postprocessing/output-sources/{tab}/select', tags=['postprocessing'])
+def select_output_source(tab: OutputTab, payload: SourceSelection, session: Session = Depends(require_session),
+                         runtime: Runtime = Depends(get_runtime)) -> dict:
+    return _output_sources(runtime, session, tab, payload)
+
+
 @router.get('/api/v1/postprocessing/full-time', tags=['postprocessing'])
-def full_time_options(_: Session = Depends(require_permission('postprocessing.read')),
+def full_time_options(session: Session = Depends(require_permission('postprocessing.read')),
                       *, runtime: Runtime = Depends(get_runtime)) -> dict:
-    return runtime.postprocessing_service().full_time.options()
+    return _output_sources(runtime, session, 'full-time')
 
 
 @router.post('/api/v1/postprocessing/full-time/export', tags=['postprocessing'])

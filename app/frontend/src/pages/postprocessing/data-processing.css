@@ -9,7 +9,9 @@
 .data-processing-page details.postprocessing-subsection > p { margin: 10px 0; }
 .data-processing-page .postprocessing-workbench > div:empty { display: none; }
 .data-processing-page .postprocessing-export-surface { margin-top: 16px; }
-.intensity-report-page .intensity-run-selector { margin-top: 16px; }
+.reports-page .output-source-selector { margin-top: 12px; }
+.output-source-selector, .output-source-selector select { min-width: 0; max-width: 100%; }
+.output-source-selector select { text-overflow: ellipsis; }
 .intensity-report-page .intensity-output-note { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .intensity-report-page .intensity-more-options { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .intensity-report-page .intensity-more-options > h3 { margin: 0; font-size: 13px; font-weight: 600; }
@@ -29,7 +31,11 @@
 :root .app-shell .data-processing-page .reports-grid { gap: 12px; }
 :root .app-shell .data-processing-page .reports-page .empty-state:not(.report-empty) { min-height: 64px; padding: 12px; }
 :root .app-shell .data-processing-page .report-summary { margin: 12px 0 0; }
-:root .app-shell .data-processing-page .report-export { margin-top: 12px; }
+:root .app-shell .data-processing-page .intensity-report-page > .report-export { margin-top: 12px; }
+:root .app-shell #output-panel-full-time > .report-export { margin-top: 0; }
+:root .app-shell #output-panel-full-time .report-export-form {
+  grid-template-columns: minmax(22rem, 1fr) repeat(2, minmax(0, 1fr));
+}
 :root .app-shell .data-processing-page .report-export-form { margin-top: 12px; }
 :root .app-shell .data-processing-recalculate .postprocessing-page { padding: 0; }
 :root .app-shell .data-processing-page.data-processing-recalculate > .hero-row { margin-bottom: 12px; }

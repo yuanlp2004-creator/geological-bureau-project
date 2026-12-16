@@ -110,6 +110,9 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
   const activeEntry =
     entries.find((entry) => entry.key === target.key) ?? entryForPage(entries, target.page, target.view)
   const page = target.page
+  useEffect(() => {
+    if (page !== 'analysis' && page !== 'reports') setReportSource(null)
+  }, [page])
   const hardware = useHardwareLock()
   const returningOwner = page === 'workspace' && target.navigationId === 0 && !hardware.operation &&
     ['debugging', 'turning', 'capturing', 'stop_unconfirmed'].includes(hardware.status) ? hardware.activeOwner : null

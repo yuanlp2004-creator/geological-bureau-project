@@ -1,51 +1,28 @@
-import { runPageAction } from '../../layout/runPageAction'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
-import { request, requestRaw } from '../../api/client'
+import { requestRaw } from '../../api/client'
 import { NumericInput } from '../../components/NumericInput'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
-import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { OutputFileActions, OutputSourceSelect, useOutputSources } from './OutputSources'
 import { saveFile } from '../../platform/files'
 
-type FullTimeSource = { id: string; name: string; kind: 'cmt' | 'sample'; record_count: number; burn_count: number }
-type FullTimeOptions = {
-  current_method: { id: number; name: string; version: number } | null
-  sources: FullTimeSource[]
-}
 const endpoint = '/api/v1/postprocessing/full-time'
 
-export function FullTimeExportPanel({ token, canExport, onToast }: {
+export function FullTimeExportPanel({ actionsTarget, token, canExport, onToast }: {
+  actionsTarget?: HTMLElement | null
   token: string; canExport: boolean; onToast: (message: string) => void
 }) {
-  const [options, setOptions] = useState<FullTimeOptions | null>(null)
-  const [sourceId, setSourceId] = useState('')
+  const catalog = useOutputSources(token, 'full-time', true)
+  const { source, busy: opening } = catalog
+  const sourceId = source?.id
   const [start, setStart] = useState(1)
   const [end, setEnd] = useState(1)
   const [busy, setBusy] = useState(false)
-  const [opening, setOpening] = useState(false)
   const feedback = useFormFeedback()
-  const { show, clear, report } = feedback
-  const generation = useRef(0)
+  const { clear, report } = feedback
   const saving = useRef(false)
-  const source = options?.sources.find(item => item.id === sourceId)
-  const maxFrame = source?.burn_count ?? 0
-  const method = options?.current_method
-
-  const refresh = useCallback((preferred?: string) => {
-    const current = ++generation.current
-    clear()
-    return runPageAction(show, '无法读取全时数据来源',
-      () => request<FullTimeOptions>(endpoint, { headers: { Authorization: `Bearer ${token}` } }),
-      result => {
-        setOptions(result)
-        setSourceId(prior => [preferred, prior].find(id => result.sources.some(item => item.id === id)) ?? result.sources[0]?.id ?? '')
-      }, { isCurrent: () => current === generation.current })
-  }, [token, clear, show])
-
-  useEffect(() => {
-    void refresh()
-    return () => { generation.current++ }
-  }, [refresh])
+  const maxFrame = source && 'burn_count' in source ? source.burn_count : 0
+  const method = catalog.options?.current_method
   useEffect(() => {
     setStart(1)
     setEnd(Math.max(1, maxFrame))
@@ -80,21 +57,10 @@ export function FullTimeExportPanel({ token, canExport, onToast }: {
   }
 
   return <section className="surface report-export" onChangeCapture={clear}>
-    <div className="surface-heading">
-      <h2>全时数据</h2>
-      <OpenLegacyFile token={token} purpose="full-time" label="打开 CMT" disabled={busy}
-        onBusyChange={setOpening} onOpened={result => refresh(`raw:${result.source_sha256}`)} />
-    </div>
+    <OutputFileActions catalog={catalog} target={actionsTarget} disabled={busy} onChoose={clear} onRefresh={clear} />
+    <div className="surface-heading"><h2>全时数据</h2></div>
     <div className="report-export-form">
-      <label className="field"><span>全时批次</span>
-        <select {...feedback.field('source_id')} aria-label="全时批次" value={sourceId} disabled={busy || opening || !options?.sources.length}
-          onChange={event => setSourceId(event.target.value)}>
-          {!options?.sources.length && <option value="">{options ? '暂无全时批次' : '正在读取批次…'}</option>}
-          {options?.sources.map(item => <option key={item.id} value={item.id}>
-            {item.name}（{item.kind === 'cmt' ? 'CMT' : '样品摄谱'}，{item.record_count} 条）
-          </option>)}
-        </select>
-      </label>
+      <OutputSourceSelect catalog={catalog} disabled={busy} field={feedback.field('source_id')} />
       <label className="field"><span>起始帧</span><NumericInput {...feedback.field('start_frame')} aria-label="全时起始帧" min={1} max={maxFrame || 1} step={1}
         value={start} disabled={!maxFrame || busy || opening} onValueChange={setStart} /></label>
       <label className="field"><span>结束帧</span><NumericInput {...feedback.field('end_frame')} aria-label="全时结束帧" min={1} max={maxFrame || 1} step={1}
@@ -108,7 +74,6 @@ export function FullTimeExportPanel({ token, canExport, onToast }: {
       <button type="button" className="primary-button" disabled={!canSave || busy || opening} onClick={() => void exportBatch()}>
         <Download size={15}/>{busy ? '正在生成 Excel…' : '导出 Excel'}
       </button>
-      <button type="button" className="secondary-button" disabled={busy || opening} onClick={() => void refresh()}>刷新批次</button>
     </div>
   </section>
 }

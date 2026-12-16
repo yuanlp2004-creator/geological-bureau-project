@@ -301,6 +301,7 @@
       "audit_actions": [
         "legacy_migration.stage",
         "legacy_migration.commit",
+        "legacy_migration.open",
         "legacy_migration.preferences.apply"
       ],
       "dependencies": [
@@ -983,6 +984,7 @@
         "postprocessing.export",
         "postprocessing.intensity.output",
         "postprocessing.full_time.export",
+        "postprocessing.source.select",
         "postprocessing.prepared.import",
         "postprocessing.prepared.dispersion"
       ],

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 
 export async function checkRequestRaces(page, checks) {
+  const sourcesUrl = '**/api/v1/postprocessing/output-sources/reports'
+  const sources = []
+  await page.route(sourcesUrl, route => route.fulfill({ json: { sources } }))
   await page.evaluate(async () => {
     const reactModule = await import('/node_modules/.vite/deps/react.js')
     const React = reactModule.default ?? reactModule
@@ -92,6 +96,8 @@ export async function checkRequestRaces(page, checks) {
   await noSource.waitFor()
   assert.equal(await createPreview.count(), 0)
   const source = { kind: 'analysis', id: 11, status: 'completed', name: 'REPORT-RUN', sampleCount: 1 }
+  sources.push({ kind: 'analysis', id: '11', record_id: 11, name: source.name, record_count: 1,
+    method_name: 'REPORT-METHOD', method_version: 1 })
   await page.evaluate(input => window.__race.mountReports(input, { canReadAnalysis: false }), source)
   await settle()
   assert.equal(await noSource.isVisible(), true)
@@ -132,7 +138,8 @@ export async function checkRequestRaces(page, checks) {
     r.mountReports({ kind: 'analysis', id: 11, status: 'completed', name: 'REPORT-RUN', sampleCount: 1 })
   })
   await host.getByRole('button', { name: '刷新', exact: true }).click()
-  await host.getByTestId('report-current-source').getByText('REPORT-RUN', { exact: true }).waitFor()
+  await host.locator('[aria-label="报告数据"] option:checked').filter({ hasText: 'REPORT-RUN' }).waitFor({state:'attached'})
+  await page.unroute(sourcesUrl)
   await host.locator('select').filter({ has: page.locator('option[value="test-template"]') }).selectOption('test-template')
   await host.getByLabel('报告编号（可选）', { exact: true }).fill('ORDER-9')
   await host.getByRole('button', { name: '交换排列', exact: true }).click()
@@ -174,16 +181,21 @@ export async function checkRequestRaces(page, checks) {
   assert.equal(reportCalls[3].payload.download, false)
   checks.push('report panels require a source and confirmation, then download PDF and print to the selected printer')
 
-  await page.evaluate(async () => {
+  const exampleLine = JSON.parse(await readFile(new URL('./fixtures/station17-line.json', import.meta.url), 'utf8'))
+  await page.evaluate(async line => {
     const r = window.__race
     Object.assign(r.api, r.originals)
     const { SpectralLinesPanel } = await import('/src/pages/methods/SpectralLinesPanel.tsx')
     const a = await r.api.createMethod(r.props.token, { name: 'race-method-A' })
     const b = await r.api.createMethod(r.props.token, { name: 'race-method-B' })
+    // The reference baseline has a fixed label. Exercise the two responses with visible analysis lines.
+    for (const method of [a, b]) {
+      await r.api.createLine(r.props.token, method.id, line)
+    }
     r.linesA = await r.api.methodLines(r.props.token, a.id)
     r.linesB = await r.api.methodLines(r.props.token, b.id)
-    r.linesA.lines[0].element = 'OLD_RESPONSE'
-    r.linesB.lines[0].element = 'NEW_RESPONSE'
+    r.linesA.lines.find(line => line.line_type === 'analysis').element = 'OLD_RESPONSE'
+    r.linesB.lines.find(line => line.line_type === 'analysis').element = 'NEW_RESPONSE'
     r.api.methodLines = (_token, id) => r.defer(`lines-${id}`)
     r.methodA = a.id
     r.methodB = b.id
@@ -193,7 +205,7 @@ export async function checkRequestRaces(page, checks) {
       methodOptions, conditions: (id === a.id ? a : b).version.conditions, onBusyChange: () => {}, onChanged: async () => {}
     })
     r.mountMethod(a.id)
-  })
+  }, exampleLine)
   await page.waitForFunction(() => !!window.__race.pending[`lines-${window.__race.methodA}`])
   await page.evaluate(() => window.__race.mountMethod(window.__race.methodB))
   await page.waitForFunction(() => !!window.__race.pending[`lines-${window.__race.methodB}`])

@@ -1,20 +1,30 @@
 import { runPageAction } from '../../layout/runPageAction'
-import { PageFileActions } from '../../components/PageFileActions'
 import { useFormFeedback } from '../../components/FormFeedback'
-import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { OutputFileActions, OutputSourceSelect, useOutputSources, type OutputSource } from '../postprocessing/OutputSources'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
 import { ReportBuilder, type ReportDraft, type ReportSource } from './ReportBuilder'
 import type { ReportSummary } from '../../api/reports'
 import { ReportExportPanel } from './ReportExportPanel'
 import { ReportOutput, ReportPreview, type ReportPreviewState } from './ReportOutput'
 import { api, type PrinterOption, type Report, type ReportTemplate } from '../../api'
 
-type Props = { source: ReportSource | null; onSourceChange: (source: ReportSource) => void; actionsTarget?: HTMLElement | null; actionsActive?: boolean; embedded?: boolean; canReadAnalysis?: boolean; token: string; canWrite: boolean; canExport: boolean; onToast: (message: string) => void }
+type Props = { source: ReportSource | null; onSourceChange: (source: ReportSource) => void; actionsTarget?: HTMLElement | null; actionsActive?: boolean; canReadAnalysis?: boolean; token: string; canWrite: boolean; canExport: boolean; onToast: (message: string) => void }
 type SelectedPreview = ReportPreviewState & { reportId: number; requestId: number; selectionId: number }
 
-export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActive = true, embedded = false, canReadAnalysis = true, token, canWrite, canExport, onToast }: Props) {
-  const currentSource = source?.kind === 'analysis' && (!canReadAnalysis || source.status !== 'completed') ? null : source
+function reportInput(item?: OutputSource): ReportSource | null {
+  if (!item || (item.kind !== 'dat' && item.kind !== 'analysis')) return null
+  const data = { id: item.record_id, name: item.name, sampleCount: item.record_count }
+  return item.kind === 'dat' ? { ...data, kind: 'dat' } : { ...data, kind: 'analysis', status: 'completed' }
+}
+
+export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActive = true, canReadAnalysis = true, token, canWrite, canExport, onToast }: Props) {
+  const catalog = useOutputSources(token, 'reports', actionsActive)
+  const preferred = source ?? reportInput(catalog.source)
+  const currentSource = preferred?.kind === 'analysis' && (!canReadAnalysis || preferred.status !== 'completed') ? null : preferred
+  const choose = (item: OutputSource) => {
+    const next = reportInput(item)
+    if (next) onSourceChange(next)
+  }
   const [reports, setReports] = useState<ReportSummary[]>([])
   const [templates, setTemplates] = useState<ReportTemplate[]>([])
   const [printers, setPrinters] = useState<PrinterOption[]>([])
@@ -23,7 +33,8 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
   const createFeedback = useFormFeedback()
-  const [busy, setBusy] = useState(false)
+  const [building, setBuilding] = useState(false)
+  const busy = building || catalog.busy
   const [outputBusy, setOutputBusy] = useState(false)
   const [previewState, setPreviewState] = useState<SelectedPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState<Report | null>(null)
@@ -104,7 +115,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     if (!canWrite || busy || creating.current || !actionsActiveRef.current) return
     createFeedback.clear()
     creating.current = true
-    setBusy(true)
+    setBuilding(true)
     const requestId = ++detailRequest.current
     closePreview()
     setDetailLoading(false)
@@ -126,7 +137,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
       })
     } finally {
       creating.current = false
-      setBusy(false)
+      setBuilding(false)
     }
   }
   const preview = async (report: Report) => {
@@ -158,19 +169,13 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     }
   }
   return <div className="page-content reports-page refined-page remaining-page" data-testid="reports-page">
-    <section className="page-action-toolbar" style={embedded ? {display: 'contents'} : undefined}>
-      
-      <PageFileActions target={actionsTarget} hidden={!actionsActive}><OpenLegacyFile onBusyChange={setBusy} token={token} purpose="reports" label="打开报告文件" disabled={busy || outputBusy} onOpened={async (result, path) => {
-        if (result.record_ids.length !== 1) throw new Error('每次请选择一个 DAT 报告文件')
-        const opened = (await api.legacyReportSources(token)).find(item => item.id === result.record_ids[0])
-        if (!opened) throw new Error('无法读取已打开的 DAT 数据，请重试')
-        onSourceChange({ kind: 'dat', id: opened.id, name: path.split(/[\\/]/).pop() || path, sampleCount: opened.sample_names.length })
-      }}/>
-      <button className="secondary-button" disabled={outputBusy} onClick={() => void load()}>
-        <RefreshCw size={16} />刷新</button></PageFileActions>
-    </section>
+    <OutputFileActions catalog={catalog} target={actionsTarget} disabled={building || outputBusy}
+      onChoose={choose} onRefresh={load} />
     <div className="reports-grid">
       <ReportBuilder key={currentSource ? `${currentSource.kind}-${currentSource.id}` : 'empty'} source={currentSource}
+        sourcePicker={<OutputSourceSelect catalog={catalog} disabled={building || outputBusy}
+          field={createFeedback.field('analysis_run_ids', 'legacy_result_ids')} onChoose={choose}
+          value={currentSource ? (currentSource.kind === 'dat' ? 'dat:' : '') + currentSource.id : ''} />}
         templates={templates}
         canWrite={canWrite} busy={busy || outputBusy} onCreate={create} onToast={onToast} feedback={createFeedback} />
       <ReportOutput reports={reports} active={active} selectedId={selected?.id}

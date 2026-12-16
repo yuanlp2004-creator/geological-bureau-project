@@ -212,6 +212,10 @@ try {
     else assert.equal(bytes.toString('utf8'), '样品,数值\nA,1\n')
   }
   checks.push('real browser PDF and UTF-8 CSV downloads with byte verification')
+  if (process.argv.includes('--output-history')) {
+    const { checkOutputHistory } = await import('./output_history_workflow.mjs')
+    await checkOutputHistory(page, checks, data, output)
+  }
   if (process.argv.includes('--form-feedback')) {
     const { checkFormFeedback } = await import('./form_feedback_workflow.mjs')
     await checkFormFeedback(page, checks)

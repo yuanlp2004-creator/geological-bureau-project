@@ -36,11 +36,13 @@ class FullTimeExport:
             groups[key].append({
                 'id': row['id'], 'burn_count': int(json.loads(row['ignition_json']).get('burn_count') or 0),
                 'name': row['source_filename'] or f"CMT · {row['source_sha256'][:12]}",
+                'created_at': row['imported_at'],
             })
         for sample in reversed(self.acquisition.spectrum_records()):
             if sample['task_kind'] == 'sample' and sample['storage_mode'] == 'full_interval':
                 groups[f"task:{sample['task_id']}"].append({
                     'id': sample['id'], 'burn_count': sample['burn_frame_count'], 'name': sample['task_name'],
+                    'created_at': sample['completed_at'],
                 })
         return groups
 
@@ -50,6 +52,8 @@ class FullTimeExport:
         return {
             'current_method': {'id': version['id'], 'name': current['title'], 'version': version['version']} if version else None,
             'sources': [{'id': key, 'name': rows[0]['name'], 'kind': 'cmt' if key.startswith('raw:') else 'sample',
+                         **({'source_sha256': key[4:]} if key.startswith('raw:') else {}),
+                         'created_at': max(row['created_at'] or '' for row in rows),
                          'record_count': len(rows), 'burn_count': min(row['burn_count'] for row in rows)}
                         for key, rows in self._batches().items()],
         }

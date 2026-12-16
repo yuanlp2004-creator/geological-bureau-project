@@ -1,5 +1,6 @@
 """Compose existing public migration services; original files stay read-only."""
 from pathlib import Path
+from ...audit import record_event
 from .errors import LegacyMigrationError
 
 
@@ -39,6 +40,11 @@ def open_legacy_file(path_value, purpose, actor, *, methods, spectra, results):
     run = service.commit(staged['id'], actor)
     sha = run['source_file']['sha256']
     records = service.opened_records(sha)
+    # Reusing a committed import must not change its provenance or original commit time.
+    if records and path.suffix.lower() in {'.dat', '.pdt', '.cmt'}:
+        with methods.database.write() as db:
+            record_event(db, actor, 'legacy_migration.open', 'legacy_file', None,
+                         {'source_sha256': sha, 'name': path.name, 'format': records[0]['format']})
     return dict(format=path.suffix.lower()[1:], run_id=run['id'], reused=bool(staged.get('already_committed')),
                 method_ids=[], record_ids=[row['id'] for row in records], records=records,
                 source_sha256=sha, issues=run['report'].get('issues', []))

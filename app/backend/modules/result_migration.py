@@ -81,6 +81,18 @@ class ResultMigrationService:
                 'SELECT id,format,record_index FROM result_matrices WHERE source_sha256=? ORDER BY record_index',
                 (source_sha256,))]
 
+    @staticmethod
+    def output_sources(connection, fmt: str) -> list[dict[str, Any]]:
+        """One committed matrix per file, with the original display name and no matrix data."""
+        rows = connection.execute("""
+            SELECT m.id, m.source_sha256, r.committed_at AS created_at,
+                   json_extract(r.source_json, '$.name') AS name,
+                   json_extract(m.payload_json, '$.band_count') AS record_count
+            FROM result_matrices m JOIN result_migration_runs r ON r.id=m.import_run_id
+            WHERE m.format=? AND r.status='committed' ORDER BY m.id DESC
+        """, (fmt,))
+        return [dict(row) for row in rows]
+
     def report_sources(self) -> list[dict[str, Any]]:
         with self.database.read() as db:
             return [{'id': row['id'], 'source_sha256': row['source_sha256'],

@@ -9,6 +9,34 @@ from tests.test_s19_reports import _seed
 from backend.config import AppConfig
 from backend.runtime import Runtime
 from backend.printing import SystemPrinters, PrintCancelled
+from backend.modules.postprocessing import OutputSources
+from tests.test_s09_result_migration import source_file
+
+
+def test_output_history_includes_older_runs_and_does_not_promote_previews(tmp_path):
+    db, runtime, _, _, _, _, run = _sample_chain(tmp_path)
+    sources = OutputSources(db, runtime.analysis_service(), runtime.postprocessing_service().full_time)
+    with db.write() as connection:
+        # Several pages of later drafts must not hide a completed source.
+        connection.execute("""
+            INSERT INTO analysis_runs(name, status, method_id, method_version_id, method_version, calculation_profile,
+                intervention_timeout_seconds, input_snapshot_json, input_sha256, created_at, updated_at)
+            SELECT 'later', 'draft', method_id, method_version_id, method_version, calculation_profile,
+                intervention_timeout_seconds, '{}', input_sha256, created_at, updated_at
+            FROM analysis_runs, json_each(?) WHERE analysis_runs.id=?
+        """, ('[' + ','.join(['1'] * 201) + ']', run['id']))
+    results = runtime.result_migration_service()
+    results.commit(results.stage(str(source_file('pdt')), 1)['id'], 1)
+
+    def kinds(tab):
+        return [row['kind'] for row in sources.options(tab, include_analysis=True, include_pdt=True)['sources']]
+
+    assert kinds('reports') == ['analysis']
+    assert kinds('intensity') == ['pdt', 'analysis']
+    runtime.analysis_service().intensity_output(run['id'], {}, 1)
+    assert kinds('intensity') == ['pdt', 'analysis']
+    runtime.analysis_service().intensity_output(run['id'], {'save_intensity': True}, 1)
+    assert kinds('intensity') == ['analysis', 'pdt']
 
 
 def test_intensity_excel_pdf_are_exports_not_prints(tmp_path, monkeypatch):
