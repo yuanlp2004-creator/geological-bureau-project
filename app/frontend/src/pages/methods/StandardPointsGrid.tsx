@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react'
+import { ChevronDown, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import type { StandardPoint } from '../../api'
 import { NumericInput } from '../../components/NumericInput'
@@ -32,6 +32,7 @@ export function StandardPointsGrid({ points, unit, imported, canWrite, busy, inv
   errorId?: string
   onChange: (points: StandardPoint[]) => void
 }) {
+  const [showDetails, setShowDetails] = useState(false)
   const table = useRef<HTMLTableElement>(null)
   const slots = placePoints(points, imported)
   const [selection, setSelection] = useState(() => Math.max(0, slots.findIndex((index) => index !== undefined)))
@@ -49,16 +50,20 @@ export function StandardPointsGrid({ points, unit, imported, canWrite, busy, inv
   return <section aria-label="标准点" data-line-field="standard_points"
     aria-invalid={invalidCount || undefined} aria-describedby={invalidCount ? errorId : undefined}>
     <div className="spectral-section-title standard-points-title">
-      <strong>标准点 <i>{points.length}/{SLOT_COUNT}</i></strong>
-      <span>含量 / 浓度 ({unit})</span>
+      <button type="button" className="spectral-section-toggle" aria-label="标准点详情"
+        title="标准点名称、启用状态和删除" aria-expanded={showDetails} onClick={() => setShowDetails(open => !open)}>
+        标准点<ChevronDown size={13} />
+      </button>
+      {showDetails && <span>{points.length}/{SLOT_COUNT} · 含量 / 浓度 ({unit})</span>}
     </div>
     <div className="standard-points-wrap">
       <table className="standard-points-table" ref={table} aria-label={`标准点含量 / 浓度 (${unit})`}>
         <colgroup><col className="standard-points-heading" /><col span={COLUMN_COUNT} /></colgroup>
         <thead><tr><th scope="col">S</th>{Array.from({ length: COLUMN_COUNT }, (_, column) =>
-          <th scope="col" key={column}>{column}</th>)}</tr></thead>
+          <th scope="col" key={column} data-current-axis={selection % COLUMN_COUNT === column || undefined}>{column}</th>)}</tr></thead>
         <tbody>{Array.from({ length: ROW_COUNT }, (_, row) => <tr key={row}>
-          <th scope="row" aria-label={String(row * COLUMN_COUNT)}>{row ? row * COLUMN_COUNT : ''}</th>
+          <th scope="row" aria-label={String(row * COLUMN_COUNT)}
+            data-current-axis={Math.floor(selection / COLUMN_COUNT) === row || undefined}>{row ? row * COLUMN_COUNT : ''}</th>
           {Array.from({ length: COLUMN_COUNT }, (_, column) => {
             const slot = row * COLUMN_COUNT + column
             const index = slots[slot]
@@ -105,7 +110,7 @@ export function StandardPointsGrid({ points, unit, imported, canWrite, busy, inv
         </tr>)}</tbody>
       </table>
     </div>
-    <div className="standard-points-detail">
+    {showDetails && <div className="standard-points-detail">
       <strong>S{selection}</strong>
       {selected && selectedIndex !== undefined && <>
         <label>名称 <input key={`${selectedIndex}:${selected.name}`} defaultValue={selected.name} maxLength={50}
@@ -128,6 +133,6 @@ export function StandardPointsGrid({ points, unit, imported, canWrite, busy, inv
           title={canDelete ? '删除标准点' : `至少保留 ${MIN_POINTS} 个标准点`}
           disabled={!canDelete} onClick={() => remove(selectedIndex)}><Trash2 size={14} /></button>}
       </>}
-    </div>
+    </div>}
   </section>
 }

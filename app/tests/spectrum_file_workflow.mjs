@@ -66,8 +66,9 @@ async function checkConcentrationPreview(page, viewer, method, line) {
       assert.equal(await panel.evaluate(node => new Set([node, node.querySelector('.spectrum-concentration-warning'),
         node.querySelector('.spectrum-concentration-error')].map(el => getComputedStyle(el).color)).size), 3)
       assert.ok(await toggle.evaluate(node => {
-        const rect = node.getBoundingClientRect(), icon = node.querySelector('svg').getBoundingClientRect()
-        return icon.width > 0 && Math.abs(icon.left + icon.right - rect.left - rect.right) < 2
+        const style = getComputedStyle(node), icon = getComputedStyle(node, '::after')
+        return style.display === 'flex' && style.justifyContent === 'center' && style.alignItems === 'center'
+          && icon.content !== 'none' && parseFloat(icon.width) > 0 && parseFloat(icon.borderBottomWidth) > 0
       }))
       if (process.env.API_BROWSER_OUTPUT) await viewer.locator('.spectrum-records').screenshot({
         path: path.join(process.env.API_BROWSER_OUTPUT, `concentration-mock-${size.width}.png`),
@@ -160,7 +161,7 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   const watchCatalog = request => {
     const url = new URL(request.url())
     if (url.pathname.endsWith('/spectra/records') && url.searchParams.get('query') === sha) {
-      catalogRequests.push({ file: url.searchParams.get('group'), offset: url.searchParams.get('offset') })
+      catalogRequests.push({ file: url.searchParams.get('group'), offset: url.searchParams.get('offset'), limit: url.searchParams.get('limit') })
     }
   }
   page.on('request', watchCatalog)
@@ -231,15 +232,21 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
     await open.click()
     await page.getByRole('textbox', { name: '打开谱文件路径' }).fill(source)
     const pending = page.waitForResponse(response => response.url().endsWith('/legacy-migration/open-file'), { timeout: 90000 })
+    const detail = page.waitForResponse(response => /\/spectra\/raw:\d+$/.test(decodeURIComponent(new URL(response.url()).pathname)), { timeout: 90000 })
     await page.getByRole('button', { name: '打开并保存', exact: true }).click()
     const response = await pending
     assert.ok(response.ok(), await response.text())
     const result = await response.json()
     const count = result.record_ids.length
-    assert.ok(count > 100, 'the imported legacy file must exercise more than one page')
+    assert.ok(count > 100, 'the imported legacy file must exercise the large-file page size')
     await page.waitForFunction(count => document.querySelectorAll('.spectrum-viewer-page .spectrum-record-row').length === count, count, { timeout: 90000 })
     await waitForSpectrumInk(viewer, { id: `raw:${result.record_ids[0]}` })
-    const expected = Array.from({ length: Math.floor(count / 100) + 1 }, (_, index) => ({ file: group, offset: String(index * 100) }))
+    // On reopen the old canvas can still be painted before the new method notice arrives.
+    const loaded = await detail
+    assert.ok(loaded.ok(), await loaded.text())
+    if ((await loaded.json()).method_notice) await open.click({ trial: true })
+    const expected = Array.from({ length: Math.floor(count / 1000) + 1 }, (_, index) =>
+      ({ file: group, offset: String(index * 1000), limit: '1000' }))
     assert.deepEqual(catalogRequests, expected)
     catalogRequests.length = 0
     return result
@@ -289,6 +296,12 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   await file.delete()
   await viewer.getByRole('button', { name: '多样查看', exact: true }).click()
   await page.getByText('当前只选定了单个记录，按住 Shift 选择连续记录，或按住 Ctrl 逐条选择', { exact: true }).first().waitFor()
+  const switched = []
+  const watchDetails = request => {
+    const url = new URL(request.url())
+    if (url.searchParams.get('detail') === 'summary' && url.pathname.includes('/spectra/')) switched.push(decodeURIComponent(url.pathname))
+  }
+  page.on('request', watchDetails)
   await viewer.locator('.spectrum-record-row').nth(1).click({ modifiers: ['Control'] })
   await waitForSpectrumInk(viewer, { lines: 2 })
   await viewer.getByRole('button', { name: '多样查看', exact: true }).click()
@@ -325,6 +338,18 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   const nextId = `raw:${prior.record_ids[1]}`
   const recordRows = viewer.locator('.spectrum-record-row')
   const recordPath = (id, action = '') => `/api/v1/spectra/${encodeURIComponent(id)}${action}`
+  await recordRows.nth(1).click()
+  await waitForSpectrumInk(viewer, { id: nextId })
+  await recordRows.first().click()
+  await waitForSpectrumInk(viewer, { id: firstId })
+  assert.deepEqual(switched, [decodeURIComponent(recordPath(nextId))])
+  await viewer.getByRole('button', { name: '下一 CCD', exact: true }).click()
+  await viewer.locator('.legacy-spectrum-banner').filter({ hasText: 'CCD序号：[2]' }).waitFor()
+  await viewer.getByRole('button', { name: '上一 CCD', exact: true }).click()
+  await viewer.locator('.legacy-spectrum-banner').filter({ hasText: 'CCD序号：[1]' }).waitFor()
+  assert.deepEqual(switched, [nextId, firstId].map(id => decodeURIComponent(recordPath(id))))
+  page.off('request', watchDetails)
+  checks.push('overlays, display mode switches, record and CCD round trips read only missing spectra')
   const hold = async (pathname, fulfill) => {
     const entered = Promise.withResolvers()
     const release = Promise.withResolvers()
@@ -349,13 +374,86 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
     }
   }
 
+  const paused = viewer.locator('.spectrum-workbench[inert][aria-busy="true"]')
+  const refreshed = await hold(recordPath(firstId))
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await refreshed.entered
+  assert.equal(await paused.locator('canvas.spectrum-canvas').getAttribute('data-curve-ids'), firstId)
+  await refreshed.finish()
+  await paused.waitFor({ state: 'detached' })
+  await waitForSpectrumInk(viewer, { id: firstId })
   const slowDetail = await hold(recordPath(nextId))
   await recordRows.nth(1).click()
   await slowDetail.entered
+  assert.equal(await paused.locator('canvas.spectrum-canvas').getAttribute('data-curve-ids'), firstId)
+  assert.equal(await page.getByRole('button', { name: '导出', exact: true }).isDisabled(), true)
   await recordRows.first().click()
+  await paused.waitFor({ state: 'detached' })
   await waitForSpectrumInk(viewer, { id: firstId })
   await slowDetail.finish()
   await waitForSpectrumInk(viewer, { id: firstId })
+
+  const delayedError = await hold(recordPath(nextId), {
+    status: 422, json: { detail: { code: 'delayed_detail', message: '迟到谱图错误' } },
+  })
+  await recordRows.nth(1).click()
+  await delayedError.entered
+  await recordRows.first().click()
+  await paused.waitFor({ state: 'detached' })
+  await delayedError.finish()
+  assert.equal(await page.getByText('迟到谱图错误', { exact: true }).count(), 0)
+  await waitForSpectrumInk(viewer, { id: firstId })
+  const failedDetail = await hold(recordPath(nextId), {
+    status: 422, json: { detail: { code: 'missing_detail', message: '当前谱图无法读取' } },
+  })
+  await recordRows.nth(1).click()
+  await failedDetail.entered
+  await failedDetail.finish()
+  await viewer.getByRole('button', { name: '重试读取', exact: true }).waitFor()
+  assert.equal(await canvas.count(), 0)
+  await recordRows.first().click()
+  await waitForSpectrumInk(viewer, { id: firstId })
+  const afterRecovery = await hold(recordPath(nextId))
+  await recordRows.nth(1).click()
+  await afterRecovery.entered
+  assert.equal(await paused.locator('canvas.spectrum-canvas').getAttribute('data-curve-ids'), firstId)
+  assert.match(await paused.locator('.legacy-spectrum-banner').evaluate(el => getComputedStyle(el, '::before').content), /上一幅谱图/)
+  await recordRows.first().click()
+  await afterRecovery.finish()
+  await waitForSpectrumInk(viewer, { id: firstId })
+  checks.push('refresh and record changes retain an inert frame while waiting, and discard delayed successes and failures')
+
+  // Isolate the viewer's response to a rejected curve. The HTTP tests exercise
+  // the actual CCD, slope and offset checks on staged records.
+  const restricted = '色散曲线偏移超限。仅显示文件谱图，未套用当前方法的谱线和校正。'
+  await page.route(url => url.pathname === recordPath(nextId), async route => {
+    const response = await route.fetch()
+    const record = await response.json()
+    assert.equal(record.method_compatible, true)
+    await route.fulfill({ response, json: { ...record, method_compatible: false, method_notice: restricted,
+      observation_lines: [], reference_offset_points: 0 } })
+  }, { times: 1 })
+  await recordRows.nth(1).click()
+  await waitForSpectrumInk(viewer, { id: nextId })
+  const warning = viewer.locator('.spectral-notice').filter({ hasText: restricted })
+  await viewer.locator('svg.spectrum-plot .plot-background').first().hover()
+  await warning.waitFor()
+  assert.equal(await viewer.getByLabel('选择谱线', { exact: true }).isDisabled(), true)
+  const calibrationCalls = []
+  const watchCorrections = request => {
+    if (new URL(request.url()).pathname.endsWith('/calibration')) calibrationCalls.push(request.url())
+  }
+  page.on('request', watchCorrections)
+  for (const key of ['F5', 'F6']) {
+    assert.equal(await viewer.locator(`button[aria-keyshortcuts="${key}"]`).isDisabled(), true)
+    await page.keyboard.press(key)
+  }
+  await recordRows.first().click()
+  await waitForSpectrumInk(viewer, { id: firstId })
+  page.off('request', watchCorrections)
+  assert.deepEqual(calibrationCalls, [])
+  await warning.waitFor({ state: 'hidden' })
+  checks.push('incompatible dispersion keeps the raw spectrum and warning visible, blocks F5/F6 and releases the controls on a compatible record')
 
   const slowCalibration = await hold(recordPath(firstId, '/calibration'), {
     status: 422, json: { detail: { code: 'outdated_calibration', message: '迟到校正结果' } },
@@ -369,11 +467,11 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   assert.equal(await page.getByText('迟到校正结果', { exact: true }).count(), 0)
   assert.equal(await viewer.getByRole('button', { name: '校参考线', exact: true }).isEnabled(), true)
 
-  const calibrate = async (workbench, scope, key) => {
+  const calibrate = async (workbench, scope, key, keepFocus = false) => {
     const label = scope === 'reference' ? '校参考线' : '校正谱线'
     await workbench.locator(`button[aria-label="${label}"]:enabled`).waitFor()
     const button = workbench.getByRole('button', { name: label, exact: true })
-    await button.focus()
+    if (!keepFocus) await button.focus()
     const waiting = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/calibration')
       && response.request().method() === 'POST' && response.request().postDataJSON().scope === scope)
     await page.keyboard.press(key)
@@ -402,18 +500,39 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   checks.push('reference calibration and the next F6 use the same corrected detector points in the spectrum viewer')
   const activeReference = corrected.positions.find(item => item.reference)
   const ordinary = corrected.positions.find(item => item.id === shifted.id)
+  const lineSelect = viewer.getByLabel('选择谱线', { exact: true })
   const chooseLine = async (id, point) => {
-    await viewer.getByLabel('选择谱线', { exact: true }).selectOption(id)
+    await lineSelect.focus()
+    await lineSelect.selectOption(id)
     await readout.filter({ hasText: new RegExp(`坐标：${point + 1}(?!\\d)`) }).waitFor()
   }
   const pressNudge = async (key, point) => {
-    await viewer.locator('svg.spectrum-plot').focus()
     await page.keyboard.press(key)
     await readout.filter({ hasText: new RegExp(`坐标：${point + 1}(?!\\d)`) }).waitFor()
   }
   await chooseLine(ordinary.id, ordinary.point)
+  assert.ok(await lineSelect.evaluate(node => node === document.activeElement))
   await pressNudge('Control+ArrowRight', ordinary.point + 1)
   await chooseLine(activeReference.id, activeReference.point)
+  const readWave = async () => (await readout.textContent()).match(/波长 ([\d.]+) nm/)[1]
+  const referenceWave = await readWave()
+  const detailReads = []
+  const watchDetail = request => {
+    if (new URL(request.url()).pathname === recordPath(nextId)) detailReads.push(request.url())
+  }
+  page.on('request', watchDetail)
+  const start = await canvas.getAttribute('data-x-start')
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Control+ArrowRight')
+  await readout.filter({ hasText: new RegExp(`坐标：${activeReference.point + 5}(?!\\d)`) }).waitFor()
+  assert.equal(await readWave(), referenceWave)
+  assert.equal(await canvas.getAttribute('data-x-start'), start)
+  await chooseLine(ordinary.id, ordinary.point + 5)
+  await chooseLine(activeReference.id, activeReference.point + 4)
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Control+ArrowLeft')
+  await readout.filter({ hasText: new RegExp(`坐标：${activeReference.point + 1}(?!\\d)`) }).waitFor()
+  page.off('request', watchDetail)
+  assert.deepEqual(detailReads, [])
+  checks.push('rapid Ctrl+arrows from the line selector retain view, reference wavelength and individual offsets without reloading the CCD')
   await pressNudge('Control+ArrowRight', activeReference.point + 1)
   await chooseLine(ordinary.id, ordinary.point + 2)
   await viewer.locator(`svg.spectrum-plot [data-marker-key="${ordinary.id}"] circle`).click({ button: 'right' })
@@ -423,6 +542,29 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   await setViewerDisplayMode(viewer, 'single')
   await chooseLine(ordinary.id, ordinary.point + 1)
   await pressNudge('Control+ArrowLeft', ordinary.point)
+  await pressNudge('Control+ArrowRight', ordinary.point + 1)
+  const partial = corrected.positions.map(position => position.id === ordinary.id
+    ? { ...position, found: false, point: null, offset_points: null, wavelength_nm: null } : position)
+  assert.ok(partial.some(position => position.found))
+  await page.route(url => url.pathname === recordPath(nextId, '/calibration'),
+    route => route.fulfill({ json: { positions: partial } }), { times: 1 })
+  assert.ok(await lineSelect.evaluate(node => node === document.activeElement))
+  const manualSearch = await calibrate(viewer, 'all', 'F6', true)
+  assert.equal(manualSearch.payload.prior_positions[ordinary.id], ordinary.point + 1)
+  await viewer.getByRole('button', { name: '校正谱线', exact: true }).and(page.locator(':enabled')).waitFor()
+  assert.equal(await lineSelect.inputValue(), ordinary.id)
+  await readout.filter({ hasText: new RegExp(`坐标：${ordinary.point + 2}(?!\\d)`) }).waitFor()
+  await lineSelect.focus()
+  await pressNudge('Control+ArrowLeft', ordinary.point)
+  await chooseLine(activeReference.id, activeReference.point)
+  await pressNudge('Control+ArrowRight', activeReference.point + 1)
+  await viewer.locator(`svg.spectrum-plot [data-marker-key="${activeReference.id}"] circle`).click({ button: 'right' })
+  await page.getByRole('menu', { name: '谱线位置菜单', exact: true })
+    .getByRole('menuitem', { name: '还原实际位置', exact: true }).click()
+  await readout.filter({ hasText: new RegExp(`坐标：${activeReference.expected_point + 1}(?!\\d)`) }).waitFor()
+  assert.equal(await readWave(), referenceWave)
+  await chooseLine(ordinary.id, ordinary.point - activeReference.offset_points)
+  checks.push('partial F6 retains the selected unlocated line; restoring the reference restores its wavelength and adjusts ordinary lines')
   await setViewerDisplayMode(viewer, 'multi')
   checks.push('Ctrl+arrow moves the selected CCD point; a one-point reference move propagates to other lines and the marker menu moves it back')
 
@@ -531,9 +673,25 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   assert.deepEqual(await toolbarIcons(viewer, '图像查看工具'), imageIcons)
   const exposure = viewer.getByLabel('曝光区间', { exact: true })
   assert.equal(await exposure.isEnabled(), true)
+  const initialExposure = await exposure.inputValue()
+  await exposure.fill('0-9999')
+  await exposure.blur()
+  assert.equal(await exposure.getAttribute('aria-invalid'), 'true')
+  await recordRows.nth(1).click()
+  await waitForSpectrumInk(viewer, { id: `raw:${fullTime.record_ids[1]}` })
+  assert.equal(await exposure.getAttribute('aria-invalid'), 'false')
+  await recordRows.first().click()
+  await waitForSpectrumInk(viewer, { id: `raw:${fullTime.record_ids[0]}` })
+  assert.equal(await exposure.inputValue(), initialExposure)
+  const fullTimeReference = viewer.locator(`svg.spectrum-plot [data-marker-key="${activeReference.id}"]`)
+  const initialPoint = Number(await fullTimeReference.getAttribute('data-marker-position'))
+  await chooseLine(activeReference.id, initialPoint - 1)
+  await pressNudge('Control+ArrowRight', initialPoint)
   await exposure.fill('2-3')
   await exposure.press('Enter')
   await viewer.locator('.legacy-spectrum-banner').filter({ hasText: '曝光区间：[2-3]' }).waitFor()
+  assert.equal(await lineSelect.inputValue(), activeReference.id)
+  assert.equal(Number(await fullTimeReference.getAttribute('data-marker-position')), initialPoint + 1)
   await setViewerDisplayMode(viewer, 'single')
   assert.equal(await exposure.isEnabled(), true)
   assert.deepEqual(await toolbarIcons(viewer, '图像查看工具'), singleImageIcons)

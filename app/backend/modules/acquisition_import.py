@@ -169,6 +169,10 @@ class AcquisitionImportTransaction:
             "method_sha256": method.content_sha256,
         }
         metadata.update(source_sample_name=first["sample_name"], analysis_sample_name=analytical_name)
+        if "sample_no_original" in first:
+            metadata.update(assigned_sample_no=first["sample_no"], original_numbers=[
+                {"name": row["sample_name_original"], "number": row["sample_no_original"]} for row in rows
+            ])
         previous = db.execute(
             "SELECT id FROM acquisition_tasks WHERE method_version_id=? AND simulator_json=? AND status='completed'",
             (method.version_id, _import_json(metadata)),
@@ -246,6 +250,16 @@ class AcquisitionImportTransaction:
         hashes = []
         points = geometry["points_per_ccd"]
         ccd_count = len(geometry["ccd_indices"])
+        for phase, count_for_phase in (("burn", count), ("dark", dark_count)):
+            digest = row.get(phase + "_sha256")
+            if count_for_phase and digest and _import_sha(bytes(row[phase + "_adcs_blob"] or b"")) != digest:
+                raise ValueError("legacy " + phase + " frame hash mismatch")
+        if storage == "averaged":
+            blob = bytes(row["mean_blob"] or b"")
+            if (len(blob) != ccd_count * points * 4
+                    or row.get("mean_sha256") and _import_sha(blob) != row["mean_sha256"]
+                    or not all(isfinite(value) for (value,) in struct.iter_unpack("<f", blob))):
+                raise ValueError("legacy mean integrity check failed")
         for slot, index in enumerate(geometry["ccd_indices"]):
             raw_by_phase = {}
             for phase, n in [("burn", count), ("dark", dark_count)]:

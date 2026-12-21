@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, openMethodLines } from './contract_browser_support.mjs'
 
 export async function checkStandardPointsGrid(page, checks) {
   let method = await call(page, '/api/v1/methods', { name: `标准点复核${String(Date.now()).slice(-6)}` })
@@ -30,8 +30,8 @@ export async function checkStandardPointsGrid(page, checks) {
   await page.route(methodsUrl, importMarker)
   await page.reload()
   await page.getByTestId('workspace').waitFor()
-  await navigate(page, 'methods', '分析谱线', '.methods-page')
-  await page.getByLabel('选择编辑方法').selectOption(String(method.id))
+  await openMethodLines(page, method.id)
+  await page.getByRole('button', { name: '标准点详情', exact: true }).click()
   await page.locator('.spectral-line-card').filter({ hasText: `${input.element} ${input.wavelength_nm.toFixed(4)} nm` }).click()
 
   const editor = page.locator('.spectral-editor-surface')
@@ -39,7 +39,7 @@ export async function checkStandardPointsGrid(page, checks) {
   const table = section.getByRole('table')
   const cell = (number) => table.getByLabel(`S${number} 含量 / 浓度`, { exact: true })
   const value = (number) => cell(number).locator('..').locator('.standard-point-display')
-  const save = editor.getByRole('button', { name: '保存谱线', exact: true })
+  const save = page.locator('.spectral-actions').getByRole('button', { name: '确定', exact: true })
   assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['S', ...Array.from({ length: 10 }, (_, n) => String(n))])
   assert.deepEqual(await table.getByRole('rowheader').allTextContents(), ['', '10', '20', '30', '40'])
   assert.equal(await table.getByRole('textbox').count(), 50)
@@ -139,7 +139,8 @@ export async function checkStandardPointsGrid(page, checks) {
   assert.notEqual(await page.evaluate(() => performance.timeOrigin), originalDocument)
   assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type), 'reload')
   await notice.waitFor({ state: 'hidden' })
-  await page.getByLabel('选择编辑方法').selectOption(String(method.id))
+  await openMethodLines(page, method.id)
+  await page.getByRole('button', { name: '标准点详情', exact: true }).click()
   await page.locator('.spectral-line-card').filter({ hasText: `${input.element} ${input.wavelength_nm.toFixed(4)} nm` }).click()
   assert.equal(await cell(6).inputValue(), '')
 
@@ -151,6 +152,9 @@ export async function checkStandardPointsGrid(page, checks) {
   await cell(6).press('Enter')
   await notice.waitFor({ state: 'hidden' })
   assert.equal(await cell(9).getAttribute('aria-invalid'), 'false')
+  assert.equal(await save.isDisabled(), true, '撤销重复标准值后已恢复原值，不重复写入')
+  await cell(6).fill('501')
+  await cell(6).press('Enter')
   const corrected = page.waitForResponse(response => response.url().endsWith(`/lines/${lineId}`) &&
     response.request().method() === 'PATCH')
   await save.click()

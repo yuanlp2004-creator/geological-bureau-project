@@ -2,6 +2,7 @@
 .file-actions > .secondary-button, .open-legacy-file > button { white-space: nowrap; }
 .open-legacy-file { position: relative; display: inline-flex; gap: 4px; align-items: center; min-width: 0; }
 .legacy-open-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: min(460px, calc(100vw - 48px)); padding: 14px; border: 1px solid var(--line); border-radius: var(--ui-radius, 8px); background: var(--surface); box-shadow: 0 8px 24px #0002; }
+.file-open-progress { width: max-content; max-width: min(340px, 62vw); color: var(--ink); white-space: normal; overflow-wrap: anywhere; }
 .legacy-open-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .legacy-open-heading strong { color: var(--ink); font-size: 13px; }
 .file-open-status { display: inline-flex; color: var(--muted); }

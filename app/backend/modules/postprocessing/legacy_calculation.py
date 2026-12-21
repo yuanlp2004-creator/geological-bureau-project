@@ -1,9 +1,10 @@
 """Pure legacy intensity and curve evaluation; only decoded values enter here."""
 
 from dataclasses import dataclass
+import math
 import struct
 from typing import Any
-from ..analysis import AnalysisError, evaluate_curve
+from ..analysis import AnalysisError, curve_range_status, evaluate_curve
 from .errors import PostProcessingError
 
 
@@ -33,10 +34,12 @@ def match_source_line(target: dict[str, Any], source_lines: list[dict[str, Any]]
 def legacy_net(pair: tuple[float, float], source_line: dict[str, Any], *, background_ratio: bool = False,
                back_position: int | None = None) -> float:
     peak, background = (float(pair[0]), float(pair[1]))
+    if not math.isfinite(peak) or not math.isfinite(background):
+        raise PostProcessingError("postprocessing_signal_invalid", "PDT 强度数据无效")
     has_background = (int(source_line.get("back") or 0) if back_position is None else back_position) != 0
     if background_ratio:
-        if not has_background or abs(background) < 1e-12:
-            raise PostProcessingError("postprocessing_background_invalid", "背景内标需要非零背景强度")
+        if not has_background or background <= 1e-5:
+            raise PostProcessingError("postprocessing_background_invalid", "背景内标强度不足，无法定量")
         value = peak / background
     else:
         value = peak - background if has_background else peak
@@ -85,15 +88,16 @@ def recalculate_legacy(
                         back_position=int(source_lines[source_index].get('back') or 0)
                         if calculation_profile == 'legacy_2_0_2' else None,
                     )
+                    if internal <= 1e-5 or legacy_net(
+                        matrix[internal_source_index][sample_index], source_lines[internal_source_index]
+                    ) <= 1e-5:
+                        raise PostProcessingError("postprocessing_internal_standard_invalid", "PDT 内标净强度不足，无法定量")
                     signal = max(1e-5, signal / internal)
                 value = evaluate_curve(evaluator["fit"], signal, evaluator["coordinate_type"])
-            except (AnalysisError, PostProcessingError) as exc:
-                code = (
-                    exc.code
-                    if isinstance(exc, (AnalysisError, PostProcessingError))
-                    else "postprocessing_recalculation_failed"
-                )
-                diagnostics.append({"line_id": line_id, "sample_index": sample_index, "code": code})
+            except PostProcessingError as exc:
+                raise PostProcessingError(exc.code, exc.message, details={"line_id": line_id, "sample_index": sample_index}) from exc
+            except AnalysisError as exc:
+                diagnostics.append({"line_id": line_id, "sample_index": sample_index, "code": exc.code})
                 continue
             sample = (
                 sample_rows[sample_index]
@@ -110,6 +114,7 @@ def recalculate_legacy(
                     "wavelength_nm": float(line.get("wavelength_nm") or 0.0),
                     "quantitative_signal": signal,
                     "calculated_value": value,
+                    **curve_range_status(evaluator["fit"], signal, evaluator["coordinate_type"], value),
                     "unit": line.get("unit", ""),
                     "curve_snapshot_id": evaluator["curve_snapshot_id"],
                     **({"curve_variant_sha256": evaluator["curve_variant_sha256"]}

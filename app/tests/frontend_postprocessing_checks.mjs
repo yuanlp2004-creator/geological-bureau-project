@@ -41,8 +41,9 @@ export async function checkPostprocessing(page, checks) {
       },
       postprocessingRecalculationOptions:async()=>({
         methods:[7,9].map(id=>({method_version_id:id,method_id:1,name:'test',version:id,legacy_modified_at:'2024-01-01'})),
-        sources:[{id:'sample:77',kind:'sample',label:'SOURCE-77',source_sha256:'hash77'},
-          {id:'result:2',kind:'result',label:'OLD-PDT',format:'pdt',measure_time:'2023-09-01'}],
+        sources:[{id:'sample:77',kind:'sample',label:'SOURCE-77',source_sha256:'hash77',method_version_id:7},
+          {id:'sample:88',kind:'sample',label:'SOURCE-88',source_sha256:'hash88',method_version_id:9},
+          {id:'result:2',kind:'result',label:'OLD-PDT',format:'pdt',pdt_versions:[7,9],measure_time:'2023-09-01'}],
         curve_snapshots:[curve(8,7),curve(10,9)]
       }),
       recalculatePostprocessing:async(_token,payload)=>{
@@ -81,6 +82,8 @@ export async function checkPostprocessing(page, checks) {
   assert.equal(await host.getByRole('button',{name:'打开蒸发摄谱文件',exact:true}).count(),0)
   await setup.click()
   await dialog.getByText('OLD-PDT',{exact:true}).click()
+  assert.equal(await version.inputValue(),'7')
+  assert.equal(await dialog.locator('.postprocessing-choice-list.curves input').isChecked(),true)
   const confirm=dialog.getByRole('checkbox',{name:/允许重算较旧 PDT/})
   await confirm.check()
   await page.evaluate(async()=>{
@@ -97,6 +100,11 @@ export async function checkPostprocessing(page, checks) {
   assert.equal(await confirm.isChecked(),false)
   await dialog.getByText('OLD-PDT',{exact:true}).click()
   await dialog.locator('.postprocessing-choice-list.sources input').first().check()
+  const otherSample=dialog.getByRole('checkbox',{name:/SOURCE-88/})
+  await otherSample.check()
+  await dialog.getByText('所选样品来自不同方法版本，请分开重算',{exact:true}).waitFor()
+  assert.equal(await dialog.locator('.postprocessing-choice-list.curves input').count(),0)
+  await otherSample.uncheck()
   await host.locator('.postprocessing-choice-list.curves input').check()
   await dialog.getByRole('button',{name:'确定',exact:true}).click()
   await curve.waitFor()

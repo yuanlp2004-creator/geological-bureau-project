@@ -3,6 +3,7 @@ import { api } from '../../api'
 import { request } from '../../api/client'
 import { SpectrumViewerPage } from '../spectra/SpectrumViewerPage'
 import { EvaporationFrameStatistics } from './EvaporationFrameStatistics'
+import './evaporation-curves.css'
 
 /** Acquisition-only accounts retain their existing read access in one compact view. */
 function AcquisitionFrameViewer({token}:{token:string}) {

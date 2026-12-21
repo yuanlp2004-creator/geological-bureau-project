@@ -11,6 +11,9 @@ export type Props = {
 
 export const runningStates = new Set(['pre_excitation', 'burn', 'dark'])
 export const minDispersionFitLines = 4
+// TCcdPoint.ToString displays detector indices from 1. The API and the fit
+// still use zero-based points, including fractional peak positions.
+export const dispersionPointOrigin = 1
 
 export const statusLabels: Record<string, string> = {
   draft: '待开始',
@@ -56,9 +59,9 @@ export function positionMarkers(lines: DispersionLine[], ccdIndex: number, point
         markers.push({
           key: `${line.id}-${definition.kind}`,
           kind: definition.kind,
-          label: `${line.element} ${line.wavelength_nm > 0 ? `${line.wavelength_nm.toFixed(4)} nm` : '待填波长'} · ${definition.label} ${position.toFixed(2)}`,
+          label: `${line.element} ${line.wavelength_nm > 0 ? `${line.wavelength_nm.toFixed(4)} nm` : '待填波长'} · ${definition.label} ${(position + dispersionPointOrigin).toFixed(2)}`,
           select: select ? () => select(line.id) : undefined,
-          position,
+          position: position + dispersionPointOrigin,
           x: (bounded / (pointsPerCcd - 1)) * 1000,
           labelY: definition.labelY
         })

@@ -476,7 +476,7 @@ const entryToTopic = {
   '工作台概览':'overview','关于软件':'about','用户与权限':'users','审计记录':'audit',
   '方法管理与参数':'method-create','分析谱线':'lines','预览与打印':'preview',
   '旧数据迁移':'migrate-methods','样号与样品队列':'queue','谱图查看':'spectra',
-  '设备调试':'devices','设备连接':'devices','色散摄谱':'dispersion','色散曲线':'dispersion',
+  '调试对中':'devices','设备连接':'devices','色散摄谱':'dispersion','色散曲线':'dispersion',
   '蒸发摄谱':'evaporation','蒸发曲线':'evaporation','样品摄谱':'capture-create','样品分析':'analysis',
   '重新计算':'recalculate','打印与导出':'reports','导入预备摄谱文件':'interval',
   '备份与维护':'backup','离线帮助':'builtin-help',

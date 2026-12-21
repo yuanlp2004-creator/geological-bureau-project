@@ -79,6 +79,8 @@ class AcquisitionDrafts:
             queue_item = self.repository.sample_queues.get_item(int(queue_id), int(queue_item_id))
             if queue_item["spectrum_hash"]:
                 raise AcquisitionError("queue_item_already_acquired", "队列项已经完成采集", status_code=409)
+            if not self.repository.sample_queues.pending(queue_item):
+                raise AcquisitionError("queue_item_skipped", "0 次的样号已跳过，请在预录样号中修改重复次数", status_code=409)
         sample_name = str(payload.get("sample_name", "")).strip()
         name_length = payload.get("name_length")
         if queue_id is not None:
@@ -90,7 +92,7 @@ class AcquisitionDrafts:
         if queue_item is not None:
             sample_name = str(queue_item["post_name"] or queue_item["pre_name"] or "")
             naming_mode = "pre_recorded" if sample_name else "post"
-            repeat_count = int(queue_item["repeats"] or 1)
+            repeat_count = int(queue_item["repeats"])
             sample_kind = payload["sample_kind"] if retest_source_task_id is not None else _sample_kind(sample_name)
         elif task_kind == "evaporation":
             repeat_count = 1
@@ -109,7 +111,8 @@ class AcquisitionDrafts:
                 raise AcquisitionError("sample_kind_invalid", "样品类型无效")
             if sample_kind == "preheat":
                 naming_mode = "temporary"
-            elif sample_name.upper().startswith('S'):
+            elif (sample_kind == 'test' and not payload.get('management_sample')
+                  and _sample_kind(sample_name) == 'standard'):
                 sample_kind = 'standard'
         return _Sample(task_kind, sample_name, sample_kind, naming_mode, storage_mode, repeat_count,
                        queue_id, queue_item_id, name_length)
@@ -167,13 +170,13 @@ class AcquisitionDrafts:
                 and not sample.queue_item_id and payload.get('repeat_count') is None):
             if payload.get('management_sample') or sample.sample_name.upper().startswith('D'):
                 key = 'control_repeats'
-            elif sample_kind == 'standard':
+            elif sample_kind == 'standard' or sample.sample_name.upper().startswith('S'):
                 key = 'standard_repeats'
             else:
                 key = 'sample_repeats'
             repeat_count = int(snapshot.payload.get('conditions', {}).get(key, 1))
         from ..spectral_lines import method_standard_names
-        if (sample.queue_item_id is not None and retest_source_task_id is None and sample_kind == "normal"
+        if (retest_source_task_id is None and sample_kind in {"test", "normal"}
                 and not payload.get("management_sample")
                 and sample.sample_name.strip().casefold() in method_standard_names(snapshot.payload.get("lines", []))):
             sample_kind = "standard"
@@ -289,6 +292,7 @@ class AcquisitionDrafts:
                 if not db.in_transaction:
                     db.execute('BEGIN IMMEDIATE')
                 self.check_session_number(db, task_name, confirmed_existing_task_id)
+            self.repository.require_queue_available(db, sample.queue_item_id)
             payload, snapshot = self._bind_method(db, payload, task_kind, source_task, capture_turn)
             profile, layout, selected = self._device_selection(db, payload)
             sample_kind, repeat_count = self._method_sample(payload, sample, snapshot, retest_source_task_id)
@@ -391,6 +395,7 @@ class AcquisitionDrafts:
         if (item['spectrum_hash'] or item['repeats'] != selection['repeat_count']
                 or (item['post_name'] or item['pre_name'] or '') != selection['sample_name']):
             raise AcquisitionError('queue_selection_changed', '样号或重复次数已变化，请核对待测样品后再摄谱', status_code=409)
+        self.repository.require_queue_available(db, item['id'])
 
         # A lost response or an older draft outside the page of tasks must not duplicate this row.
         session_id = source['excitation_condition'].get('sample_session_id')
@@ -409,12 +414,15 @@ class AcquisitionDrafts:
         # Only a retry of this exact advance can reuse its draft. A stale request must
         # not silently move on to another sample after that draft has been started.
         rows = db.execute(
-            "SELECT id, status, discarded_at, queue_id FROM acquisition_tasks WHERE id>=? AND task_kind='sample' "
+            "SELECT id, status, queue_id FROM acquisition_tasks WHERE id>=? AND task_kind='sample' AND discarded_at IS NULL "
             "AND sample_kind!='preheat' AND json_extract(excitation_condition_json, '$.sample_session_id')=? "
+            "AND (NOT EXISTS(SELECT 1 FROM acquisition_samples s WHERE s.task_id=acquisition_tasks.id) OR "
+            "EXISTS(SELECT 1 FROM acquisition_samples s WHERE s.task_id=acquisition_tasks.id "
+            "AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id))) "
             "ORDER BY id LIMIT 3", (after_id, session_id)).fetchall()
         successor = rows[1] if len(rows) == 2 else None
-        if (after_id < source['id'] or not rows or rows[0]['id'] != after_id or rows[0]['discarded_at'] or len(rows) > 2
-                or successor and (successor['status'] != 'draft' or successor['discarded_at'] or successor['queue_id'] is not None)):
+        if (after_id < source['id'] or not rows or rows[0]['id'] != after_id or len(rows) > 2
+                or successor and (successor['status'] != 'draft' or successor['queue_id'] is not None)):
             raise AcquisitionError('unnamed_sample_advanced', '本批已切换样品，请刷新后核对当前任务', status_code=409)
         selection = {'sample_name': '', 'naming_mode': 'post', 'repeat_count': 1,
                      'queue_id': None, 'queue_item_id': None, 'name_length': source['name_length']}

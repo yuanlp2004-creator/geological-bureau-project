@@ -36,10 +36,11 @@ class AnalysisService:
         return AnalysisReportReader(connection, self.methods)
 
     def calibration_preview(self, run_id: int, sample_position: int, *, scope: str = 'all',
-                            measurement_passes: int | None = None, manual_points: dict[str, int] | None = None) -> dict:
+                            measurement_passes: int | None = None, manual_points: dict[str, int] | None = None,
+                            search_points: dict[str, int] | None = None) -> dict:
         from .daily_operations import preview_positions
         return preview_positions(self, run_id, sample_position, scope=scope, measurement_passes=measurement_passes,
-                                 manual_points=manual_points)
+                                 manual_points=manual_points, search_points=search_points)
 
     def save_calibration(self, run_id: int, sample_position: int, actor_user_id: int, *, mode: str = 'measured',
                          scope: str = 'all', measured_line_ids: list[str] | None = None, measurement_passes: int | None = None,
@@ -47,6 +48,11 @@ class AnalysisService:
         if mode not in {'measured', 'theoretical', 'stored'} or scope not in {'reference', 'all'}:
             raise AnalysisError('analysis_calibration_mode_invalid', '校正模式无效')
         measured = set(measured_line_ids) if measured_line_ids is not None else None
+        if mode == 'measured' and measured is None and not manual_points:
+            with self.database.read() as db:
+                run, _, _ = self.repository._context(db, run_id)
+                if run['status'] == 'draft':
+                    raise AnalysisError('analysis_calibration_positions_required', '请重新校线并提交当前谱线位置')
         if manual_points and (mode != 'measured' or measured is not None and manual_points.keys() - measured):
             raise AnalysisError('analysis_manual_positions_invalid', '微调谱线必须包含在待保存的实测谱线中')
         preview = self.calibration_preview(run_id, sample_position, scope=scope, measurement_passes=measurement_passes,
@@ -112,6 +118,7 @@ class AnalysisService:
             samples = AcquisitionService.analysis_sample_options(db)
             legacy_sources = SpectrumMigrationService.source_records(db, ("cdt", "cmt"))
             snapshots = self.methods.bind_snapshots(db).published()
+            self.inputs.resolve_capture_kinds(samples, snapshots)
         methods = [
             {
                 "method_version_id": item.version_id,
@@ -194,6 +201,15 @@ class AnalysisService:
                 },
             )
         return self.repository.run(run_id)
+
+    def run_summaries(self, limit: int = 50, *, before_id: int | None = None) -> list[dict[str, Any]]:
+        # The picker only needs identity and status. Details still validate the selected snapshot.
+        with self.database.read() as db:
+            clause, args = (" WHERE id<?", (before_id,)) if before_id is not None else ("", ())
+            return [dict(row) for row in db.execute(
+                "SELECT id, name, status FROM analysis_runs" + clause + " ORDER BY id DESC LIMIT ?",
+                (*args, max(1, min(limit, 200))),
+            )]
 
     def list_runs(self, limit: int = 50) -> list[dict[str, Any]]:
         with self.database.read() as db:
@@ -348,54 +364,70 @@ class AnalysisService:
             )
         return self.repository.run(run_id)
 
-    def step(self, run_id: int, actor_user_id: int | None = None, *, log_measurement: bool = False) -> dict[str, Any]:
+    def _expire_checkpoint(self, db: sqlite3.Connection, checkpoint: sqlite3.Row, actor_user_id: int | None) -> dict:
+        # Return the terminal state from inside the transaction. Raising here would
+        # roll back both updates, leaving the expired checkpoint pending forever.
+        run_id = checkpoint["run_id"]
+        code = "analysis_intervention_timeout"
+        message = "慢进复核已超时，本次分析已结束。请新建分析批次重新测量。"
+        details = {"checkpoint_id": checkpoint["id"], "line_id": checkpoint["line_id"]}
+        now = utc_now()
+        db.execute(
+            "UPDATE analysis_checkpoints SET status='cancelled', resolved_at=? WHERE id=? AND status='pending'",
+            (now, checkpoint["id"]),
+        )
+        db.execute(
+            "UPDATE analysis_runs SET status='failed', failure_code=?, failure_message=?, "
+            "failure_details_json=?, updated_at=? WHERE id=?",
+            (code, message, _json(details), now, run_id),
+        )
+        self.repository._message(db, run_id, "error", code, message, details)
+        self.repository._audit(db, self.repository._actor(db, actor_user_id), "analysis.run.failed",
+                               run_id, {"code": code, **details})
+        return self.repository._run_dict(db, run_id)
+
+    def step(self, run_id: int, actor_user_id: int | None = None, *, log_measurement: bool = False,
+             monitor: bool = False, observed_checkpoint_id: int | None = None) -> dict[str, Any]:
         with self.database.write() as db:
+            # Serialize the pending check with intervene(), including other DB connections.
+            db.execute("BEGIN IMMEDIATE")
             run, payload, lines = self.repository._context(db, run_id)
             pending = db.execute(
                 "SELECT * FROM analysis_checkpoints WHERE run_id=? AND status='pending'", (run_id,)
             ).fetchone()
+            if observed_checkpoint_id is not None and (
+                not pending or pending["id"] != observed_checkpoint_id or run["status"] != "paused"
+            ):
+                raise AnalysisError("analysis_checkpoint_changed", "监控谱线已变化，请重新打开当前批次", status_code=409)
             if pending is not None:
                 if datetime.fromisoformat(pending["deadline_at"]) <= datetime.now(timezone.utc):
-                    db.execute(
-                        "UPDATE analysis_checkpoints SET status='cancelled', resolved_at=? WHERE id=?",
-                        (utc_now(), pending["id"]),
+                    return self._expire_checkpoint(db, pending, actor_user_id)
+                if observed_checkpoint_id is None:
+                    raise AnalysisError(
+                        "analysis_intervention_pending",
+                        "必须先处理当前慢进检查点",
+                        details={"checkpoint_id": pending["id"]},
                     )
-                    db.execute(
-                        (
-                            "UPDATE analysis_runs SET status='failed', "
-                            "failure_code='analysis_intervention_timeout', failure_message='慢进人工干预超时', "
-                            "failure_details_json=?, updated_at=? WHERE id=?"
-                        ),
-                        (_json({"checkpoint_id": pending["id"], "line_id": pending["line_id"]}), utc_now(), run_id),
-                    )
-                    self.repository._message(
-                        db,
-                        run_id,
-                        "error",
-                        "analysis_intervention_timeout",
-                        "慢进人工干预超时",
-                        {"checkpoint_id": pending["id"]},
-                    )
-                    self.repository._audit(
-                        db,
-                        self.repository._actor(db, actor_user_id),
-                        "analysis.run.failed",
-                        run_id,
-                        {"code": "analysis_intervention_timeout", "checkpoint_id": pending["id"]},
-                    )
-                    return self.repository._run_dict(db, run_id)
-                raise AnalysisError(
-                    "analysis_intervention_pending",
-                    "必须先处理当前慢进检查点",
-                    details={"checkpoint_id": pending["id"]},
+                # Commit only the automatic candidate the desk actually showed. Automatic
+                # progress must not create manual interventions or change the result digest.
+                candidate = json.loads(pending["candidate_json"])
+                self._write_result(db, run_id, candidate)
+                warning = record_measurement(self.repository, db, run, candidate, log_detail=log_measurement)
+                db.execute(
+                    "UPDATE analysis_checkpoints SET status='accepted', accepted_position=automatic_position, "
+                    "resolved_at=? WHERE id=?", (utc_now(), pending["id"]),
                 )
+                self._advance(db, run, lines, log_measurement=log_measurement)
+                run = db.execute("SELECT * FROM analysis_runs WHERE id=?", (run_id,)).fetchone()
+                if warning or not monitor or run["status"] != "running":
+                    return self.repository._run_dict(db, run_id)
             if run["status"] != "running":
                 raise AnalysisError("analysis_state_invalid", "分析运行当前不能推进", details={"status": run["status"]})
             try:
                 candidate = self.inputs.candidate(
                     db, run, payload, lines, int(run["current_sample_position"]), int(run["current_line_position"])
                 )
-                if run["slow_mode"]:
+                if monitor or run["slow_mode"]:
                     sequence = int(
                         db.execute(
                             "SELECT COALESCE(MAX(sequence),0)+1 FROM analysis_checkpoints WHERE run_id=?", (run_id,)
@@ -427,14 +459,11 @@ class AnalysisService:
                         ),
                     )
                     db.execute("UPDATE analysis_runs SET status='paused', updated_at=? WHERE id=?", (utc_now(), run_id))
-                    self.repository._message(
-                        db,
-                        run_id,
-                        "info",
-                        "analysis.checkpoint.pending",
-                        "已暂停在逐谱线慢进检查点",
-                        {"sequence": sequence, "line_id": candidate["line_id"]},
-                    )
+                    if not monitor:
+                        self.repository._message(
+                            db, run_id, "info", "analysis.checkpoint.pending", "已暂停在逐谱线慢进检查点",
+                            {"sequence": sequence, "line_id": candidate["line_id"]},
+                        )
                 else:
                     self._write_result(db, run_id, candidate)
                     record_measurement(self.repository, db, run, candidate, log_detail=log_measurement)
@@ -459,21 +488,26 @@ class AnalysisService:
                     run_id,
                     {"code": exc.code, "details": details},
                 )
-        return self.repository.run(run_id)
+            # Read the exact state produced by this step before releasing
+            # the writer. The context still commits before returning the result.
+            return self.repository._run_dict(db, run_id)
 
     def intervene(
         self, run_id: int, action: str, adjusted_position: int | None, reason: str, actor_user_id: int | None = None,
-        *, log_measurement: bool = False,
+        *, log_measurement: bool = False, checkpoint_id: int | None = None,
     ) -> dict[str, Any]:
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
             run, payload, lines = self.repository._context(db, run_id)
             checkpoint = db.execute(
                 "SELECT * FROM analysis_checkpoints WHERE run_id=? AND status='pending'", (run_id,)
             ).fetchone()
             if run["status"] != "paused" or checkpoint is None:
                 raise AnalysisError("analysis_checkpoint_missing", "没有待处理的慢进检查点")
+            if checkpoint_id is not None and checkpoint_id != checkpoint["id"]:
+                raise AnalysisError("analysis_checkpoint_changed", "慢进检查点已变化，请重新打开当前批次复核", status_code=409)
             if datetime.fromisoformat(checkpoint["deadline_at"]) <= datetime.now(timezone.utc):
-                raise AnalysisError("analysis_intervention_timeout", "慢进人工干预已超时")
+                return self._expire_checkpoint(db, checkpoint, actor_user_id)
             if action not in {"accept", "discard"}:
                 raise AnalysisError("analysis_intervention_invalid", "干预动作无效", status_code=422)
             before = int(checkpoint["automatic_position"])
@@ -513,6 +547,7 @@ class AnalysisService:
                 ),
             )
             intervention_id = int(cursor.lastrowid)
+            candidate["intermediates"]["intervention_action"] = action
             self._write_result(db, run_id, candidate, intervention_id)
             record_measurement(self.repository, db, run, candidate, log_detail=log_measurement)
             db.execute(
@@ -529,6 +564,8 @@ class AnalysisService:
                     "line_id": checkpoint["line_id"],
                     "before_position": before,
                     "after_position": after,
+                    "before_ccd_point": before + 1,
+                    "after_ccd_point": after + 1,
                     "reason": reason.strip(),
                 },
             )
@@ -575,8 +612,10 @@ class AnalysisService:
     ) -> dict[str, dict[str, Any]]:
         return self.curves.curve_evaluators(snapshot_ids, method_version_id, calculation_profile)
 
-    def recalculation_curves(self, limit: int) -> list[dict[str, Any]]:
-        return self.curves.recalculation_curves(limit)
+    def recalculation_curves(self, limit: int, *, method_version_id: int | None = None,
+                             before_id: int | None = None, calculation_profile: str | None = None) -> list[dict[str, Any]]:
+        return self.curves.recalculation_curves(limit, method_version_id=method_version_id,
+                                                before_id=before_id, calculation_profile=calculation_profile)
 
     def recalculation_curve(self, snapshot_id: int, draft: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.curves.recalculation_curve(snapshot_id, draft)
@@ -618,8 +657,9 @@ class AnalysisService:
                 message = ("该谱图未绑定已发布的光谱方法" if sample_id is not None
                            else "请先打开与该谱图对应的已发布光谱方法")
                 raise AnalysisError("spectrum_concentration_method_required", message, status_code=422)
-            locate, values_for = acquired_source(db, self.methods, version, sample_id) if sample_id is not None else source
-            return calculate_preview(db, version, locate, values_for)
+            if sample_id is not None:
+                source = acquired_source(db, self.methods, version, sample_id)
+            return calculate_preview(db, version, *source)
 
     def observe_acquisition_frame(self, acquisition, task_id, repeat_index, turn_index, frame_index, ccd, *, can_analyze) -> dict:
         from .frame_observation import observe_frame

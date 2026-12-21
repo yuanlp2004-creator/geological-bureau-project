@@ -10,7 +10,7 @@ from ..spectrum_calibration import LegacyLineLocator
 from ..spectrum_migration import SpectrumSources
 from ..wavelength import ccd_left_step, wavelength_or_none as _wave
 from .decoding import decode_raw
-from .records import SpectrumRecords
+from .records import SpectrumRecords, checked_legacy_locator
 from .values import SpectrumViewerError, _json, parse_record_id
 
 
@@ -20,7 +20,7 @@ class SpectrumInterpretation:
         self.database = records.database
 
     def calibrate(self, record_id: str, ccd: int, scope: str, interval: tuple[int, int] | None,
-                  *, prior_positions: dict[str, int] | None = None) -> dict:
+                  *, prior_positions: dict[str, int] | None = None, method_version_id: int | None = None) -> dict:
         from functools import cache
         from ..acquisition import AcquisitionError, AcquisitionService
         from ..methods import MethodDomainError, MethodService
@@ -51,6 +51,8 @@ class SpectrumInterpretation:
                 active = self.records.get(record_id, ccd=ccd, exposure_start=start, exposure_end=end)
                 layout = active['layout']
             version = methods.current().get('referenced_version')
+            if kind == 'raw' and method_version_id is not None and (version or {}).get('id') != method_version_id:
+                raise SpectrumViewerError('spectrum_calibration_method_changed', '当前方法已切换，请重新打开谱图后校线', status_code=409)
             if version is None and scope == 'reference' and layout.get('reference_wavelength_nm'):
                 wave = layout['reference_wavelength_nm']
                 version = {'lines': [reference_baseline({
@@ -60,7 +62,15 @@ class SpectrumInterpretation:
                 raise SpectrumViewerError('spectrum_calibration_method_required', '请先打开已发布的光谱方法', status_code=422)
             lines = version['lines']
 
-            legacy = LegacyLineLocator(layout, version.get('conditions', {})) if kind == 'raw' and row['format'] in {'cmt', 'cdt', 'edt'} else None
+            legacy = None
+            if kind == 'raw' and row['format'] in {'cmt', 'cdt', 'edt'}:
+                if 'conditions' in version:
+                    with self.database.read() as db:
+                        legacy = checked_legacy_locator(db, methods, layout, version['conditions'], lines=lines,
+                            label=f'（版本 {version["version"]}）', error_code='spectrum_calibration_layout_incompatible')
+                else:
+                    # F5 may use the file's own reference if no method is open.
+                    legacy = LegacyLineLocator(layout, {})
 
             def locate(line):
                 if legacy:
@@ -242,9 +252,6 @@ class SpectrumInterpretation:
             raise SpectrumViewerError(exc.code, exc.message, status_code=exc.status_code) from exc
 
     def _legacy_concentration_method(self, methods, layout: dict[str, Any]) -> tuple[int, LegacyLineLocator, str | None]:
-        from ..devices import DeviceService
-        from ..methods import MethodDomainError
-
         current_id = (methods.current().get('referenced_version') or {}).get('id')
         with self.database.read() as db:
             current = methods.bind_snapshots(db).by_id(current_id, published_only=True) if current_id else None
@@ -252,19 +259,10 @@ class SpectrumInterpretation:
                 raise SpectrumViewerError('spectrum_concentration_method_required',
                                           '请先在「光谱方法」打开已发布的方法，再展开记录查看参考含量', status_code=422)
             label = f'{current.method.name}（版本 {current.version}）'
-            try:
-                geometry = methods.bind_geometry(db, current.payload['conditions'])
-            except MethodDomainError as exc:
-                raise SpectrumViewerError('spectrum_concentration_layout_incompatible',
-                                          f'当前方法 {label} 的色散布局不可用：{exc.message}', status_code=422) from exc
-            drift = DeviceService.current_ccd_drift_um(db)
-            compatibility = geometry.check_legacy_layout(layout, allow_drift_um=drift, allow_subset=True)
-            if compatibility.reason:
-                raise SpectrumViewerError('spectrum_concentration_layout_incompatible',
-                                          f'当前方法 {label} 与该记录的 CCD 或色散布局不相容，请打开适用的已发布方法',
-                                          status_code=422)
+            legacy = checked_legacy_locator(db, methods, layout, current.payload['conditions'], lines=current.print_version()['lines'],
+                                           label=label, error_code='spectrum_concentration_layout_incompatible')
             legacy_id = layout.get('legacy_method_id') or None
             current_legacy_id = current.payload.get('legacy_migration', {}).get('legacy_method_id')
             notice = (f'记录的旧方法编号为 {legacy_id}，参考含量按当前打开的方法估算。'
                       if legacy_id is not None and str(legacy_id) != str(current_legacy_id) else None)
-            return current.version_id, LegacyLineLocator(layout, current.payload['conditions']), notice
+            return current.version_id, legacy, notice

@@ -9,11 +9,13 @@ import math
 from typing import Any
 
 from ..db import Database
+from ..serialization import stable_json
 from .spectra import (
     SpectrumCatalog, SpectrumInterpretation, SpectrumRecords, SpectrumViewerError,
     decode_result_matrix, point_details_text,
 )
 from .spectrum_pdf import render_spectrum_pdf, _SPECTRUM_PDF_COLORS
+from .spectrum_observation import LegacyObservationError, legacy_observation_points
 from .wavelength import wavelength_or_none as _wave
 
 __all__ = ["SpectrumViewerError", "SpectrumViewerService", "point_details_text"]
@@ -31,6 +33,24 @@ class SpectrumViewerService:
     file_group = staticmethod(SpectrumCatalog.file_group)
     decode_result_matrix = staticmethod(decode_result_matrix)
     _result = decode_result_matrix
+
+    @staticmethod
+    def first_band_preview(item: dict) -> dict | None:
+        """Expose only measured detector points. No persistent ID or method correction yet."""
+        layout = item["layout"]
+        row = {
+            **item, "layout_json": stable_json(layout), "ignition_json": stable_json(item["ignition"]),
+            "bad_frame_indices_json": stable_json(item["bad_frame_indices"]),
+            "points_per_ccd": layout["points_per_ccd"], "ccd_count": layout["ccd_count"],
+        }
+        try:
+            values, exposure = legacy_observation_points(row, 0)
+        except (LegacyObservationError, OverflowError):
+            return None
+        return {
+            "source_sha256": item["source_sha256"], "sample_name": item["sample_name"], "band_id": item["band_id"],
+            "ccd_index": layout["ccd_indices"][0], "exposure": exposure, "values": values,
+        }
 
     def list(
         self, *, kind: str = "all", limit: int = 100, angle_deg: float | None = None, offset: int = 0,
@@ -75,6 +95,13 @@ class SpectrumViewerService:
             method_version_id=method_version_id,
         )
 
+    def overlay(self, record_ids: list[str], **options) -> list[dict[str, Any]]:
+        if not 2 <= len(record_ids) <= 8 or any(not key.startswith("raw:") for key in record_ids):
+            raise SpectrumViewerError("spectrum_overlay_invalid", "请选择 2 至 8 条原始谱图", status_code=422)
+        with self.database.read() as db:
+            db.execute("BEGIN")
+            return [self.records.get(key, connection=db, **options) for key in record_ids]
+
     def point_details(self, record_id: str, *, ccd: int, point: int | None, reference_offset_points: int = 0,
                       wavelengths_nm: list[float | None] | None = None) -> dict[str, Any]:
         return self.records.point_details(
@@ -83,8 +110,9 @@ class SpectrumViewerService:
         )
 
     def calibrate(self, record_id: str, ccd: int, scope: str, interval: tuple[int, int] | None,
-                  *, prior_positions: dict[str, int] | None = None) -> dict:
-        return self.interpretation.calibrate(record_id, ccd, scope, interval, prior_positions=prior_positions)
+                  *, prior_positions: dict[str, int] | None = None, method_version_id: int | None = None) -> dict:
+        return self.interpretation.calibrate(record_id, ccd, scope, interval, prior_positions=prior_positions,
+                                             method_version_id=method_version_id)
 
     def concentrations(self, record_id: str) -> dict[str, Any]:
         return self.interpretation.concentrations(record_id)
@@ -268,7 +296,9 @@ class SpectrumViewerService:
                 source = (record.get("frame_detail") or {}).get("ccd", {}).get("points") or record["ccd"]["points"]
                 if capture_turn_index is not None:
                     source = self._capture_interval(record, capture_turn_index, exposure_start, exposure_end)
-                label = record.get("sample_name") or record.get("band_name") or item_id
+                label = record.get("sample_name") or (
+                    record.get("band_name") if record.get("sample_no") != 0 else None
+                ) or item_id
                 if is_active:
                     physical_ccd = int(record['ccd']['index'])
             else:
@@ -309,7 +339,10 @@ class SpectrumViewerService:
                     "raw": record['kind'] in {'raw', 'sample'},
                 }
             )
-        label = f'曝光 {exposure_start}–{exposure_end} 帧' if exposure_start is not None and mode == 'mean' else mode
+        label = mode
+        if mode == 'mean' and exposure_start is not None:
+            units = '旧版积分强度' if intensity_mode == 'legacy_2_0_2' or capture_turn_index is not None else 'ADC'
+            label = f'曝光 {exposure_start}–{exposure_end} 帧 · {units}'
         return self.render_curves_pdf(curves, record_id, label, physical_ccd, line, reference_shift,
             visible_x_min, visible_x_max, visible_y_min, visible_y_max, visible_x_axis=visible_x_axis,
             print_scope=print_scope, print_layers=print_layers, print_scale=print_scale, paper=paper)

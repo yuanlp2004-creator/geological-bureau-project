@@ -7,6 +7,7 @@ import { ApiError } from '../../api/client'
 import type { AcquisitionIntervention, AcquisitionMonitoringOptions } from '../../api/acquisition'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
 import { useConfirmation } from '../../components/ActionConfirmation'
+import { repeatNotices } from '../../components/SampleCompensation'
 import { PageFileActions } from '../../components/PageFileActions'
 import { EMPTY_POINTS, Props } from './acquisitionView'
 import { taskPageSize } from './acquisitionHistory'
@@ -87,6 +88,8 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     && !loading && completedBand(formalTask)
   const band = usePreliminaryBand(formalTask, canContinueEvaporation, canWrite)
   const canRetest = Boolean(canWrite && selected?.sample_kind !== 'preheat' && formalTask && captureInterrupted(formalTask))
+  const canRestartRepeats = canWrite && isSample && selected?.sample_kind !== 'preheat'
+    && formalTask?.status === 'between_repeats' && formalTask.queue_item_id != null
   const run = useCaptureRun<AcquisitionTask>({
     token, active, canExecute, canWrite, selected, setSelected, setTasks, runningTask, recovery, generation: selectionGeneration,
     busy, setBusy, onToast, read: id => api.acquisitionTask(token, id, true), step: id => api.stepAcquisitionTask(token, id),
@@ -131,12 +134,12 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     selected?.last_event?.ccds.find((item) => item.ccd_index === ccdIndex) ?? selected?.last_event?.ccds[0]
 
   const selectedPoints = selectedCcd?.points ?? EMPTY_POINTS
-  const progressLabel = selected
-    ? `${selected.progress.toFixed(1)}% · ${selected.completed_repeats}/${selected.repeat_count} 重复`
-    : '--'
 
   const retest = async () => {
-    if (!formalTask || !canRetest || busy || loading || runningTask || retryStop || run.occupied()) return
+    if (!formalTask || !(canRetest || canRestartRepeats) || busy || loading || runningTask || retryStop || run.occupied()) return
+    if (canRestartRepeats && !await confirm({ title: '结束本次重复并重测',
+      message: `将保留「${formalTask.sample_name}」已完成的 ${formalTask.completed_repeats} 次记录，结束原任务。新任务从第 1 次开始，不会自动激发。`,
+      confirmLabel: '结束并重测', cancelLabel: '保留续测' })) return
     const operation = acquireHardwareOperation({ owner, kind: 'capture_create' }, onToast)
     if (!operation) return
     const generation = ++selectionGeneration.current
@@ -145,7 +148,8 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     try {
       const next = await api.retestAcquisitionTask(token, formalTask.id)
       if (!hardwareLockStore.completeOperation(operation) || generation !== selectionGeneration.current) return
-      setTasks(current => [next, ...current])
+      setTasks(current => [next, ...current.map(item => canRestartRepeats && item.id === formalTask.id
+        ? { ...item, status: 'stopped' as const } : item)])
       setSelected(next)
       sample.reset()
       onToast('已创建独立重测任务，请核对后点击试样摄谱')
@@ -166,12 +170,12 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     if (!task || busy || loading || runningTask && runningTask.id !== id) return
     let members: AcquisitionTask[] = []
     return run.choose({
-      id, profileId: ['draft', 'between_repeats'].includes(task.status) && !task.position_controlled ? task.device_profile_id : undefined,
+      id, profileId: !isSample && ['draft', 'between_repeats'].includes(task.status) && !task.position_controlled ? task.device_profile_id : undefined,
       async read() {
         members = await history.sessionMembers(task)
-        return members.find(item => item.id === id) ?? task
+        return isSample ? api.acquisitionTask(token, id, true) : members.find(item => item.id === id) ?? task
       },
-      check: history.needsConnection,
+      check: isSample ? undefined : history.needsConnection,
       checked: rememberDraftCheck,
       accept(current) {
         if (members.length) {
@@ -179,6 +183,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
           setTasks(current => [...members, ...current.filter(item => !ids.has(item.id))])
         }
         setSelected(current)
+        if (isSample) sample.restoreTask(current)
         setScreen('capture')
       }
     })
@@ -241,9 +246,10 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     setBusy(true)
     try {
       const fields = new FormData(event.currentTarget as HTMLFormElement)
+      const policy = fields.get('anomaly_policy') as AcquisitionMonitoringOptions['anomaly_policy']
       const monitoring = {
-        anomaly_policy: fields.get('anomaly_policy') as AcquisitionMonitoringOptions['anomaly_policy'],
-        retry_limit: Number(fields.get('retry_limit')),
+        anomaly_policy: policy,
+        retry_limit: policy === 'warn' ? 0 : Number(fields.get('retry_limit')),
       }
       let next: AcquisitionTask
       if (isSample) {
@@ -318,10 +324,13 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       className={`${embedded ? 'spectroscopy-mode-content' : 'page-content'} sample-acquisition-page refined-page remaining-page`}
       data-testid={`${taskKind}-acquisition-page`} data-stage={screen}
     >
+      {run.alertDialog}
       <PageFileActions target={actionsTarget}>
         {screen === 'capture' ? <>
-          {canRetest && !alreadyRetried && <button type="button" className="secondary-button" title="按原条件建立独立草稿，保留原记录，不自动激发"
-            disabled={busy || loading || Boolean(runningTask) || retryStop} onClick={retest}>同条件重测</button>}
+          {isSample && formalTask?.completed_repeats && onViewSpectra ? <button type="button" className="secondary-button"
+            disabled={busy || Boolean(runningTask)} onClick={() => onViewSpectra(`task:${formalTask.id}`)}>查看谱图</button> : null}
+          {(canRetest || canRestartRepeats) && !alreadyRetried && <button type="button" className="secondary-button" title="按原条件建立独立草稿，保留原记录，不自动激发"
+            disabled={busy || loading || Boolean(runningTask) || retryStop} onClick={retest}>{canRestartRepeats ? '结束并重测' : '同条件重测'}</button>}
           {formalTask?.status === 'completed' && canWrite && (!isSample || nextItem && !pending) &&
             <button type="button" className="secondary-button" disabled={busy || loading || Boolean(runningTask)}
               onClick={() => isSample ? void chooseCaptureSample(existingNext ? `task:${existingNext.id}` : `queue:${nextItem?.id}`) : void openCreate()}>
@@ -336,21 +345,24 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       </PageFileActions>
       <SpectroscopyTaskDialog open={createOpen} title={isSample ? '样品摄谱' : '蒸发曲线摄谱'} busy={busy || loading}
         feedback={createFeedback} onCancel={() => setCreateOpen(false)} actions={<>
-          {isSample && canWriteSamples && onOpenSamples && createFeedback.failure?.fields.includes('sample_queue') &&
+          {isSample && !temporarySample && canWriteSamples && onOpenSamples &&
             <button type="button" className="secondary-button" disabled={form.busy}
               onClick={() => sample.openSampleEditor()}>预录样号</button>}
           <button type="submit" form={createFormId} className="primary-button"
             disabled={!canWrite || form.busy || !taskName.trim()}>确定</button>
         </>}>
-        {isSample ? <SampleAcquisitionForm {...form} temporary={temporarySample} onTemporary={setTemporarySample} formId={createFormId} hideSubmit /> : <EvaporationAcquisitionForm formId={createFormId} create={create} errorField={createFeedback.field} disabled={form.busy || !canWrite}
+        {isSample ? createOpen && <SampleAcquisitionForm {...form} temporary={temporarySample} onTemporary={setTemporarySample} formId={createFormId} hideSubmit /> : <EvaporationAcquisitionForm formId={createFormId} create={create} errorField={createFeedback.field} disabled={form.busy || !canWrite}
           name={taskName} onName={setTaskName} {...preliminary.fields} />}
       </SpectroscopyTaskDialog>
       {sample.editor}
       {screen === 'tasks' && <SpectroscopyTaskList title={title} busy={busy || loading} runningId={runningTask?.id}
         history={isSample ? { ...historyPage, load } : undefined}
         tasks={groupedCaptureTasks(tasks.filter(item => item.sample_kind !== 'preheat')).map(item => ({ id: item.id, name: item.name,
+          notice: isSample ? repeatNotices(item.samples) : undefined,
           ...captureTaskPresentation(item, `${item.sample_name || (isSample ? '未命名样品' : '蒸发实验')} · ${item.completed_repeats}/${item.repeat_count} 重复`, tasks),
-          completed: item.capture_turns?.length ? item.capture_turns.every(turn => turn.status === 'completed') : item.status === 'completed' }))}
+          completed: item.capture_turns?.length ? item.capture_turns.every(turn => turn.status === 'completed') : item.status === 'completed',
+          openLabel: isSample ? item.status === 'completed' ? '打开工作台'
+            : item.status === 'between_repeats' ? '继续摄谱' : undefined : undefined }))}
         onView={onViewSpectra ? id => {
           const turn = tasks.find(task => task.id === id)?.capture_turn
           onViewSpectra(!isSample && turn?.multiple && turn.group ? `evaporation:${turn.group}` : `task:${id}`)
@@ -361,7 +373,8 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
           <SampleAcquisitionMonitor
             recordTasks={isSample ? sampleRecords : evaporationRecords} recordQueue={inputQueue}
             active={active && screen === 'capture'} sampleMode={isSample} canWriteSamples={canWriteSamples}
-            token={token} canExport={canExport} canReadSpectra={canReadSpectra} canReadMethods={canReadMethods} onToast={onToast} finish={() => setScreen('tasks')}
+            token={token} canExport={canExport} canReadSpectra={canReadSpectra} canReadMethods={canReadMethods} canWrite={canWrite}
+            onToast={onToast} finish={() => setScreen('tasks')}
             formalTask={formalTask} hasQueuedSample={Boolean(pending || nextUnnamed || canRepeatStopped || canContinueEvaporation)}
             onChooseTurnTask={id => void chooseEvaporationTurn(id)} onShowFormalTask={() => { if (formalTask) void chooseCaptureSample(`task:${formalTask.id}`) }}
             sampleInput={isSample ? sample.input : <label><span>蒸发谱带名:</span>
@@ -377,7 +390,6 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
             canStart={Boolean(canContinueEvaporation || canRepeatStopped || nextUnnamed || pending && !runningTask || !preview && !inputCleared && formalTask && formalTask.sample_kind !== 'preheat' &&
               (formalTask.status === 'paused' && formalTask.turns?.awaiting_turn || !runningTask && ['draft', 'between_repeats'].includes(formalTask.status)))}
             canPreheat={canWrite && Boolean(selected && ['draft', 'between_repeats', 'completed', 'failed', 'stopped'].includes(selected.status))}
-            progressLabel={progressLabel}
             ccdIndex={ccdIndex}
             setCcdIndex={setCcdIndex}
             selectedCcd={selectedCcd}

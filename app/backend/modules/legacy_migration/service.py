@@ -36,6 +36,11 @@ class LegacyMigrationService:
         with self.database.read() as db:
             return ImportLedger(db).method_id(legacy_id)
 
+    @staticmethod
+    def method_candidates(connection, legacy_id: int) -> tuple[int, ...]:
+        """A SpecDirect numeric key is only unique within one method library."""
+        return ImportLedger(connection).method_ids(legacy_id)
+
     def upgrade_method_semantics(self, method_id: int, actor_user_id: int) -> dict:
         """Re-read the hash-locked original MTD and add missing fields to a new draft."""
         with self.database.read() as db:

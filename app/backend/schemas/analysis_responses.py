@@ -41,6 +41,7 @@ class AnalysisSavedCalibration(MethodResponse):
 
 class AnalysisCalibrationPosition(OpenResponse):
     line_id: str
+    source_line_id: str = None
     line_type: str
     element: str
     theoretical_wavelength_nm: JsonNumber
@@ -52,6 +53,9 @@ class AnalysisCalibrationPosition(OpenResponse):
     ccd_index: int
     found: bool
     offset_points: JsonNumber = None
+    saved_capture_point: int = None
+    issue: str = None
+    confirmation_required: bool = None
     turn_index: int = None
     angle_deg: JsonNumber = None
 
@@ -99,6 +103,7 @@ class AnalysisSpectrumLine(OpenResponse):
 
 
 class AnalysisSpectrumResponse(OpenResponse):
+    compensation_notice: str = None
     run_id: int
     sample_position: int
     sample_name: str
@@ -111,6 +116,10 @@ class AnalysisSpectrumResponse(OpenResponse):
 
 
 class AnalysisSampleOption(OpenResponse):
+    sample_name_original: str | None = None
+    number_group: str | None = None
+    number_position: int | None = None
+    compensation_notice: str = None
     id: int
     sample_name: str
     sample_kind: SampleKind
@@ -259,6 +268,7 @@ class AnalysisMessage(OpenResponse):
 
 class AnalysisQcMember(OpenResponse):
     invalid_internal_standard: bool = None
+    invalid_peak: bool = None
     line_result_id: int
     sample_position: int
     repeat_index: int
@@ -415,6 +425,7 @@ class AnalysisCurveSnapshot(AnalysisCurveWorkspace):
 
 
 class AnalysisControlValues(OpenResponse):
+    verified_value: float = None
     factor: float
     sample_name: str
     target_value: float
@@ -432,7 +443,17 @@ class AnalysisControlAdaptation(OpenResponse):
     snapshot: AnalysisControlValues
 
 
+class AnalysisReferenceSample(AnalysisCurveSamplePreview):
+    acquisition_task_id: int
+    sample_group_position: int | None
+    sample_kind: SampleKind
+    reference_value: float | None
+    eligible: bool
+
+
 class AnalysisCurveLine(OpenResponse):
+    reference_samples: list[AnalysisReferenceSample] = None
+    can_restore_method: bool = None
     control_adaptations: list[AnalysisControlAdaptation]
     line_id: str
     element: str
@@ -523,7 +544,18 @@ class AnalysisCurves(OpenResponse):
     print_jobs: list[AnalysisCurvePrintJob]
 
 
+class AnalysisCapturePosition(OpenResponse):
+    turn_index: int
+    ccd_index: int
+    point_index: int
+
+
 class AnalysisSnapshotSample(OpenResponse):
+    acquisition_task_id: int = None
+    sample_name_original: str | None = None
+    capture_name: str = None
+    number_group: str = None
+    number_position: int = None
     # Numbered snapshots can contain identity and numbering without frozen band details.
     id: int
     name: str = None
@@ -532,6 +564,7 @@ class AnalysisSnapshotSample(OpenResponse):
     sample_group_position: int = None
     numbered_repeat_index: int = None
     numbered_kind: SampleKind = None
+    saved_line_positions: dict[str, AnalysisCapturePosition] = None
 
 
 class AnalysisNumbering(OpenResponse):
@@ -556,6 +589,7 @@ class AnalysisSampleSource(OpenResponse):
 
 
 class AnalysisRunSample(OpenResponse):
+    compensation_notice: str = None
     id: int
     run_id: int
     position: int
@@ -570,6 +604,7 @@ class AnalysisRunSample(OpenResponse):
 class MeasurementAnchor(OpenResponse):
     ccd_index: int
     measured_point: int
+    saved_capture_points: dict[str, int] = None
     turn_index: int = None
 
 
@@ -577,6 +612,12 @@ class MeasurementCalibrationResponse(AnalysisMeasurementCalibration):
     passes: int = 1
     allow_ccd_drift_um: int
     positions: dict[str, MeasurementAnchor]
+
+
+class AnalysisRunSummary(OpenResponse):
+    id: int
+    name: str
+    status: AnalysisStatus
 
 
 class AnalysisRunResponse(OpenResponse):

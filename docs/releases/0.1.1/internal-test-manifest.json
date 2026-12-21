@@ -1,0 +1,614 @@
+{
+  "product": "GeoSpectrum",
+  "version": "0.1.1",
+  "channel": "internal-test",
+  "signed": false,
+  "publishable_as_formal_release": false,
+  "webview2_install_mode": "offlineInstaller",
+  "generated_at": "2026-12-12T16:18:51+00:00",
+  "plan_sha256": "C3AE4DF9304A228F10326070946126B6F034C8B6EC4A53A760C76A5B4F303BA9",
+  "module_manifest_sha256": "51FD5D4D198FEE771D35BEA5A25BAD46131433B7338087861E090E7923065077",
+  "module_keys": [
+    "core",
+    "about-diagnostics",
+    "auth",
+    "methods",
+    "legacy-migration",
+    "sample-queues",
+    "spectrum-migration",
+    "result-migration",
+    "spectrum-viewer",
+    "devices",
+    "dispersion",
+    "acquisition",
+    "analysis",
+    "postprocessing",
+    "reports",
+    "maintenance"
+  ],
+  "components": {
+    "desktop": {
+      "path": "app/src-tauri/target/release/geospectrum.exe",
+      "bytes": 18643456,
+      "sha256": "3CC6AACD53B3202301EC9B13ED7C1886921EA55413724A16CBD22B4157679224"
+    },
+    "sidecar": {
+      "path": "app/src-tauri/binaries/geospectrum-backend-x86_64-pc-windows-msvc.exe",
+      "bytes": 60322464,
+      "sha256": "4265A0333B191471EE17B3A1FCF1D9740C7ED28E88392D6E81C5DA7CB433F05A"
+    },
+    "frontend": [
+      {
+        "path": "app/frontend/dist/assets/acquisition-BUkgCoUU.png",
+        "bytes": 35681,
+        "sha256": "D80B2BCE52521B713E2DE098A41F7359F592D2D4000E0CB075B9B9AC6BFB1A46"
+      },
+      {
+        "path": "app/frontend/dist/assets/add-line-ZxIHZI10.png",
+        "bytes": 30338,
+        "sha256": "0F0435571F0CD74C34899665DB5C17FA939BFF20BC2E2A266B20CA8135E688F6"
+      },
+      {
+        "path": "app/frontend/dist/assets/analysis-DDmMdZeW.png",
+        "bytes": 32950,
+        "sha256": "2E964381F9BFAFEEFA3F2F4278D901153E1C3456F4005B945CF99DB2ED8BC929"
+      },
+      {
+        "path": "app/frontend/dist/assets/analysis-desk-E8gPiUVY.png",
+        "bytes": 37773,
+        "sha256": "9E0B240209035318517CA9901FE7B66C056106A3AB6C6A0CBBEC3DEA5412EC87"
+      },
+      {
+        "path": "app/frontend/dist/assets/analysis-measure-Da530Klc.png",
+        "bytes": 36620,
+        "sha256": "694C9CAD4037D9A77CBB17F810354579397E7533516B13F8E7E1F68C341ED5B7"
+      },
+      {
+        "path": "app/frontend/dist/assets/analysis-spectrum-CXfgYVY-.png",
+        "bytes": 22978,
+        "sha256": "A1BC83DA0570320B5147316FF0506E9F8053199D9C4C4D1AE93CE51FF4F5131F"
+      },
+      {
+        "path": "app/frontend/dist/assets/analysis-tools-gy-OUjrs.png",
+        "bytes": 4993,
+        "sha256": "231A6EC002469A5FC85339271AD058058FA3BD90D2E0B9989C9D2EFD891D3BCE"
+      },
+      {
+        "path": "app/frontend/dist/assets/audit-CSqYSrxw.png",
+        "bytes": 38386,
+        "sha256": "2E6B85DFCC4E2C752EBBBB301BA44F70D8AA5F94E99873036A77E88A23F0CFAD"
+      },
+      {
+        "path": "app/frontend/dist/assets/box-zoom-DM4iddUy.png",
+        "bytes": 24386,
+        "sha256": "8DB0CD95FBA63C036C731E51A380F8A14E30CE8AE9DFE60C7EF656B816A11022"
+      },
+      {
+        "path": "app/frontend/dist/assets/capture-w03lbmJP.png",
+        "bytes": 21119,
+        "sha256": "50936F54366EF82FC70A5EDFDA5028A8CD0ACBE6D25C888FE4079E45E149DAF6"
+      },
+      {
+        "path": "app/frontend/dist/assets/clear-samples-CkAbQvZQ.png",
+        "bytes": 25674,
+        "sha256": "601BF80DC4762DC48699D85347AFFDC60FE2E1C4E065D86B54F0F7552E08F087"
+      },
+      {
+        "path": "app/frontend/dist/assets/close-D2TYNkJi.png",
+        "bytes": 18790,
+        "sha256": "1470CDB3A549BF76C398D8C755E1541C3D1696A920E0DA58B622F79601A0440C"
+      },
+      {
+        "path": "app/frontend/dist/assets/conditions-BDEegpkW.png",
+        "bytes": 17328,
+        "sha256": "42FEFED80EC78E9615A0FEC0FE7304866CC451E268D6DAF51BA0C3B7BC46CB94"
+      },
+      {
+        "path": "app/frontend/dist/assets/crosshair-BL-3xDxI.png",
+        "bytes": 26121,
+        "sha256": "08D06E2223BCBFC508E2C1FA9ACA494C6C8D448F18AD12132ECA4B0554FBEF9F"
+      },
+      {
+        "path": "app/frontend/dist/assets/delete-line-CW5N8h6i.png",
+        "bytes": 30377,
+        "sha256": "DF2D12B8D0214456CC7094F622D77AF284DF82BCCA4CB3B07E608DE2576CA2EF"
+      },
+      {
+        "path": "app/frontend/dist/assets/devices-CY7za9Jx.png",
+        "bytes": 36060,
+        "sha256": "065BD924C6A9FBF2487A2B84AF666E51B88B302D961A54243FB0B8CCE40A2555"
+      },
+      {
+        "path": "app/frontend/dist/assets/dispersion-acquisition-Bbid2-R1.png",
+        "bytes": 19449,
+        "sha256": "F6839D84C242F119F9870C84FD8EAAF80057C1154C361EB168209E7DE25930AA"
+      },
+      {
+        "path": "app/frontend/dist/assets/dispersion-capture-DCHQvJN_.png",
+        "bytes": 88690,
+        "sha256": "A7C95842E59B0D492934A1F91BA08CFE2510EF7ED02F57353BCE898044BF0391"
+      },
+      {
+        "path": "app/frontend/dist/assets/dispersion-curve-CbSbYL2g.png",
+        "bytes": 31660,
+        "sha256": "692F0679C0AA730FB2570082EE9D0AC8EF38F50E87A38187ADAE6518809AC5D8"
+      },
+      {
+        "path": "app/frontend/dist/assets/dispersion-fit-DqfcHzM4.png",
+        "bytes": 126388,
+        "sha256": "7FF38E9C5400174E1171EB5270DD231AE785BC8A929EA4F2AB4ED45D66BBFB35"
+      },
+      {
+        "path": "app/frontend/dist/assets/dispersion-points-g6pxQNCy.png",
+        "bytes": 65808,
+        "sha256": "B563BFBD32E4E12EAFBBE88509570FF75A792822EEA771EC0769BD1421A134F3"
+      },
+      {
+        "path": "app/frontend/dist/assets/dispersion-setup-BGmo-V2P.png",
+        "bytes": 22158,
+        "sha256": "D0F5E1BF5E55551CEE82DCA561BA72015E422EFDE2838D8075F8376984F14192"
+      },
+      {
+        "path": "app/frontend/dist/assets/dispersion-view-CvHzmlpO.png",
+        "bytes": 56389,
+        "sha256": "763A3503DA670418DCA2942105FBC7DDE61402179205CB7F70B9FC0DDC862B3F"
+      },
+      {
+        "path": "app/frontend/dist/assets/evaporation-acquisition-aeZqVzin.png",
+        "bytes": 27634,
+        "sha256": "9AE3937DE782BBAE25BB4927DD0D1EF577986F099332180118CE8939EA095097"
+      },
+      {
+        "path": "app/frontend/dist/assets/evaporation-capture-DggOzl-0.png",
+        "bytes": 198378,
+        "sha256": "4B5310C791A116362F72BC5A45C78B52EFB7F08A19ADEE92FB8104E7F2B23DBB"
+      },
+      {
+        "path": "app/frontend/dist/assets/evaporation-curve-VMQBotGj.png",
+        "bytes": 13807,
+        "sha256": "5D3489BE964027578ED08E936A639C9FFEBCA38E44B9EBB2D68E4F3B206249E8"
+      },
+      {
+        "path": "app/frontend/dist/assets/evaporation-frames-DWtATifP.png",
+        "bytes": 14984,
+        "sha256": "A1CD907B04C347188800239576616E17DD044A6871A461FA2BE049537955E37D"
+      },
+      {
+        "path": "app/frontend/dist/assets/evaporation-setup-BBgmebDy.png",
+        "bytes": 24421,
+        "sha256": "63823E7D318436BF53DB5BFCC17773BEC56F69CFC2BEAED30D014D9105318F29"
+      },
+      {
+        "path": "app/frontend/dist/assets/evaporation-view-BqTdPNMF.png",
+        "bytes": 55409,
+        "sha256": "6022A4E886D6EEC00DE1BB86A8EECF7C947FE452F3165A26C9491FCDBCBDA9D3"
+      },
+      {
+        "path": "app/frontend/dist/assets/finish-Cghd76zV.png",
+        "bytes": 18672,
+        "sha256": "7194DBB722044A58C069C7FAB40CB017FFB39A61195F8E63029F38780C8446B4"
+      },
+      {
+        "path": "app/frontend/dist/assets/fit-curve-Cw5AtXEG.png",
+        "bytes": 15975,
+        "sha256": "A36B77D7253910AE1FF1AE01C1BAD8ADA4D83009DB926E4C14BFD150C16F692B"
+      },
+      {
+        "path": "app/frontend/dist/assets/fit-Wzj6K2ve.png",
+        "bytes": 30461,
+        "sha256": "F6B1E85F9D9A2364C594C24038DFD6DBA2EEB01EB35C6C2001F14AB9C852D2E4"
+      },
+      {
+        "path": "app/frontend/dist/assets/geospectrum-DeYAmNwg.png",
+        "bytes": 190181,
+        "sha256": "BFA7EEE5E7DFD47B065AFD20DAA4238EA721F62D19F1C1FFD2B124FA68693AE8"
+      },
+      {
+        "path": "app/frontend/dist/assets/help-CUsb6nOa.png",
+        "bytes": 35670,
+        "sha256": "D9862BED2F90BAF87DCA9DB7F63C5770950C12D8C84774E14293292FB003B96B"
+      },
+      {
+        "path": "app/frontend/dist/assets/home-DI0o8kzL.png",
+        "bytes": 122494,
+        "sha256": "0AD3E86DFDD1925581142AC9F93D682B9F06F846E648F8C2AE74BFF8254DF697"
+      },
+      {
+        "path": "app/frontend/dist/assets/import-methods-Dky31w4z.png",
+        "bytes": 26701,
+        "sha256": "0952B0B55087D54EF2A814B7BE0A87B425EEC952B6C8CCBCB71EA53CB8D59B3D"
+      },
+      {
+        "path": "app/frontend/dist/assets/import-results-DX-uQLnc.png",
+        "bytes": 36054,
+        "sha256": "AE6A885B7B2BCB6C4E7558F8C0580CCA842EF8E6588AD07EF3BE24A7FAF86758"
+      },
+      {
+        "path": "app/frontend/dist/assets/import-spectra-D4ybaQ4k.png",
+        "bytes": 38671,
+        "sha256": "20FF530558D192B2A3A7F241B57E7E5837A922BAE2484610E3032BDA181CE3CE"
+      },
+      {
+        "path": "app/frontend/dist/assets/index-BskcMxJ6.js",
+        "bytes": 983834,
+        "sha256": "8DD25F1A73092DB977A756EA3578109BFE68FA33641E54CBF6420CA30EB09339"
+      },
+      {
+        "path": "app/frontend/dist/assets/index-DOV3qd_G.css",
+        "bytes": 399078,
+        "sha256": "477166EF13E9026296599657D7B82A4C76E134A6CC687C6EC42FA99855B0C735"
+      },
+      {
+        "path": "app/frontend/dist/assets/input-samples-BTV8r9zm.png",
+        "bytes": 28994,
+        "sha256": "ACDD04D9C65EEDE5E68CB6D516AF1206E04BAEE9F6D3DAC1536368C13395663E"
+      },
+      {
+        "path": "app/frontend/dist/assets/insert-sample-BQv1U4XL.png",
+        "bytes": 30281,
+        "sha256": "BCE594244DA28F4C5C697CB62569D7D02C139523E2C75F3500674B2D812B5E3A"
+      },
+      {
+        "path": "app/frontend/dist/assets/line-correction-DW_AN8zL.png",
+        "bytes": 23282,
+        "sha256": "89710A6E0B06ED56D6897549013FEB4ED787F83A7222E2F2A51C69850A98B1FF"
+      },
+      {
+        "path": "app/frontend/dist/assets/lines-DxR3JNKI.png",
+        "bytes": 25573,
+        "sha256": "D737FF1FBF7A0CC2B3BBC108BE4EDC66C2409F058A6C532FC0489B3620D49958"
+      },
+      {
+        "path": "app/frontend/dist/assets/lock-B-436gQ2.png",
+        "bytes": 25153,
+        "sha256": "30D520A2EF41BE655C346A426776E1A1C7F4EF4BE5FC83378C27197D7EF0F74A"
+      },
+      {
+        "path": "app/frontend/dist/assets/maintenance-BtDYIdiB.png",
+        "bytes": 42647,
+        "sha256": "92C2ABEB140E6A17511FC536B5A2E65A61A455895D4B4072458FA4447E0AB4D3"
+      },
+      {
+        "path": "app/frontend/dist/assets/maintenance-fANNBCKJ.png",
+        "bytes": 28354,
+        "sha256": "9DD26442E6583EE8F2903EB9A04C500053CC780B85E70C2E8026441E5F55F7CD"
+      },
+      {
+        "path": "app/frontend/dist/assets/measure-C4CXAZY1.png",
+        "bytes": 33942,
+        "sha256": "E70378AF5F783E4659CF7CC6F57A5B77F0DBE03CAC4BC533A3CC158D5F95FC3F"
+      },
+      {
+        "path": "app/frontend/dist/assets/mercury-GOdWOyJ8.png",
+        "bytes": 24775,
+        "sha256": "E3AEB8DD7252F9A9AEB4E4372FB604AA406F86024A95079DFE7F244DC0E30AA7"
+      },
+      {
+        "path": "app/frontend/dist/assets/method-geometry-B6EED0La.png",
+        "bytes": 16138,
+        "sha256": "7FBEA81D0B94D92B3142BA22AA6E516D8693203DB8D42A548F6414B9395C50BC"
+      },
+      {
+        "path": "app/frontend/dist/assets/method-parameters-CZOtyZwI.png",
+        "bytes": 15247,
+        "sha256": "591F79F7D816A27606FF5362328E4D009EE4B7A1128FB4231A012AD295A80DC0"
+      },
+      {
+        "path": "app/frontend/dist/assets/method-quality-CGRXFrSD.png",
+        "bytes": 12492,
+        "sha256": "A40BCFBB431FF4F9F187737238B08D43EA0A5B8AE1B003166723D15D492C49C4"
+      },
+      {
+        "path": "app/frontend/dist/assets/multi-view-B3lg3PZc.png",
+        "bytes": 35160,
+        "sha256": "9CE0751C61422F7431FB9E49E48F54A6A88F78FA3107967CA64939FCA3C86813"
+      },
+      {
+        "path": "app/frontend/dist/assets/new-method-CUbVvQ3S.png",
+        "bytes": 16524,
+        "sha256": "0EE6469E2EB48B0312D598AE1154A3EEA524960D79BD5E6D5BED0E22FCA2C0B7"
+      },
+      {
+        "path": "app/frontend/dist/assets/new-method-Ip_akEWQ.png",
+        "bytes": 8050,
+        "sha256": "6E4015D84CD2DF4E494375F5A875516DD05AF743439435ECDB93475EC7A64777"
+      },
+      {
+        "path": "app/frontend/dist/assets/next-band-CYJqH7R6.png",
+        "bytes": 31480,
+        "sha256": "3D8B36B71A62015CA3FC66BB65495FD44C5F3D0C3D346D7885A6123416081E40"
+      },
+      {
+        "path": "app/frontend/dist/assets/next-ccd-DEirpvBx.png",
+        "bytes": 33201,
+        "sha256": "7D19EA4EC5F6CD7D26D9A9835FD326F38C11E128D953CB4CFCDF5F418002F92B"
+      },
+      {
+        "path": "app/frontend/dist/assets/open-method-C3eH_j55.png",
+        "bytes": 30781,
+        "sha256": "0DC2D02717E662F0BB66583E211278950118A9054EF12FE6016E3AFB31B7CD7D"
+      },
+      {
+        "path": "app/frontend/dist/assets/open-method-ZeSzIJeo.png",
+        "bytes": 17334,
+        "sha256": "7FA08D8BA4D12B521F0F9D12D84C2C0E4AB1DD03C4A306BCC593EB8086C0D4E8"
+      },
+      {
+        "path": "app/frontend/dist/assets/pan-B4SZGs_w.png",
+        "bytes": 25201,
+        "sha256": "34B53AAD106AFB199B4B105C718138E3917A7D6FD2FACE3643EF610DFEBBA6A1"
+      },
+      {
+        "path": "app/frontend/dist/assets/pause-KoW1Mh03.png",
+        "bytes": 30448,
+        "sha256": "9FACFEE3645CEE1199BD452CE46084C1A009ADE97CB5501940EB55F9EF942B8E"
+      },
+      {
+        "path": "app/frontend/dist/assets/preheat-B9qrfsl0.png",
+        "bytes": 34073,
+        "sha256": "44D4A7728AFA8F3DC821FCF4069F53BA2891C855ADAF4BF4E62D967C2EE5BFA5"
+      },
+      {
+        "path": "app/frontend/dist/assets/previous-band-Bdwgnd3q.png",
+        "bytes": 30445,
+        "sha256": "ADE09EACDA1FF2FB03DACBAF8885945C0643BF96623BED458F71BE2D84CFED94"
+      },
+      {
+        "path": "app/frontend/dist/assets/previous-ccd-DKNxSk_m.png",
+        "bytes": 32846,
+        "sha256": "20544DABDC872ABC874BD18BE1520D60ED0795A9F193497B48D89BB08797CB1D"
+      },
+      {
+        "path": "app/frontend/dist/assets/print-B8fUEQ_B.png",
+        "bytes": 27682,
+        "sha256": "2BCB67854E0585E07770CA90C5D2FDE3D3D26F659DD467C35BFD50EF327DE10C"
+      },
+      {
+        "path": "app/frontend/dist/assets/print-CJfr_s68.png",
+        "bytes": 29632,
+        "sha256": "C4998A49387BE1BAEBDF14D178B3FC3218AD24731B20B15E9072F6144E7D4E10"
+      },
+      {
+        "path": "app/frontend/dist/assets/print-preview-Dk5IrS5o.png",
+        "bytes": 50560,
+        "sha256": "BC4B528E9FB54B65F788581FB15B61E90388DEB56DE54DFB23976AFB8394A0A2"
+      },
+      {
+        "path": "app/frontend/dist/assets/print-settings-l1HA5fHR.png",
+        "bytes": 26919,
+        "sha256": "7AADE68FCACD326154FA16A158BA1EB279746568EB35C34452DB1F754D4F6B37"
+      },
+      {
+        "path": "app/frontend/dist/assets/profiling-BdKpwkU5.js",
+        "bytes": 197137,
+        "sha256": "7677D70CE093CB4724494FA2B74CF15E44C605648212F9EAD8CF5AF6E446C78F"
+      },
+      {
+        "path": "app/frontend/dist/assets/recalculate-DBsEOhtx.png",
+        "bytes": 35111,
+        "sha256": "49EAD419E0AC2F4BDFE3DD24A5B6FBBD57B97BE4D7D6C90C573445E15F5565D9"
+      },
+      {
+        "path": "app/frontend/dist/assets/record-lock-LRO5R9er.png",
+        "bytes": 30541,
+        "sha256": "FECAD85FA2859399C81337B557A49D8546331EEC490FCC82B3012594FA042AE3"
+      },
+      {
+        "path": "app/frontend/dist/assets/record-unlock-ZtYgR1uB.png",
+        "bytes": 25971,
+        "sha256": "C983B18CAF31D6A19D0509C52C2D6CFB4FA1F159A8E7B0E9DCCB28599D41E493"
+      },
+      {
+        "path": "app/frontend/dist/assets/reference-correction-CgpqTsLR.png",
+        "bytes": 33172,
+        "sha256": "9B041F7ABF95CB95068BE5677B58DB1D1FC2590813DF72CB6F874E7EAFA001B9"
+      },
+      {
+        "path": "app/frontend/dist/assets/reset-y-iOyXGhY-.png",
+        "bytes": 37895,
+        "sha256": "20363A304422615047ECE43F3BAD4DE6895BA4A0D37FF6D3C0716E50103169B5"
+      },
+      {
+        "path": "app/frontend/dist/assets/rotation-BsdUTqVs.png",
+        "bytes": 47644,
+        "sha256": "5BEE078B7F675D0054142A2D1BF00958E369DAE40E477E5FB191419F3304F032"
+      },
+      {
+        "path": "app/frontend/dist/assets/sample-capture-Xg8Rd8vK.png",
+        "bytes": 90812,
+        "sha256": "D936F357F57F8789315F6EBE9871D042619172C394168038953F9C8A8D87336F"
+      },
+      {
+        "path": "app/frontend/dist/assets/sample-input-BCGM1Ji2.png",
+        "bytes": 34533,
+        "sha256": "9EC3B23F26346BD1B0C3D1C1FB745CEC3E8D49E96BDCA7C568E62E05310BEEAC"
+      },
+      {
+        "path": "app/frontend/dist/assets/sample-input-DTDWI7lY.png",
+        "bytes": 34060,
+        "sha256": "F96EE1785321723E5E159008AD1C4EA8BDE05FFE62C68DB7139727F8D13C907B"
+      },
+      {
+        "path": "app/frontend/dist/assets/sample-list-input-CBIgdAeM.png",
+        "bytes": 31326,
+        "sha256": "59CFC24EF71F29BEC9FD92AA3801FA8DC754A386F8BE33202E9FC2BEC4EE9654"
+      },
+      {
+        "path": "app/frontend/dist/assets/sample-numbers-B1y2X0pX.png",
+        "bytes": 16266,
+        "sha256": "E6770A1CB71105EE755439B1ECE4D1F4A15910D5D60480D2EDED3D28C6AB7104"
+      },
+      {
+        "path": "app/frontend/dist/assets/sample-setup-CMrHONOC.png",
+        "bytes": 18070,
+        "sha256": "61879A1A7734119EAA07B8B1EFAED6CCF46A7981961E86AF209DC38DCA5D9BE1"
+      },
+      {
+        "path": "app/frontend/dist/assets/samples-DCfIqtZV.png",
+        "bytes": 31548,
+        "sha256": "6434860F65579EBC23C194630E480BF4BD156FEDC58A90982AE86C0E8868A96D"
+      },
+      {
+        "path": "app/frontend/dist/assets/save-as-DTKEwEAv.png",
+        "bytes": 9302,
+        "sha256": "4ECEFD0BC2185C1DF88CF8A9E74E1A1484DEBE081EE97485CE809D2BE2D6867D"
+      },
+      {
+        "path": "app/frontend/dist/assets/save-as-mirzAGER.png",
+        "bytes": 30508,
+        "sha256": "94B073717B47A4FC8F6C03885E6E089D04C7CFB09B2BE6410EACCB4DA42405E0"
+      },
+      {
+        "path": "app/frontend/dist/assets/scale-1-D1tGims7.png",
+        "bytes": 34995,
+        "sha256": "6CDADD84C1F48E5B64C5A24C3532BD3C9B89C7B9DC838C7C38D2D4DBBB138906"
+      },
+      {
+        "path": "app/frontend/dist/assets/scale-10-WC7YMx3H.png",
+        "bytes": 36323,
+        "sha256": "EFD2837421E42426D1D392B94E960CDAA9CE20C02F76796468CE698A1AF2A0FD"
+      },
+      {
+        "path": "app/frontend/dist/assets/scale-4-C6MOKhBP.png",
+        "bytes": 34622,
+        "sha256": "D48A72ACDB465A532E1B3EE6B95ABEF435F84671D82C0A0BF10682C58B5F308E"
+      },
+      {
+        "path": "app/frontend/dist/assets/select-ccd-CV8jNDSG.png",
+        "bytes": 31277,
+        "sha256": "5ADF3C693B91C93F83C6F2D9C7FA21335B167590BECBC561479EE160D066C9A4"
+      },
+      {
+        "path": "app/frontend/dist/assets/settings-Cr3KuElr.png",
+        "bytes": 10810,
+        "sha256": "40F87898688788C743C13C8BF7F46656F65226A0C07A5F36A58B1231C0DCF091"
+      },
+      {
+        "path": "app/frontend/dist/assets/spectra-mUo0YoK7.png",
+        "bytes": 33230,
+        "sha256": "94FD81D80732E7157697BCB7290E3A86AEE45B138C074C604ABD040E93AD2B5B"
+      },
+      {
+        "path": "app/frontend/dist/assets/spectral-lines-r73acarf.png",
+        "bytes": 13973,
+        "sha256": "D8EC9AE4D0CA02FDB4972CC227D28ABFB3B8541BA642A9EF9BCC6128DE5EE31C"
+      },
+      {
+        "path": "app/frontend/dist/assets/spectrum-multi-BMM65wOf.png",
+        "bytes": 69347,
+        "sha256": "81656BEB3F7AD8A47077F48957B5043E288B6466FEA67CC7ACCC8FC32020B757"
+      },
+      {
+        "path": "app/frontend/dist/assets/spectrum-single-DDorEEhz.png",
+        "bytes": 58160,
+        "sha256": "FC6A71F5163BEF6E94285E94802F1D984DCD044CFF75C081D418C3C7943D5506"
+      },
+      {
+        "path": "app/frontend/dist/assets/standard-curve-Dl0xnEG4.png",
+        "bytes": 62053,
+        "sha256": "F44639D4D6BD9EA68642335EE43D9C7210FEBFC962FAABD2513BE598A670E75C"
+      },
+      {
+        "path": "app/frontend/dist/assets/stop-BHhpQ8HQ.png",
+        "bytes": 27840,
+        "sha256": "70B6B1767502C0EE820D462209293E94836580E262D82A50677C898158E589AC"
+      },
+      {
+        "path": "app/frontend/dist/assets/tools-CSnO1N2O.png",
+        "bytes": 41235,
+        "sha256": "9C12C9827C44B57E471855733D5ADB835EF4B304193A81D27794768649D5F96D"
+      },
+      {
+        "path": "app/frontend/dist/assets/users-COq8_tJ6.png",
+        "bytes": 32316,
+        "sha256": "9660C110456D820162AB650ED755F643ADD2BC33EC0A605B1E14E6B2EDD8AF09"
+      },
+      {
+        "path": "app/frontend/dist/assets/workspace-CCEleiso.png",
+        "bytes": 29414,
+        "sha256": "062BC5DFF60841ACD2FEC01C222A8B31D0788EC7B65E801AB02892A9770FD8CE"
+      },
+      {
+        "path": "app/frontend/dist/assets/zoom-x-in-BqsF6GZa.png",
+        "bytes": 32380,
+        "sha256": "456E0A2430B664CCE599FBFA307711151BC5CF8AA285BB441EB56E567BBCCF8E"
+      },
+      {
+        "path": "app/frontend/dist/assets/zoom-x-out-iRc7WF7w.png",
+        "bytes": 31674,
+        "sha256": "F7670C595F37BAE4B8124F10EEDE8FB56D582D39E995AB1D528FEC679C54A542"
+      },
+      {
+        "path": "app/frontend/dist/assets/zoom-y-in-BpQ81mbu.png",
+        "bytes": 32710,
+        "sha256": "B78668B6B9184F1F48887C1AAACFA97EBF35FDDDE7F0A330AA74DDFD0B8BACAE"
+      },
+      {
+        "path": "app/frontend/dist/assets/zoom-y-out-DlxuIpX2.png",
+        "bytes": 32646,
+        "sha256": "D05CE5DFD7A10E6F35A665890189F4BC482264C512C76DE86208AF5A4788AFD5"
+      },
+      {
+        "path": "app/frontend/dist/index.html",
+        "bytes": 530,
+        "sha256": "4F320A487BD6020A350E3D1A1432B332289F6DAABAD8E9CA90EB3D24217AC0AE"
+      }
+    ],
+    "module_manifest": {
+      "path": "app/manifest.generated.json",
+      "bytes": 34477,
+      "sha256": "51FD5D4D198FEE771D35BEA5A25BAD46131433B7338087861E090E7923065077"
+    }
+  },
+  "installers": [
+    {
+      "path": "app/src-tauri/target/release/bundle/nsis/GeoSpectrum_0.1.1_x64-setup.exe",
+      "bytes": 366515834,
+      "sha256": "F69AF0E96753F858C75D3A66B5BC681416E1FE7C423E52B43E36540360E4B248",
+      "authenticode": {
+        "status": "NotSigned",
+        "subject": ""
+      }
+    }
+  ],
+  "release_gates": {
+    "clean_windows_10_vm": "pending_external",
+    "clean_windows_11_vm": "pending_external",
+    "code_signing_certificate": "missing_external",
+    "real_turntable_hardware": "deferred_external",
+    "real_mercury_lamp_hardware": "deferred_external"
+  },
+  "software_acceptance": {
+    "S00": "passed",
+    "S01": "deferred_external",
+    "S02": "passed",
+    "S03": "passed",
+    "S04": "passed",
+    "S05": "passed",
+    "S06": "passed",
+    "S07": "passed",
+    "S08": "passed",
+    "S09": "passed",
+    "S10": "passed",
+    "S11": "passed",
+    "S12": "passed",
+    "S13": "passed",
+    "S14": "deferred_external",
+    "S15": "deferred_external",
+    "S16": "passed",
+    "S17": "passed",
+    "S18": "passed",
+    "S19": "passed",
+    "S20": "passed"
+  },
+  "software_acceptance_gate": "passed",
+  "excluded": [
+    "app/.local",
+    "tests",
+    "test output",
+    "cache",
+    "debug files",
+    "node_modules",
+    "src-tauri/target intermediates"
+  ]
+}

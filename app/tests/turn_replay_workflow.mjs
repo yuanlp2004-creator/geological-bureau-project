@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme, openMethodLines } from './contract_browser_support.mjs'
 import { openViewerFiles } from './legacy_desk_test_support.mjs'
 
 // This workflow creates records only in the browser runner's temporary simulator database.
@@ -85,7 +85,8 @@ export async function checkTurnReplay(page, checks, output) {
   const sampleId = 'sample:' + state.samples[0].id
   await page.reload()
   await navigate(page, 'analysis-tests', '样品摄谱', '[data-testid="sample-acquisition-page"]')
-  await page.locator('[data-task-id="' + task.id + '"] .task-view').click()
+  await page.locator('[data-task-id="' + task.id + '"]').getByRole('button', { name: '打开工作台', exact: true }).click()
+  await page.getByRole('button', { name: '查看谱图', exact: true }).click()
   const viewer = page.getByTestId('spectrum-viewer-page')
   const picker = viewer.getByLabel('选择CCD', { exact: true })
   await picker.locator('option').nth(1).waitFor({ state: 'attached' })
@@ -114,14 +115,13 @@ export async function checkTurnReplay(page, checks, output) {
   assert.equal(await picker.inputValue(), String(options.findIndex(text => text.includes('17°'))))
   checks.push('按角度检索命中同一 CCD 上的另一条谱带')
 
-  await navigate(page, 'methods', '分析谱线', '[data-testid="methods-page"]')
-  await field('选择编辑方法').selectOption(String(method.id))
-  await host.locator('.spectral-list-surface').getByRole('button', { name: '添加谱线', exact: true }).click()
+  await openMethodLines(page, method.id)
+  await host.getByRole('button', { name: '增加谱线', exact: true }).click()
   const editor = host.locator('.spectral-editor-surface')
   const wave = editor.locator('label.field').filter({ has: page.getByText('理论波长 (nm)', { exact: true }) }).locator('input')
   await wave.fill('255')
   await wave.blur()
-  const create = editor.getByRole('button', { name: '添加谱线', exact: true })
+  const create = page.locator('.spectral-actions').getByRole('button', { name: '确定', exact: true })
   assert.ok(await create.isDisabled())
   await editor.getByLabel('新增谱线归属转角').selectOption('17')
   await editor.locator('.detectability-card.detectable').filter({ hasText: '(17°)' }).waitFor()

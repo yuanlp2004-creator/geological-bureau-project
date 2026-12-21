@@ -3,8 +3,10 @@ import base64
 import hashlib
 import math
 import struct
+from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from ..legacy_migration import LegacyMigrationError
 from .values import FLOAT_BLOB_FIELDS, SUPPORTED_FORMATS, WORD_BLOB_FIELDS
 
@@ -26,17 +28,29 @@ class SpectrumParser:
         return hashlib.sha256(raw).hexdigest()
 
     @classmethod
-    def _blob(cls, value: Any, field: str, *, required: bool = True) -> tuple[bytes | None, dict[str, Any] | None]:
+    def _blob(
+        cls, value: Any, field: str, *, required: bool = True, packed: BinaryIO | None = None
+    ) -> tuple[bytes | None, dict[str, Any] | None]:
         if value is None and not required:
             return None, None
-        if not isinstance(value, dict) or value.get("kind") not in {"blob", "blob_file"}:
+        if not isinstance(value, dict) or value.get("kind") not in {"blob", "blob_file", "blob_slice"}:
             raise LegacyMigrationError("spectrum_blob_missing", f"{field} 不是有效的旧版 BLOB")
         try:
-            if value.get("kind") == "blob_file":
+            if value.get("kind") == "blob_slice":
+                offset, length = value["offset"], value["byte_length"]
+                if type(offset) is not int or type(length) is not int or min(offset, length) < 0:
+                    raise ValueError("invalid BLOB range")
+                if packed is not None and packed.name != value["path"]:
+                    raise ValueError("unexpected BLOB file")
+                with (nullcontext(packed) if packed else Path(value["path"]).open("rb")) as stream:
+                    if stream.tell() != offset:
+                        stream.seek(offset)
+                    raw = stream.read(length)
+            elif value.get("kind") == "blob_file":
                 raw = Path(str(value["path"])).read_bytes()
             else:
                 raw = base64.b64decode(str(value["base64"]), validate=True)
-        except (KeyError, OSError, ValueError, TypeError) as exc:
+        except (KeyError, OSError, OverflowError, ValueError, TypeError) as exc:
             raise LegacyMigrationError("spectrum_blob_base64_invalid", f"{field} 的 BLOB 编码无效") from exc
         digest = cls._sha256(raw)
         if int(value.get("byte_length", -1)) != len(raw) or value.get("sha256") != digest:
@@ -47,6 +61,8 @@ class SpectrumParser:
     def _field(row: dict[str, Any], *names: str, default: Any = None) -> Any:
         if not isinstance(row, dict):
             return default
+        if names and names[0] in row:
+            return row[names[0]]
         exact = {str(key): value for key, value in row.items()}
         folded = {str(key).casefold(): value for key, value in row.items()}
         for name in names:
@@ -73,6 +89,8 @@ class SpectrumParser:
             raise LegacyMigrationError(
                 "spectrum_tables_missing", "旧谱文件缺少 LAYOUT 表", details={"tables": sorted(result)}
             )
+        if not result["LAYOUT"]:
+            raise LegacyMigrationError("spectrum_layout_invalid", "旧谱文件的 LAYOUT 表为空")
         return result
 
     @classmethod
@@ -214,32 +232,23 @@ class SpectrumParser:
         return result
 
     @classmethod
-    def _normalize(cls, access: dict[str, Any], fmt: str) -> dict[str, Any]:
-        tables = cls._tables(access)
-        layout = cls._layout(tables["LAYOUT"][0])
-        ignition, ignition_present = cls._ignition(tables)
+    def _iter_records(
+        cls, tables: dict[str, list[dict[str, Any]]], fmt: str, layout: dict[str, Any], ignition: dict[str, Any],
+        *, packed: BinaryIO | None = None,
+    ) -> Iterator[dict[str, Any]]:
         expected_mean = layout["ccd_count"] * layout["points_per_ccd"]
         expected_cycle = ignition["burn_count"] * expected_mean
         expected_dark = ignition["dark_count"] * expected_mean
-        records: list[dict[str, Any]] = []
-        issues: list[dict[str, Any]] = []
-        if not ignition_present and fmt in {"cmt", "edt", "wdt"}:
-            issues.append(
-                {
-                    "level": "warning",
-                    "code": "spectrum_ignition_missing",
-                    "message": "文件缺少 MTD_BURN，已保留缺失状态",
-                }
-            )
         for index, row in enumerate(tables["CCD_BAND"]):
             mean_blob, mean_evidence = cls._blob(
-                cls._field(row, "CcdAvgs"), f"CCD_BAND[{index}].CcdAvgs", required=fmt in {"cdt"}
+                cls._field(row, "CcdAvgs"), f"CCD_BAND[{index}].CcdAvgs", required=fmt == "cdt", packed=packed
             )
             burn_blob, burn_evidence = cls._blob(
-                cls._field(row, "BurnAdcs"), f"CCD_BAND[{index}].BurnAdcs", required=fmt in {"cmt", "edt", "wdt"}
+                cls._field(row, "BurnAdcs"), f"CCD_BAND[{index}].BurnAdcs", required=fmt in {"cmt", "edt", "wdt"},
+                packed=packed,
             )
             dark_blob, dark_evidence = cls._blob(
-                cls._field(row, "DarkAdcs"), f"CCD_BAND[{index}].DarkAdcs", required=False
+                cls._field(row, "DarkAdcs"), f"CCD_BAND[{index}].DarkAdcs", required=False, packed=packed
             )
             if (
                 fmt in {"cmt", "edt", "wdt"}
@@ -260,56 +269,70 @@ class SpectrumParser:
                 )
             if fmt in {"cmt", "edt", "wdt"} and ignition["dark_count"] > 0 and dark_blob is None:
                 raise LegacyMigrationError("spectrum_blob_missing", f"CCD_BAND[{index}].DarkAdcs 缺失")
-            records.append(
-                {
-                    "record_index": index,
-                    "band_id": int(cls._number(cls._field(row, "BandId"), integer=True, default=index + 1)),
-                    "sample_no": int(cls._number(cls._field(row, "SampNo"), integer=True, default=0)),
-                    "sample_name": str(cls._field(row, "SampName", default="") or ""),
-                    "band_name": str(cls._field(row, "BandName", "LongName", default="") or ""),
-                    "long_name": str(cls._field(row, "LongName", default="") or ""),
-                    "measure_time": cls._field(row, "MeasureTime"),
-                    "real_ref_step": float(cls._number(cls._field(row, "RealRefStep"), default=0.0)),
-                    "layout": layout,
-                    "ignition": ignition,
-                    "bad_frame_indices": cls._bad_frames(row),
-                    "mean_blob": mean_blob,
-                    "burn_adcs_blob": burn_blob,
-                    "dark_adcs_blob": dark_blob,
-                    "mean_sha256": mean_evidence["sha256"] if mean_evidence else None,
-                    "burn_sha256": burn_evidence["sha256"] if burn_evidence else None,
-                    "dark_sha256": dark_evidence["sha256"] if dark_evidence else None,
-                    "sampled_values": {
-                        "mean": cls._samples(mean_blob, fmt=fmt, count=expected_mean, kind="float32")
-                        if mean_blob is not None
-                        else None,
-                        "burn": cls._samples(burn_blob, fmt=fmt, count=expected_cycle, kind="uint16")
-                        if burn_blob is not None
-                        else None,
-                        "dark": cls._samples(dark_blob, fmt=fmt, count=expected_dark, kind="uint16")
-                        if dark_blob is not None
-                        else None,
-                    },
-                    "details": {
-                        "source_fields": sorted(
-                            str(key) for key in row if str(key) not in FLOAT_BLOB_FIELDS.union(WORD_BLOB_FIELDS)
-                        ),
-                        "array_order": "ccd-major, point-minor; cycle-major for raw frames",
-                        "angle_deg": (
-                            float(
-                                cls._number(
-                                    cls._field(row, "AngleDeg", "Angle", "TurnAngle", "RotationAngle"), default=0.0
-                                )
+            yield {
+                "record_index": index,
+                "band_id": int(cls._number(cls._field(row, "BandId"), integer=True, default=index + 1)),
+                "sample_no": int(cls._number(cls._field(row, "SampNo"), integer=True, default=0)),
+                "sample_name": str(cls._field(row, "SampName", default="") or ""),
+                "band_name": str(cls._field(row, "BandName", "LongName", default="") or ""),
+                "long_name": str(cls._field(row, "LongName", default="") or ""),
+                "measure_time": cls._field(row, "MeasureTime"),
+                "real_ref_step": float(cls._number(cls._field(row, "RealRefStep"), default=0.0)),
+                "layout": layout,
+                "ignition": ignition,
+                "bad_frame_indices": cls._bad_frames(row),
+                "mean_blob": mean_blob,
+                "burn_adcs_blob": burn_blob,
+                "dark_adcs_blob": dark_blob,
+                "mean_sha256": mean_evidence["sha256"] if mean_evidence else None,
+                "burn_sha256": burn_evidence["sha256"] if burn_evidence else None,
+                "dark_sha256": dark_evidence["sha256"] if dark_evidence else None,
+                "sampled_values": {
+                    "mean": cls._samples(mean_blob, fmt=fmt, count=expected_mean, kind="float32")
+                    if mean_blob is not None
+                    else None,
+                    "burn": cls._samples(burn_blob, fmt=fmt, count=expected_cycle, kind="uint16")
+                    if burn_blob is not None
+                    else None,
+                    "dark": cls._samples(dark_blob, fmt=fmt, count=expected_dark, kind="uint16")
+                    if dark_blob is not None
+                    else None,
+                },
+                "details": {
+                    "source_fields": sorted(
+                        str(key) for key in row if str(key) not in FLOAT_BLOB_FIELDS.union(WORD_BLOB_FIELDS)
+                    ),
+                    "array_order": "ccd-major, point-minor; cycle-major for raw frames",
+                    "angle_deg": (
+                        float(
+                            cls._number(
+                                cls._field(row, "AngleDeg", "Angle", "TurnAngle", "RotationAngle"), default=0.0
                             )
-                            if cls._field(row, "AngleDeg", "Angle", "TurnAngle", "RotationAngle") is not None
-                            else None
-                        ),
-                    },
+                        )
+                        if cls._field(row, "AngleDeg", "Angle", "TurnAngle", "RotationAngle") is not None
+                        else None
+                    ),
+                },
+            }
+
+    @staticmethod
+    def _issues(fmt: str, ignition_present: bool, record_count: int) -> list[dict[str, Any]]:
+        issues: list[dict[str, Any]] = []
+        if not ignition_present and fmt in {"cmt", "edt", "wdt"}:
+            issues.append(
+                {
+                    "level": "warning",
+                    "code": "spectrum_ignition_missing",
+                    "message": "文件缺少 MTD_BURN，已保留缺失状态",
                 }
             )
-        if not records:
+        if not record_count:
             issues.append({"level": "warning", "code": "spectrum_no_records", "message": "CCD_BAND 表没有记录"})
-        checks = {
+        return issues
+
+    @staticmethod
+    def _checks(fmt: str) -> dict[str, bool]:
+        return {
             "format_supported": fmt in SUPPORTED_FORMATS,
             "required_tables_present": True,
             "record_shapes_valid": True,
@@ -319,6 +342,15 @@ class SpectrumParser:
             "bad_frames_marked_without_replacement": True,
             "hashes_verified": True,
         }
+
+    @classmethod
+    def _normalize(cls, access: dict[str, Any], fmt: str) -> dict[str, Any]:
+        tables = cls._tables(access)
+        layout = cls._layout(tables["LAYOUT"][0])
+        ignition, ignition_present = cls._ignition(tables)
+        records = list(cls._iter_records(tables, fmt, layout, ignition))
+        issues = cls._issues(fmt, ignition_present, len(records))
+        checks = cls._checks(fmt)
         public_records = [{key: value for key, value in item.items() if not key.endswith("_blob")} for item in records]
         return {
             "format": fmt,

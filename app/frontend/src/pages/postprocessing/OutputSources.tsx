@@ -11,7 +11,7 @@ export type OutputSource = { id: string; name: string; record_count: number; cre
   | { kind: 'analysis'; record_id: number; method_name: string; method_version: number }
   | { kind: 'dat' | 'pdt'; record_id: number; source_sha256: string }
   | { kind: 'cmt'; burn_count: number; source_sha256: string }
-  | { kind: 'sample'; burn_count: number }
+  | { kind: 'sample'; burn_count: number; method_bound?: boolean; collection_position?: number; replaced?: boolean }
 )
 type Options = {
   sources: OutputSource[]
@@ -85,8 +85,12 @@ function describe(item: OutputSource) {
   if (item.kind === 'analysis') {
     return `${item.name || '分析 ' + item.id}（分析批次，${item.record_count} 条） · ${item.method_name} v${item.method_version}`
   }
-  const kind = item.kind === 'sample' ? '样品摄谱' : item.kind.toUpperCase()
-  return `${item.name}（${kind}，${item.record_count} 条）`
+  if (item.kind === 'sample') {
+    if (item.id.startsWith('prepared:')) return `${item.name}（预备摄谱，整批 ${item.record_count} 条）`
+    const position = item.replaced ? '已替换的历史记录，' : item.collection_position ? `预备摄谱第 ${item.collection_position} 条，` : ''
+    return `${item.name}（${position}样品摄谱 #${item.id.slice(5)}，${item.record_count} 条）`
+  }
+  return `${item.name}（${item.kind.toUpperCase()}，${item.record_count} 条）`
 }
 
 export function OutputSourceSelect({ catalog, disabled, value, field, onChoose }: CommonProps & {

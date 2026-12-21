@@ -51,8 +51,6 @@ export type AnalysisPageSnapshot = {
     sampleIds: readonly number[]
     name: string
     profile: 'legacy_2_0_2' | 'modern_v1' | null
-    slowMode: boolean
-    timeout: number
     legacy: boolean
     legacyIds: readonly number[]
     legacyMethod: number | null

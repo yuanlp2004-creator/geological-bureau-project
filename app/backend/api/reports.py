@@ -32,11 +32,16 @@ def list_report_templates(
 @router.get("/api/v1/reports", tags=["reports"])
 def list_reports(
     limit: int = Query(default=50, ge=1, le=200),
+    before_id: int | None = Query(default=None, ge=1),
+    report_number: str | None = Query(default=None, max_length=100),
+    single_run_id: int | None = Query(default=None, ge=1),
     _: Session = Depends(require_permission("reports.read")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> list[dict[str, Any]]:
-    return runtime.reports_service().list(limit)
+    return runtime.reports_service().list(
+        limit, before_id=before_id, report_number=report_number, single_run_id=single_run_id
+    )
 
 
 @router.get("/api/v1/reports/printers", tags=["reports"])

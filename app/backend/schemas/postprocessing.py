@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class FullTimeExportRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
-    source_id: str = Field(pattern=r'^(?:raw:[0-9a-f]{64}|task:[1-9][0-9]*)$')
+    source_id: str = Field(pattern=r'^(?:raw:[0-9a-f]{64}|task:[1-9][0-9]*|prepared:[A-Za-z0-9_-]{1,80}:[1-9][0-9]*)$')
     start_frame: int = Field(ge=1)
     end_frame: int = Field(ge=1)
     method_version_id: int | None = Field(default=None, ge=1)

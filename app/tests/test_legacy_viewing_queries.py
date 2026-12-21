@@ -46,6 +46,43 @@ def test_file_directory_keeps_the_spectrum_read_permission(tmp_path):
         assert client.get('/api/v1/spectra/files').status_code==401
 
 
+def test_catalog_reads_details_only_for_the_page_and_preserves_empty_buffers(tmp_path, monkeypatch):
+    from backend.modules.spectra import catalog
+    from tests.test_s10_spectrum_viewer import seed_database
+
+    database = seed_database(tmp_path / 'catalog-page.sqlite3')
+    with database.write() as db:
+        template = dict(db.execute('SELECT * FROM spectrum_bands WHERE id=1').fetchone())
+        template.pop('id')
+        for i in range(9):
+            # A zero-length BLOB is present. A NULL buffer is not.
+            buffers = (None, b'', b'\x01\x02')
+            row = template | dict(source_sha256='test-page', record_index=i,
+                                  details_json=json.dumps({'angle_deg': i}),
+                                  mean_blob=buffers[i % 3], burn_adcs_blob=buffers[(i+1) % 3],
+                                  dark_adcs_blob=buffers[(i+2) % 3])
+            db.execute(f"INSERT INTO spectrum_bands({','.join(row)}) VALUES ({','.join('?' for _ in row)})",
+                       tuple(row.values()))
+    observed = []
+    finite = catalog._finite
+
+    def project_angle(value):
+        observed.append(value)
+        return finite(value)
+
+    monkeypatch.setattr(catalog, '_finite', project_angle)
+    viewer = SpectrumViewerService(database)
+    page = viewer.list(group='raw:test-page', limit=3, offset=3)
+    assert [row['record_index'] for row in page] == [5, 4, 3]
+    assert sorted(observed) == [3, 4, 5]
+    assert [row['available'] for row in page] == [
+        {'mean': True, 'burn': False, 'dark': True},
+        {'mean': True, 'burn': True, 'dark': False},
+        {'mean': False, 'burn': True, 'dark': True},
+    ]
+    assert [row['record_index'] for row in viewer.list(group='raw:test-page', angle_deg=2, limit=1)] == [2]
+
+
 def test_catalog_preserves_same_id_order_and_projects_result_summaries_only(tmp_path, monkeypatch):
     from backend.db import utc_now
     from backend.modules.dispersion import DispersionService

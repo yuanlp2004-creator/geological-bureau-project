@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 from ...db import utc_now
 from .errors import MethodDomainError
-from .lines import MAX_LINE_COUNT, REFERENCE_BASELINE_ID, STANDARD_VALUE_TOLERANCE, canonical_lines
+from .line_validation import detect_wavelength
+from .lines import MAX_LINE_COUNT, REFERENCE_BASELINE_ID, STANDARD_VALUE_TOLERANCE, canonical_lines, exposure_interval
 from .units import UNIT_POWERS, unit_scale
 from .values import _json
 
@@ -55,6 +56,8 @@ class MethodLineEditor:
     ) -> dict[str, Any]:
         """创建方法版本、更新时间和谱线审计，按原顺序返回方法视图。"""
         db, methods = self._connection, self._methods
+        if action in {"spectral_line.update", "spectral_line.toggle"}:
+            invalidate_changed_signals(methods, db, self.load(draft.method_id).payload, draft.payload)
         now = utc_now()
         version, errors = methods._insert_payload_draft(db, draft.method_id, draft.payload, actor_user_id, now)
         db.execute("UPDATE methods SET updated_at=? WHERE id=?", (now, draft.method_id))
@@ -83,6 +86,67 @@ class MethodLineEditor:
             "details_json, created_at) VALUES (?, ?, 'spectral_line', ?, ?, ?)",
             (actor, action, method_id, _json(audit), utc_now()),
         )
+
+
+def _signal_definitions(methods: MethodService, db: sqlite3.Connection, payload: dict) -> dict[str, tuple]:
+    """只比较影响取谱、寻峰、积分与比值的条件。显示单位及拟合参数不改变实测信号。"""
+    conditions = payload.get("conditions") or {}
+    common = tuple(conditions.get(key) for key in (
+        "calculation_profile", "ccd_layout_id", "pre_excitation_seconds",
+        "sampling_period_seconds", "frame_count", "dark_frame_count",
+    ))
+    turns = conditions.get("angle_exposures")
+    turns = turns if isinstance(turns, list) else []
+
+    def assignment(line):
+        if not turns or not isinstance(turns[0], dict) or not isinstance(conditions.get("selected_ccds"), list):
+            return None
+        # 自动分角没有 line_ids，必须按实际波长、有效标定范围及已选 CCD 判定。
+        detected = detect_wavelength(methods, db, conditions, line.get("wavelength_nm"),
+                                     line.get("actual_wavelength_nm"), line_id=line["id"])
+        if not detected["detectable"] or not detected["angle_slot"]:
+            return None
+        turn = turns[detected["angle_slot"] - 1]
+        calibration = turn if len(turns) > 1 else conditions
+        # 简单均值实际读取所属转角的平均谱，历史转角不一定保存全部帧。
+        interval = exposure_interval(line, conditions) or ("average", turn.get("start_frame"), turn.get("end_frame"))
+        return detected["angle_deg"], calibration.get("dispersion_calibration_id"), detected["ccd_index"], interval
+
+    lines = payload.get("lines") or []
+    assignments = {line["id"]: assignment(line) for line in lines}
+    reference = next((assignments[line["id"]] for line in lines if line["line_type"] == "baseline"), None)
+    reference_settings = tuple(conditions.get(key) for key in (
+        "reference_wavelength_nm", "actual_reference_wavelength_nm", "reference_width_points",
+    ))
+    definitions = {}
+    for line in lines:
+        position = assignments[line["id"]]
+        parameters = tuple(line.get(key) for key in (
+            "line_type", "element", "wavelength_nm", "actual_wavelength_nm",
+            "scan_width_points", "lower_peak", "minimum_peak_ratio", "background_offset_points",
+            "peak_mode", "peak_width_points", "internal_standard_mode", "internal_standard_line_id",
+            "alignment_line_id", "background_line_id",
+        ))
+        reference_signal = reference_settings if position and reference and position[0] == reference[0] else None
+        definitions[line["id"]] = common, position, parameters, reference_signal
+    return definitions
+
+
+def invalidate_changed_signals(methods: MethodService, db: sqlite3.Connection, source: dict, edited: dict) -> None:
+    before, after = _signal_definitions(methods, db, source), _signal_definitions(methods, db, edited)
+    changed = {key for key in before if before[key] != after.get(key)}
+    # 同一内标或定位线可供多条分析线引用。沿依赖传播，未涉及的标样保持不变。
+    while changed:
+        dependents = {line["id"] for line in edited["lines"] if any(
+            line.get(key) in changed for key in ("internal_standard_line_id", "alignment_line_id", "background_line_id")
+        )}
+        if dependents <= changed:
+            break
+        changed.update(dependents)
+    for line in edited["lines"]:
+        if line["id"] in changed:
+            for point in line.get("standard_points") or []:
+                point.update(adjusted_intensity=None, intensity_valid=False)
 
 
 def bind_new_line(conditions: dict, line_id: str, angle: float | None) -> None:

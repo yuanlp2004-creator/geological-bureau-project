@@ -53,6 +53,15 @@ class ExportService:
                     "peak",
                     "back",
                     "unit",
+                    "source_record_id",
+                    "acquisition_task_id",
+                    "acquisition_sample_id",
+                    "ccd_point",
+                    "position_source",
+                    "range_label",
+                    "range_limited",
+                    "range_status",
+                    "content_status",
                 ]
             ]
             for identifier in record_ids:
@@ -73,7 +82,7 @@ class ExportService:
                                 [
                                     identifier,
                                     source.get("source_sha256"),
-                                    source.get("status"),
+                                    source.get("status") if "sample_input_sha256" in payload else "历史值·未按当前规则复核",
                                     line.get("sample_name"),
                                     line.get("repeat_index"),
                                     line.get("line_id"),
@@ -86,6 +95,15 @@ class ExportService:
                                     None,
                                     None,
                                     line.get("unit", ""),
+                                    line.get("source_record_id", source.get("id")),
+                                    line.get("acquisition_task_id"),
+                                    line.get("acquisition_sample_id"),
+                                    line.get("ccd_point"),
+                                    line.get("position_source"),
+                                    line.get("range_label"),
+                                    line.get("range_limited"),
+                                    line.get("range_status"),
+                                    line.get("content_status"),
                                 ]
                             )
                 elif kind_name == "result":
@@ -118,6 +136,7 @@ class ExportService:
                                     point.get("peak"),
                                     point.get("back"),
                                     "",  # 旧 DAT/PDT 原矩阵未保存单位，不推测。
+                                    identifier, None, None, None, None, None, None, None, None,
                                 ]
                             )
                 else:

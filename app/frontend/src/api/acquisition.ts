@@ -32,6 +32,7 @@ export type CaptureObservationSource = { turn_index: number; repeat_index: numbe
 export type CapturePointSource = Pick<CaptureObservationSource, 'turn_index' | 'repeat_index'> & { taskId: number }
 export type CaptureObservationLine = SpectralLine & { ccd_index: number; point_index: number; observation_interval: [number, number] | null }
 export type CaptureObservationLines = { lines: CaptureObservationLine[]; reference_offset: number;
+  saved_positions?: Record<string, number>;
   geometry: { points_per_ccd: number; gap_points: number[]; ws_cof: number[] } | null }
 
 
@@ -114,9 +115,15 @@ export const acquisitionApi = {
     request<AcquisitionMeasurements>(`/api/v1/acquisitions/tasks/${taskId}/measurements`, {
       headers: { Authorization: `Bearer ${token}` }
     }),
-  acquisitionObservationLines: (token: string, taskId: number, turn: number, signal: AbortSignal) =>
-    request<CaptureObservationLines>(`/api/v1/acquisitions/tasks/${taskId}/observation-lines?turn_index=${turn}`, {
+  acquisitionObservationLines: (token: string, taskId: number, turn: number, signal: AbortSignal, repeat?: number) =>
+    request<CaptureObservationLines>(`/api/v1/acquisitions/tasks/${taskId}/observation-lines?turn_index=${turn}${repeat == null ? '' : `&repeat_index=${repeat}`}`, {
       headers: { Authorization: `Bearer ${token}` }, signal,
+    }),
+  saveAcquisitionPositions: (token: string, taskId: number, turn: number, repeat: number,
+    positions: Record<string, number>, previousPositions: Record<string, number>, signal: AbortSignal) =>
+    request<{ positions: Record<string, number> }>(`/api/v1/acquisitions/tasks/${taskId}/saved-positions`, {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}` }, signal,
+      body: JSON.stringify({ turn_index: turn, repeat_index: repeat, positions, previous_positions: previousPositions }),
     }),
   acquisitionObservationBand: (token: string, taskId: number, source: CaptureObservationSource, start: number, end: number, signal: AbortSignal) => {
     const query = new URLSearchParams({ turn_index: String(source.turn_index), repeat_index: String(source.repeat_index),

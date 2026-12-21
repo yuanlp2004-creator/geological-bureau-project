@@ -5,15 +5,17 @@ import type { PointDetailsAnalysis, SpectrumPointDetails as Details, SpectrumPoi
 import { copyText } from '../platform/clipboard'
 import { saveFile } from '../platform/files'
 import { ContextMenu, useContextMenu } from './ContextMenu'
+import './spectrum-point-details.css'
 
 export type PointDetailsTarget = { token: string; recordId: string; ccd: number; onToast: (message: string) => void;
   canOutput?: boolean; analysis?: PointDetailsAnalysis; sampleName?: string; bandName?: string
+  observationAxis?: { wavelengths: readonly (number | null)[]; offsetPoints: number }
   referenceOffsetPoints?: number; capture?: CapturePointSource; frameRevision?: string }
 
 type DisplayDetails = Omit<Details, 'sha256'>
 type PointFrames = Omit<SpectrumPointFrames, 'frames_base64'> & { data: DataView }
 
-function detailsAt(frames: PointFrames | null, point: number | null): DisplayDetails | null {
+function detailsAt(frames: PointFrames | null, point: number | null, axis?: PointDetailsTarget['observationAxis']): DisplayDetails | null {
   if (!frames || point === null || point < 0 || point >= frames.point_count) return null
   const { data, point_count, wavelengths_nm, ...metadata } = frames
   const rows: DisplayDetails['rows'] = Array.from({ length: frames.burn_count + frames.dark_count }, (_, index) => {
@@ -21,16 +23,19 @@ function detailsAt(frames: PointFrames | null, point: number | null): DisplayDet
     return { phase: burn ? 'burn' : 'dark', integration: index + 1 - (burn ? 0 : frames.burn_count),
       value: data.getUint16(2 * (index * point_count + point), true) }
   })
-  return { ...metadata, point_index: point, wavelength_nm: wavelengths_nm?.[point] ?? null, rows }
+  return { ...metadata, point_index: point, wavelength_nm: (axis?.wavelengths ?? wavelengths_nm)?.[point] ?? null, rows }
 }
 
 export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, canOutput = true,
-  analysis, referenceOffsetPoints, sampleName, bandName, capture, frameRevision, autoLoad = false, compact = false, onMenuPresence }: PointDetailsTarget & {
+  analysis, referenceOffsetPoints, observationAxis, sampleName, bandName, capture, frameRevision, autoLoad = false, compact = false, onMenuPresence }: PointDetailsTarget & {
     point: number | null; autoLoad?: boolean; compact?: boolean; onMenuPresence?: (open: boolean) => void
   }) {
   const [singlePoint, setSinglePoint] = useState<Details | null>(null)
   const [frames, setFrames] = useState<PointFrames | null>(null)
-  const details = useMemo(() => compact ? detailsAt(frames, point) : singlePoint, [compact, frames, point, singlePoint])
+  // Reproject the wavelength locally without reloading all CCD integrations for each arrow key.
+  const details = useMemo(() => compact ? detailsAt(frames, point, observationAxis) : singlePoint,
+    [compact, frames, point, singlePoint, observationAxis])
+  const outputOffset = observationAxis?.offsetPoints ?? referenceOffsetPoints
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const generation = useRef(0)
@@ -86,7 +91,7 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
     if (unavailable || point == null) return
     const current = generation.current; setBusy(true)
     try {
-      const result = await api.copySpectrumPointDetails(token, recordId, ccd, point, vertical, analysis, referenceOffsetPoints)
+      const result = await api.copySpectrumPointDetails(token, recordId, ccd, point, vertical, analysis, outputOffset)
       if (current !== generation.current) return
       await copyText(result.text); onToast(vertical ? '积分明细已纵向复制' : '积分明细已横向复制')
     } catch (failure) { if (current === generation.current) onToast(failure instanceof Error ? failure.message : '复制失败') }
@@ -96,7 +101,7 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
     if (unavailable || point == null) return
     const current = generation.current; setBusy(true)
     try {
-      const blob = await api.printSpectrumPointDetails(token, recordId, ccd, point, analysis, referenceOffsetPoints)
+      const blob = await api.printSpectrumPointDetails(token, recordId, ccd, point, analysis, outputOffset)
       if (current === generation.current) await saveFile(blob, `point-${recordId.replace(':', '-')}-${point + 1}.pdf`)
     } catch (failure) { if (current === generation.current) onToast(failure instanceof Error ? failure.message : '打印失败') }
     finally { if (current === generation.current) setBusy(false) }
@@ -139,11 +144,15 @@ export function SpectrumPointDetails({ token, recordId, ccd, point, onToast, can
     {error && <p role="alert">{error}</p>}
     {autoLoad && point == null && <p>移动鼠标查看逐帧积分，单击固定读数。</p>}
     {details && <>
-      <p>CCD {details.ccd_index + 1} · 点 {details.point_index + 1} · 预激 {details.pre_excitation_seconds ?? '未记录'} 秒 ·
-        燃烧 {details.burn_cycle_seconds ?? '未记录'} 秒 × {details.burn_count} · 空白 {details.dark_cycle_seconds ?? '未记录'} 秒 × {details.dark_count}</p>
+      <p className="point-summary">
+        <span>CCD {details.ccd_index + 1} · 点 {details.point_index + 1}</span> ·{' '}
+        <span>预激 {details.pre_excitation_seconds ?? '未记录'} 秒</span> ·{' '}
+        <span>燃烧 {details.burn_cycle_seconds ?? '未记录'} 秒 × {details.burn_count}</span> ·{' '}
+        <span>空白 {details.dark_cycle_seconds ?? '未记录'} 秒 × {details.dark_count}</span>
+      </p>
       <div className="table-scroll dialog-scroll-region" style={{ maxHeight: 300, overflow: 'auto' }} tabIndex={0}
         onContextMenu={event => { if (point !== null) menu.open(event, point) }}><table><thead><tr><th>阶段</th><th>积分序号</th><th>原始强度 ADC</th></tr></thead>
-        <tbody>{details.rows.map((row) => <tr key={`${row.phase}:${row.integration}`}>
+        <tbody>{details.rows.map((row) => <tr key={`${row.phase}:${row.integration}`} data-phase={row.phase}>
           <td>{row.phase === 'burn' ? '燃烧' : '空白'}</td><td>{row.integration}</td><td>{row.value}</td>
         </tr>)}</tbody></table></div>
     </>}

@@ -1,8 +1,9 @@
 import { runPageAction } from '../../layout/runPageAction'
+import './spectral-lines.css'
 import { convertLineUnit } from '../../components/analysisUnits'
 import { useConfirmation } from '../../components/ActionConfirmation'
-import { AlertTriangle, X } from 'lucide-react'
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Plus, RotateCcw, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   api,
   type LineDetectability,
@@ -20,7 +21,7 @@ import { SpectralLineEditor } from './SpectralLineEditor'
 import { SpectralLineList } from './SpectralLineList'
 import { defaultLine, lineToInput, methodExposureMode } from './spectralLineDraft'
 import { defaultSpectralLineFilters, filterSpectralLines, locateSpectralLine } from './spectralLineFilters'
-import { availableId } from '../../stores/workbenchRestore'
+import { selectedMethodLine } from '../../stores/workbenchRestore'
 import { lineFormIsDirty } from '../../layout/navigationGuard'
 import { describeLineIssue, lineIssueFields, lineIssueIndex, methodValidationIssues } from './methodValidation'
 
@@ -34,6 +35,9 @@ export type LineEditorHandle = {
 
 export function SpectralLinesPanel({
   editorRef,
+  methodActions,
+  invalidLine,
+  onCancelEdit,
   visible,
   copying,
   onBusyChange,
@@ -50,6 +54,9 @@ export function SpectralLinesPanel({
   onToast
 }: {
   editorRef: Ref<LineEditorHandle>
+  methodActions: ReactNode
+  invalidLine: boolean
+  onCancelEdit: () => void
   visible: boolean
   copying: boolean
   onBusyChange: (busy: boolean) => void
@@ -67,12 +74,16 @@ export function SpectralLinesPanel({
 }) {
   const confirm = useConfirmation()
   const [listCollapsed, setListCollapsed] = useState(false)
+  const [listToolsOpen, setListToolsOpen] = useState(false)
+  const [resetRevision, setResetRevision] = useState(0)
+  const beforeCreate = useRef<string | null>(null)
   const [collection, setCollection] = useState<MethodLineCollection | null>(null)
   const [options, setOptions] = useState<SpectralLineOptions | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [draft, setDraft] = useState<SpectralLineInput>(defaultLine)
   const [creating, setCreating] = useState(false)
   const [detectability, setDetectability] = useState<LineDetectability | null>(null)
+  const [theory, setTheory] = useState<LineDetectability | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | LineValidationNotice | null>(null)
   const [filters, setFilters] = useState(defaultSpectralLineFilters)
@@ -104,7 +115,7 @@ export function SpectralLinesPanel({
         api.spectralLineOptions(token)
       ]),
       ([nextCollection, nextOptions]) => {
-        const nextId = availableId(nextCollection.lines.map(line => line.id), initialSelection.current ?? lineSelection.current)
+        const nextId = selectedMethodLine(nextCollection.lines, initialSelection.current ?? lineSelection.current)
         const nextLine = nextCollection.lines.find(line => line.id === nextId)
         const unchanged = compareWith?.version === nextCollection.version
           && compareWith.state === nextCollection.state
@@ -153,12 +164,16 @@ export function SpectralLinesPanel({
   const ccdLayout = methodOptions?.ccd_layouts.find(layout =>
     String(layout.id) === String(conditions?.ccd_layout_id) || layout.name === conditions?.ccd_layout_id)
   const savedInput = useMemo(() => selected ? lineToInput(selected) : null, [selected])
-  const dirty = creating || lineFormIsDirty(draft, savedInput)
+  // 暂时切换谱线类型时，保留本条草稿中的标准点和内标。只提交当前类型允许的字段。
+  const visibleDraft: SpectralLineInput = draft.line_type === 'analysis' ? draft : {
+    ...draft, standard_points: [], internal_standard_mode: 'none', internal_standard_line_id: null
+  }
+  const dirty = creating || lineFormIsDirty(visibleDraft, savedInput)
   const lineIndex = creating ? collection?.lines.length ?? 0 : collection?.lines.findIndex(line => line.id === selectedId) ?? -1
   // 背景内标自动引用唯一参考基线。顶部保存、另存为和单独保存谱线使用相同输入。
-  const input = draft.internal_standard_mode === 'background' && !draft.background_line_id
-    ? { ...draft, background_line_id: collection?.lines.find((line) => line.line_type === 'baseline' && line.enabled)?.id ?? null }
-    : draft
+  const input = visibleDraft.internal_standard_mode === 'background' && !visibleDraft.background_line_id
+    ? { ...visibleDraft, background_line_id: collection?.lines.find((line) => line.line_type === 'baseline' && line.enabled)?.id ?? null }
+    : visibleDraft
   const showValidation = (issue: MethodValidationIssue) => {
     if (lineIndex < 0 || !lineIssueFields(issue, lineIndex).length) return false
     setError({ ...describeLineIssue(issue, lineIndex, draft, importedStandards), draft })
@@ -222,6 +237,26 @@ export function SpectralLinesPanel({
     }
   }, [creating, savedInput, selected, draft.actual_wavelength_nm, draft.scan_width_points, draft.wavelength_nm, draft.new_line_angle_deg, methodId, token])
 
+  // 已有检出结果按实际波长计算。仅当两个波长不同时补查理论位置，保留原转角归属。
+  const separatePosition = draft.actual_wavelength_nm != null && draft.actual_wavelength_nm !== draft.wavelength_nm
+  useLayoutEffect(() => {
+    setTheory(null)
+    if (!visible || !separatePosition || selected?.line_type === 'baseline' || !Number.isFinite(draft.wavelength_nm)) return
+    let current = true
+    const timer = window.setTimeout(() => {
+      void api.detectLine(token, methodId, {
+        line_id: creating ? undefined : selected?.id,
+        new_line_angle_deg: creating ? draft.new_line_angle_deg : undefined,
+        wavelength_nm: draft.wavelength_nm,
+        actual_wavelength_nm: draft.wavelength_nm,
+        scan_width_points: draft.scan_width_points
+      }).then(result => { if (current) setTheory(result) }).catch(() => {
+        if (current) setTheory({ detectable: false, message: '理论落点查询失败', reason_code: 'unavailable' })
+      })
+    }, 220)
+    return () => { current = false; window.clearTimeout(timer) }
+  }, [visible, separatePosition, creating, selected, draft.new_line_angle_deg, draft.wavelength_nm, draft.scan_width_points, methodId, token])
+
   const updateDraft = <K extends keyof SpectralLineInput>(key: K, value: SpectralLineInput[K]) =>
     setDraft((previous) => ({ ...previous, [key]: value }))
   const hasUnsavedInput = () => dirty || Boolean(workbench.current?.querySelector(
@@ -231,9 +266,13 @@ export function SpectralLinesPanel({
     title: '放弃未保存的修改', message: '谱线有未保存的修改，确定放弃并继续？',
     confirmLabel: '放弃修改', cancelLabel: '继续编辑',
   })
-  const edit = async (line: SpectralLine) => {
+  const edit = async (line: SpectralLine, reveal = false) => {
     if (line.id === selectedId && !creating) return
     if (busy || (hasUnsavedInput() && !await confirmDiscard())) return
+    if (reveal) {
+      setListCollapsed(false)
+      revealLine(line.id, true)
+    }
     setError(null)
     setCreating(false)
     setSelectedId(line.id)
@@ -262,13 +301,28 @@ export function SpectralLinesPanel({
   })
   const beginCreate = async () => {
     if (busy || !collection || creating || (hasUnsavedInput() && !await confirmDiscard())) return
-    const next = convertLineUnit(defaultLine(), collection?.lines.find((line) => line.line_type === 'baseline')?.unit ?? 'ug/g')
+    const next = convertLineUnit(defaultLine(), conditions?.analysis_unit ?? collection.lines.find(line => line.line_type === 'baseline')?.unit ?? 'ug/g')
+    beforeCreate.current = selectedId
     setCreating(true)
     setError(null)
     setSelectedId(null)
     setDraft(next)
     setDetectability(null)
   }
+
+  const cancelEdit = () => {
+    const original = creating ? collection?.lines.find(line => line.id === beforeCreate.current) : selected
+    setCreating(false)
+    setSelectedId(original?.id ?? null)
+    setDraft(original ? lineToInput(original) : defaultLine())
+    setDetectability(original?.detectability ?? null)
+    setError(null)
+    // 重新挂载，清除没有写入数值草稿的无效输入。
+    setResetRevision(value => value + 1)
+  }
+  useLayoutEffect(() => {
+    if (resetRevision) onCancelEdit()
+  }, [resetRevision, onCancelEdit])
 
   const mutate = async (action: () => Promise<unknown>, success: string, preserveEditor = false) => {
     return runPageAction(setError, '谱线操作失败', async () => {
@@ -342,13 +396,6 @@ export function SpectralLinesPanel({
     }
   }
 
-  const toggle = async (line: SpectralLine) => {
-    if (hasUnsavedInput() && !await confirmDiscard()) return
-    const input = lineToInput(line)
-    input.enabled = !input.enabled
-    void mutate(() => api.updateLine(token, methodId, line.id, input), input.enabled ? '谱线已启用' : '谱线已停用')
-  }
-
   const remove = async (line: SpectralLine) => {
     if (!(await confirm({
       title: '删除谱线',
@@ -395,14 +442,9 @@ export function SpectralLinesPanel({
     setDraft((previous) => ({
       ...previous,
       line_type: lineType,
-      standard_points:
-        lineType === 'analysis'
-          ? previous.standard_points.length >= 4
-            ? previous.standard_points
-            : defaultLine().standard_points
-          : [],
-      internal_standard_mode: lineType === 'analysis' ? previous.internal_standard_mode : 'none',
-      internal_standard_line_id: lineType === 'analysis' ? previous.internal_standard_line_id : null
+      standard_points: lineType === 'analysis' && !previous.standard_points.length
+        ? convertLineUnit(defaultLine(), previous.unit).standard_points
+        : previous.standard_points
     }))
 
   const backgroundLines = collection?.lines.filter((line) => line.line_type === 'baseline' && line.enabled) ?? []
@@ -415,10 +457,38 @@ export function SpectralLinesPanel({
       (line) => line.line_type === 'internal_standard' && line.enabled && line.id !== selectedId
     ) ?? []
   const isBaseline = !creating && selected?.line_type === 'baseline'
+  const manualAngles = conditions?.angle_exposures.every(angle => Array.isArray(angle.line_ids))
+    ? conditions.angle_exposures.map(angle => angle.angle_deg) : []
+  const editing = creating || (!!selected && !isBaseline)
 
   return (
     <div ref={workbench} style={visible ? undefined : { display: 'none' }}
       className={`spectral-workbench ${listCollapsed ? 'list-collapsed' : ''}`} data-testid="spectral-lines-panel">
+      <div className="surface spectral-actions" role="group" aria-label="谱线操作">
+        {canWrite && !copying && <>
+          <button className="secondary-button" onClick={beginCreate} disabled={busy || !collection || creating}>
+            <Plus size={15} />增加谱线
+          </button>
+          <button className="secondary-button" onClick={() => selected && remove(selected)} disabled={busy || !selected || isBaseline}>
+            <Trash2 size={14} />删除谱线
+          </button>
+          <button className="secondary-button" title="将实际波长复位到理论波长"
+            disabled={busy || !editing || !separatePosition} onClick={() => updateDraft('actual_wavelength_nm', draft.wavelength_nm)}>
+            <RotateCcw size={14} />复位谱线
+          </button>
+          <span className="spectral-action-separator" aria-hidden="true" />
+          <button className="secondary-button" onClick={save} disabled={busy || !editing || (!dirty && !invalidLine) || !detectability?.detectable ||
+            (creating && manualAngles.length > 1 && draft.new_line_angle_deg == null)}
+            title="确定当前谱线草稿。点击保存可同时保存方法和谱线。">
+            <Check size={15} />确定
+          </button>
+          <button className="secondary-button" onClick={cancelEdit} disabled={busy || (!dirty && !invalidLine)}
+            title="撤销本条谱线尚未确定的修改"><X size={14} />取消</button>
+        </>}
+        {listCollapsed && <button className="secondary-button" aria-controls="method-spectral-list"
+          onClick={() => setListCollapsed(false)}><SlidersHorizontal size={14} />展开谱线清单</button>}
+        <div className="method-actions">{methodActions}</div>
+      </div>
       {message && (
         <div className="auth-error spectral-error">
           <div className="spectral-error-message">
@@ -435,7 +505,20 @@ export function SpectralLinesPanel({
         listCollapsed={listCollapsed}
         collection={collection}
         canWrite={canWrite}
-        beginCreate={beginCreate}
+        toolsOpen={listToolsOpen}
+        onToggleTools={() => setListToolsOpen(open => !open)}
+        listActions={<div className="line-toolbar">
+          <button className="secondary-button spectral-list-toggle" aria-controls="method-spectral-list"
+            onClick={() => setListCollapsed(true)}>
+            <SlidersHorizontal size={14} />收起清单
+          </button>
+          {selected && !isBaseline && canWrite && !copying && <>
+            <button className="icon-button compact" title="上移" onClick={() => move(selected, -1)}
+              disabled={busy || movable[0]?.id === selected.id}><ChevronUp size={16} /></button>
+            <button className="icon-button compact" title="下移" onClick={() => move(selected, 1)}
+              disabled={busy || movable[movable.length - 1]?.id === selected.id}><ChevronDown size={16} /></button>
+          </>}
+        </div>}
         busy={busy || copying}
         sortBy={sortBy}
         movable={movable}
@@ -454,37 +537,31 @@ export function SpectralLinesPanel({
       />
 
       <SpectralLineEditor
-        manualAngles={conditions?.angle_exposures.every(angle => Array.isArray(angle.line_ids))
-          ? conditions.angle_exposures.map(angle => angle.angle_deg) : []}
-        key={creating ? 'new' : selectedId}
-        copying={copying}
+        onFollow={line => void edit(line, true)}
+        manualAngles={manualAngles}
+        key={`${creating ? 'new' : selectedId}:${resetRevision}`}
         invalidFields={invalidFields}
         errorId={errorId}
         singleFrameExposure={conditions?.storage_profile === 'legacy_specdirect_202'}
         importedStandards={importedStandards}
         exposureEnabled={(conditions?.exposure_mode ?? collection?.exposure_mode) === 'line_interval'}
         frameCount={conditions?.frame_count ?? collection?.frame_count ?? 20}
-        listCollapsed={listCollapsed}
-        setListCollapsed={setListCollapsed}
+        meanRange={conditions?.angle_exposures.find(row => row.angle_deg === detectability?.angle_deg)}
         creating={creating}
         selected={selected}
         isBaseline={isBaseline}
         canWrite={canWrite && !busy}
-        move={move}
         busy={busy}
-        movable={movable}
-        toggle={toggle}
-        remove={remove}
-        draft={draft}
+        draft={visibleDraft}
         setLineType={setLineType}
         updateDraft={updateDraft}
         options={options}
         setDraft={setDraft}
         detectability={detectability}
+        theoreticalPosition={separatePosition ? theory : detectability}
         backgroundLines={backgroundLines}
         alignmentLines={alignmentLines}
         internalLines={internalLines}
-        save={save}
       />
     </div>
   )

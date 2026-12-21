@@ -6,6 +6,7 @@ import json
 import sqlite3
 from typing import NamedTuple
 
+from ..spectrum_calibration import legacy_detector_location
 from ..wavelength import ccd_left_step, step_to_wavelength, wavelength_to_step
 
 
@@ -34,6 +35,8 @@ class MethodLineLocator:
         self._layout = layout
         self._dispersion = dispersion
         self._geometry = geometry
+        self._wave_geometry = None
+        self._source_layout = None
 
     @property
     def layout_id(self) -> int:
@@ -46,8 +49,18 @@ class MethodLineLocator:
             'allow_gap_error_um': float(self._layout['allow_drift_um']),
         }
 
+    def with_legacy_layout(self, source: dict) -> MethodLineLocator:
+        """Use the admitted record's CCD pitch, gap and dispersion for both directions."""
+        layout = dict(self._layout, points_per_ccd=source["points_per_ccd"],
+                      ccd_indices_json=json.dumps(source["ccd_indices"]),
+                      gap_points_json=json.dumps(source.get("gap_points", [])))
+        dispersion = dict(self._dispersion, coefficients_json=json.dumps(source["ws_cof"]))
+        result = MethodLineLocator(layout, dispersion, self._geometry)
+        result._source_layout = source
+        return result
+
     def check_legacy_layout(self, source: dict, *, allow_drift_um: float, allow_gap_error_um: float = 150,
-                            allow_subset: bool = False) -> LegacyLayoutCheck:
+                            allow_subset: bool = False, lines: list[dict] | None = None) -> LegacyLayoutCheck:
         gaps = json.loads(self._layout['gap_points_json'])
         coefficients = json.loads(self._dispersion['coefficients_json'])
         indices = json.loads(self._layout['ccd_indices_json'])
@@ -81,6 +94,24 @@ class MethodLineLocator:
                 return LegacyLayoutCheck('dispersion_slope', offset_um)
         if offset_um > allow_drift_um:
             return LegacyLayoutCheck('dispersion_offset', offset_um)
+        # Compare actual detector coordinates as well as the intercept. Changes
+        # in A, B and the accumulated gaps can move a line far from its target.
+        if lines and (source_coefficients[:3] != coefficients[:3] or source_gaps != gaps):
+            record = self.with_legacy_layout(source)
+            for line in lines:
+                if not line.get('enabled', True):
+                    continue
+                for wave in {line['wavelength_nm'], line.get('actual_wavelength_nm') or line['wavelength_nm']}:
+                    target = self.locate(wave)
+                    measured = record.locate(wave)
+                    if allow_subset and measured is None and (not target or target.ccd_index not in source_indices):
+                        continue
+                    if target is None or measured is None or target.ccd_index != measured.ccd_index:
+                        return LegacyLayoutCheck('ccd_layout')
+                    delta = abs(round(target.point) - measured.point) * point_width
+                    offset_um = max(offset_um, delta)
+            if offset_um > allow_drift_um:
+                return LegacyLayoutCheck('dispersion_offset', offset_um)
         return LegacyLayoutCheck(None, offset_um)
 
     def within_legacy_drift(self, wavelength_nm: float, allow_drift_um: float, *, offset_points: int = 0) -> bool:
@@ -95,6 +126,14 @@ class MethodLineLocator:
 
     def locate(self, wavelength_nm: float) -> LinePosition | None:
         """沿用方法的波长换算和 CCD 边界规则，越界返回 None。"""
+        if self._source_layout is not None:
+            location = legacy_detector_location(self._source_layout, wavelength_nm)
+            if location is None:
+                return None
+            slot, point = location
+            margin = 2 * self._layout['allow_drift_um'] / self._layout['point_width']
+            return LinePosition(self._source_layout['ccd_indices'][slot], point,
+                                margin <= point <= self._layout['points_per_ccd'] - 1 - margin)
         position = self._geometry._reference_position(wavelength_nm, self._layout, self._dispersion)
         return LinePosition(*position) if position is not None else None
 
@@ -102,9 +141,15 @@ class MethodLineLocator:
         return self._dispersion['wavelength_min'] <= wavelength_nm <= self._dispersion['wavelength_max']
 
     def wavelength_at(self, ccd_index: int, point: float) -> float:
-        geometry = next(item for item in self._geometry._layout_geometry(self._layout) if item['ccd_index'] == ccd_index)
-        coefficients = json.loads(self._dispersion['coefficients_json'])
-        return self._geometry._step_to_wave(float(geometry['left_step']) + point, coefficients)
+        # Layout and dispersion belong to this bound, immutable method snapshot.
+        # Decode once for the sweep, retaining first-match and arithmetic order.
+        if self._wave_geometry is None:
+            left = {}
+            for item in self._geometry._layout_geometry(self._layout):
+                left.setdefault(item['ccd_index'], float(item['left_step']))
+            self._wave_geometry = (left, json.loads(self._dispersion['coefficients_json']))
+        left, coefficients = self._wave_geometry
+        return self._geometry._step_to_wave(left[ccd_index] + point, coefficients)
 
 
 class MethodGeometry:

@@ -8,6 +8,8 @@ export type SampleQueueItem = Contract.SampleQueueItemResponse
 export type SampleQueue = Contract.CoreResponse<'GET /api/v1/sample-queues/{queue_id}'>
 
 export const sampleQueuesApi = {
+  sampleQueue: (token: string, queueId: number) =>
+    request<SampleQueue>(`/api/v1/sample-queues/${queueId}`, { headers: { Authorization: `Bearer ${token}` } }),
   currentSampleQueue: (token: string) => request<SampleQueue | null>('/api/v1/sample-queues/current', { headers: { Authorization: `Bearer ${token}` } }),
   selectSampleQueue: (token: string, queueId: number | null) => request<SampleQueue | null>('/api/v1/sample-queues/current', {
     method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ queue_id: queueId }) }),
@@ -64,7 +66,8 @@ export const sampleQueuesApi = {
     content: string | Uint8Array,
     queueName?: string,
     lastModifiedMs?: number,
-    encoding?: SamEncoding
+    encoding?: SamEncoding,
+    replaceRevision?: string
   ) =>
     request<Contract.ImportedSampleQueueResponse>('/api/v1/sample-queues/import', {
       method: 'POST',
@@ -73,6 +76,7 @@ export const sampleQueuesApi = {
         filename,
         ...(typeof content === 'string' ? {content} : {content_base64: btoa(Array.from(content, byte => String.fromCharCode(byte)).join(''))}),
         encoding,
+        replace_revision: replaceRevision,
         last_modified_ms: lastModifiedMs,
         queue_name: queueName
       })

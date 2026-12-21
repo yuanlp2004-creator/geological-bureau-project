@@ -30,7 +30,7 @@ export function describeLineIssue(issue: MethodValidationIssue, lineIndex: numbe
   const paths = lineIssueFields(issue, lineIndex)
   const slots = placePoints(line.standard_points, imported)
   const fields = paths.map(path => {
-    const point = /^standard_points\.(\d+)\.value$/.exec(path)
+    const point = /^standard_points\.(\d+)\.(?:value|name)$/.exec(path)
     if (!point) return path
     const slot = slots.indexOf(Number(point[1]))
     return slot < 0 ? 'standard_points' : `standard_points.${slot}`
@@ -41,6 +41,9 @@ export function describeLineIssue(issue: MethodValidationIssue, lineIndex: numbe
   }).sort((a, b) => a - b)
   if (issue.code === 'standard_value_duplicate' && cells.length === 2) {
     return { message: `标准点 S${cells[0]} 和 S${cells[1]} 的数值重复`, fields }
+  }
+  if (issue.code === 'standard_name_duplicate' && cells.length === 2) {
+    return { message: `标准点 S${cells[0]} 和 S${cells[1]} 的名称重复，请在标准点详情中修改`, fields }
   }
   if (issue.code === 'standard_value_invalid' && cells.length === 1) {
     return { message: issue.message.replace(/^标准点/, `标准点 S${cells[0]}`), fields }

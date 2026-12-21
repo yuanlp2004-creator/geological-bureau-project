@@ -11,6 +11,7 @@ from typing import Any
 from ...db import utc_now
 from ..methods import OpticalCatalog
 from .codec import _pack_float32, _unpack_float32, _unpack_uint16, average_points
+from .compensation import compensation_notices, describe_frame
 from .monitoring_repository import attempt_key, get_monitoring_state, monitoring_config
 from .repository import AcquisitionRepository
 from .values import AcquisitionError
@@ -32,6 +33,11 @@ class CaptureRecords:
             return [], False
         config, runtime = turns.context(db, task_id)
         multiple = bool(config and config['multiple'])
+        if not sample['finalized'] and sample['status'] == 'collecting' and task['task_kind'] == 'sample':
+            if get_monitoring_state(db, task_id).get('pending_gap_id') and (
+                    not multiple or turn_index == runtime['turn_index']):
+                # The absent slot must not shift all subsequent frame positions in a live interval.
+                return [], False
         if sample['finalized'] or not monitoring_config(task).get('isolated'):
             return self.frames(task_id, repeat_index=repeat_index, turn_index=turn_index, connection=db,
                                verify_points=True, **filters), False
@@ -104,6 +110,8 @@ class CaptureRecords:
                                  turn_index=turn_index, frame_index=frame_index,
                                  published_task=None if evidence else task)
             if turn_frames is not None:
+                for item in turn_frames:
+                    describe_frame(item, evidence=evidence)
                 return turn_frames
             from .turns import context
             config, _ = context(db, task_id)
@@ -137,6 +145,7 @@ class CaptureRecords:
                         raise AcquisitionError('acquisition_frame_integrity_failed', '采集原始帧校验失败')
                     item["points"] = _unpack_uint16(row["points_blob"], int(row["points_count"]))
                 item.pop("points_blob", None)
+                describe_frame(item, evidence=evidence)
                 result.append(item)
             return result
 
@@ -330,7 +339,9 @@ class CaptureRecords:
         session_column = 's.queue_item_id,' if sample_session else ''
         session_filter = """ AND t.task_kind='sample' AND t.discarded_at IS NULL
             AND json_extract(t.excitation_condition_json, '$.sample_session_id')=:sample_session_id""" if sample_session else ''
-        return f"""SELECT s.id, s.task_id, {session_column} s.repeat_index, s.sample_name, s.result_sha256, s.completed_at, s.storage_mode,
+        return f"""SELECT s.id, s.task_id, {session_column} s.repeat_index, s.result_sha256, s.completed_at, s.storage_mode,
+            CASE WHEN n.sample_id IS NULL THEN s.sample_name ELSE n.number_name END AS sample_name,
+            s.sample_name AS capture_name, s.sample_name_original, n.number_position, n.number_group,
             t.name AS task_name, t.task_kind, t.method_id, t.method_version,
             json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name,
             (SELECT json_group_array(json_object('turn_index', b.turn_index, 'angle_deg', b.angle_deg,
@@ -344,6 +355,7 @@ class CaptureRecords:
                 AND json_extract(t.excitation_condition_json, '$.capture_turn.multiple')
                 THEN json_extract(t.excitation_condition_json, '$.capture_turn') END AS capture_turn_json
             FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id
+            LEFT JOIN acquisition_sample_numbers n ON n.sample_id=s.id
             JOIN ({OpticalCatalog.LAYOUT_SIZES_SQL}) l ON l.id=t.ccd_layout_id
             WHERE s.finalized=1 AND s.status='completed'
                 AND t.sample_kind!='preheat' AND s.sample_kind!='preheat'
@@ -372,6 +384,9 @@ class CaptureRecords:
             if row is None:
                 raise AcquisitionError("acquisition_sample_not_found", "已完成采集样品不存在", status_code=404)
             sample = dict(row)
+            notices = compensation_notices(db, sample['task_id'], sample['repeat_index'])
+            if notices:
+                sample['compensation_notice'] = '。'.join(notices)
             from .turns import context
             config, _ = context(db, sample['task_id'])
             from .turns import decoded_bands

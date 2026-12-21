@@ -282,6 +282,55 @@ def serial_sample(database, method, profile):
     return service, task['id']
 
 
+def test_last_burn_compensation_stays_with_its_turn_and_reaches_analysis(tmp_path, motor_server, wire_factory):
+    from backend.modules.analysis import AnalysisService
+    from backend.modules.methods import MethodService
+
+    database, method = seed(tmp_path)
+    profile = serial_profile(database)
+    motor = bind(database, profile, motor_server)
+    motor.allow_arrival.set()
+    service, task_id = serial_sample(database, method, profile)
+
+    class TwoAngles(CheckedWire):
+        transition_due = None
+
+        def write(self, data):
+            if data[0] == 0xF0:
+                if not self.writes:
+                    self.payload.extend(transfer(201) + transfer(500)[:-47])
+                else:
+                    self.payload.extend(b''.join(capture_payloads()))
+            return super().write(data)
+
+        def read(self, count):
+            if not self.payload and len(self.writes) == 2:
+                # Release the transition only after the burn's receive window.
+                if self.transition_due is None:
+                    self.transition_due = time.monotonic() + .95
+                if time.monotonic() >= self.transition_due:
+                    self.payload.extend(transfer(65000) + transfer(20))
+            return super().read(count)
+
+    wire = TwoAngles(motor, [])
+    wire_factory[0].append(wire)
+    service.start_sequence(task_id, 1)
+    wait_for(lambda: service.get_task(task_id)['status'] in {'between_repeats', 'failed'}, timeout=12)
+    result = service.get_task(task_id)
+    assert result['status'] == 'between_repeats', result['last_message']
+    assert motor.moves == [21, -11] and wire.closed
+    sample_id = result['samples'][0]['id']
+    snapshot = service.spectrum_snapshot(sample_id, include_frames=True)
+    assert [band['mean_points'][0] for band in snapshot['bands']] == [181, 180]
+    assert [(f['turn_index'], f['frame_index']) for f in snapshot['frames'] if f.get('compensated')] == [(0, 1)]
+    raw = service.frames(task_id, turn_index=0, frame_index=1, phase='burn', evidence=True)[0]
+    assert raw['damaged'] and raw['raw_byte_length'] == 24532
+    analysis = AnalysisService(database, methods=MethodService(database))
+    run = analysis.create_run({'acquisition_sample_ids': [sample_id]})
+    assert '17° 燃烧第 2 帧' in analysis.spectrum(run['id'], 0, service)['compensation_notice']
+    assert analysis.run(run['id'])['samples'][0]['compensation_notice'] == result['samples'][0]['compensation_notice']
+
+
 @pytest.mark.parametrize('action', ['continue', 'restart_stop', 'unproven_stop'])
 def test_single_turn_wait_is_a_closed_reservation(tmp_path, motor_server, wire_factory, action):
     database, method = seed(tmp_path)

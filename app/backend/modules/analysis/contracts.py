@@ -4,7 +4,8 @@ from typing import Any, Protocol
 
 
 class RecalculationAnalysis(Protocol):
-    def recalculation_curves(self, limit: int) -> list[dict[str, Any]]: ...
+    def recalculation_curves(self, limit: int, *, method_version_id: int | None = None,
+                             before_id: int | None = None, calculation_profile: str | None = None) -> list[dict[str, Any]]: ...
     def recalculation_curve(self, snapshot_id: int, draft: dict[str, Any] | None = None) -> dict[str, Any]: ...
     def curve_evaluators(
         self, snapshot_ids: list[int], method_version_id: int, calculation_profile: str

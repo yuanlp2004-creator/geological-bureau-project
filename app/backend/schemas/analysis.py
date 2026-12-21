@@ -14,6 +14,11 @@ class AnalysisIntensityOutputRequest(SettingsIntensityOutput):
 ManualAnalysisPoints = dict[str, Annotated[int, Field(strict=True, ge=0)]]
 
 
+class AnalysisCalibrationSearchRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    search_points: ManualAnalysisPoints = Field(min_length=1)
+
+
 class AnalysisCalibrationRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     mode: Literal['measured', 'theoretical', 'stored'] = 'measured'
@@ -30,11 +35,19 @@ class AnalysisMeasurementCalibration(BaseModel):
     lines_source_key: str = Field(pattern=r'^[0-9a-f]{64}$')
     passes: int = Field(ge=1, le=64)
     manual_points: ManualAnalysisPoints | None = None
+    reference_search_points: ManualAnalysisPoints | None = None
+    lines_search_points: ManualAnalysisPoints | None = None
 
 
 class AnalysisStartRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     calibration: AnalysisMeasurementCalibration | None = None
+
+
+class AnalysisStepRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    monitor: bool = False
+    observed_checkpoint_id: int | None = Field(default=None, gt=0)
 
 
 class AnalysisTimeSeriesRequest(BaseModel):
@@ -66,11 +79,18 @@ class AnalysisSampleNumbersExport(BaseModel):
     format: Literal['sam', 'xlsx'] = 'sam'
 
 
+class ConfirmedCaptureNumber(BaseModel):
+    sample_name: str
+    number_position: int | None = None
+    number_group: str | None = None
+
+
 class AnalysisRunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(default="S17 定量与曲线分析", min_length=1, max_length=120)
     acquisition_sample_ids: list[int] = Field(min_length=1, max_length=200)
+    confirmed_capture_numbers: list[ConfirmedCaptureNumber] | None = Field(default=None, max_length=200)
     sample_names: list[str] | None = Field(default=None, max_length=200)
     sample_numbering: list[AnalysisSampleNumber] | None = Field(default=None, min_length=1, max_length=200)
     method_version_id: int | None = Field(default=None, ge=1)
@@ -83,6 +103,7 @@ class AnalysisIntervention(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["accept", "discard"]
+    checkpoint_id: int | None = Field(default=None, ge=1)
     adjusted_position: int | None = Field(default=None, ge=0, le=65_535)
     reason: str = Field(default="", max_length=500)
 
@@ -99,10 +120,21 @@ class AnalysisQcDecision(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
+class AnalysisCurveReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    acquisition_task_id: int = Field(ge=1)
+    sample_group_position: int | None = Field(default=None, ge=0)
+    standard_value: float = Field(ge=0, allow_inf_nan=False)
+
+
 class AnalysisCurveAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["set_fit", "set_coordinate", "set_active", "adjust", "restore", "restore_all", "adapt_control"]
+    action: Literal["set_fit", "set_coordinate", "set_active", "adjust", "restore", "restore_all",
+                    "adapt_control", "auto_correct", "restore_method"]
+    base_snapshot_id: int | None = Field(default=None, ge=1)
+    references: list[AnalysisCurveReference] | None = Field(default=None, min_length=1)
     control_task_id: int | None = Field(default=None, ge=1)
     control_sample_group_position: int | None = Field(default=None, ge=0)
     control_value: float | None = Field(default=None, gt=0, allow_inf_nan=False)
@@ -118,6 +150,7 @@ class AnalysisCurveAction(BaseModel):
 class AnalysisCurveFit(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    initial_only: bool = False
     fit_mode: Literal["linear", "quadratic", "cubic", "spline"] | None = None
     coordinate_type: Literal["normal", "logarithmic"] | None = None
     reason: str = Field(default="重新计算标准曲线", min_length=1, max_length=500)

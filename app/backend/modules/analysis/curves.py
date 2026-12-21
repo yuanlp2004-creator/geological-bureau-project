@@ -1,20 +1,23 @@
 """标准曲线调整、拟合、发布及结果合并事务。"""
 
 from __future__ import annotations
-from .rules import _analysis_lines, _qc_group_publishable
+from .rules import _analysis_lines, _base_curve_points, _qc_group_publishable, check_standard_sources, method_baseline
 
 import json
 import math
 import sqlite3
 from typing import Any
 from ...db import Database, utc_now
+from ..calculation_profile import calculation_profile
+from .curve_sources import CurveSources
 from .errors import AnalysisError
 from .serialization import _json, _sha
 from .algorithms import fit_curve, evaluate_curve, FIT_MODES, COORDINATE_TYPES
 from .repository import AnalysisRepository
-from .control_adaptation import adapt_control
+from .control_adaptation import adapt_control, verify_control
 from .legacy_curves import evaluate_legacy_standard, legacy_curve_chart
 from .curve_range import curve_range_status
+from .reference_correction import corrected_points, verify_correction, reference_memory
 
 
 def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
@@ -37,6 +40,7 @@ def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
 
 
 def fit_standard_points(points, fit_mode, coordinate, profile):
+    check_standard_sources(points)
     active = [item for item in points if item["adjusted_intensity"] is not None and item["active"]]
     fit = fit_curve([item["adjusted_intensity"] for item in active],
                     [item["standard_value"] for item in active], fit_mode, coordinate,
@@ -45,6 +49,15 @@ def fit_standard_points(points, fit_mode, coordinate, profile):
         # CalResult caps against the standard series, including its disabled points.
         fit["legacy_maximum_content"] = max(item["standard_value"] for item in points)
     return fit
+
+
+def merge_modern_lines(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """同元素按方法顺序选线，重叠有效范围内优先保留强度、含量均在标样范围内的结果。"""
+    eligible = [item for item in items if item["valid_range_min"] <= item["value"] <= item["valid_range_max"]]
+    if not eligible:
+        return items[-1]
+    return next((item for item in eligible
+                 if item.get("range_status") == item.get("content_status") == "within"), eligible[0])
 
 
 class CurveService:
@@ -105,7 +118,9 @@ class CurveService:
             if line is None:
                 raise AnalysisError("analysis_curve_line_not_found", "分析线不存在", status_code=404)
             qc = self.repository._latest_qc(db, run_id)
-            workspace = self.repository._curve_workspace(db, run_id, line, qc)
+            sources = CurveSources(db, run, payload)
+            workspace = self.repository._curve_workspace(db, run_id, line, qc, sources)
+            check_standard_sources(workspace["points"])
             # 拷贝操作前的点集用于审计，后续调整只作用于工作区，不覆盖既有曲线快照。
             before = {
                 "fit_mode": workspace["fit_mode"],
@@ -114,17 +129,39 @@ class CurveService:
             }
             index = request.get("point_index")
             adaptation = None
+            correction = base_fit = None
             point = (
                 None
                 if index is None
                 else next((item for item in workspace["points"] if item["point_index"] == int(index)), None)
             )
-            # The old Raw/RawAll controls restore intensity while retaining point activation.
-            # Keep the existing API default for clients that explicitly use the full reset.
-            if action == "adapt_control":
+            if action in {"auto_correct", "adapt_control"}:
+                snapshot = db.execute(
+                    "SELECT id,adjustment_set_id,fit_json FROM analysis_curve_snapshots "
+                    "WHERE run_id=? AND line_id=? ORDER BY sequence DESC LIMIT 1", (run_id, line_id),
+                ).fetchone()
+                # 早期管理样请求未携带快照号，仍须与当前质控和修正集对应。
+                expected = request.get("base_snapshot_id")
+                if (not snapshot or (expected is not None or action == "auto_correct") and expected != snapshot["id"]
+                        or snapshot["adjustment_set_id"] != workspace["adjustment_set_id"]):
+                    code = "analysis_control_stale" if action == "adapt_control" else "analysis_reference_stale"
+                    raise AnalysisError(code, "曲线或质控已变化，请先刷新并重新拟合")
+                base_fit = json.loads(snapshot["fit_json"])
+                groups = self.repository._line_qc_groups(qc, line_id)
+                if not all(_qc_group_publishable(group) for group in groups):
+                    raise AnalysisError("analysis_curve_qc_unresolved", "请先处理当前谱线的重复性质控提示")
+            if action == "auto_correct":
+                try:
+                    workspace["points"], correction = corrected_points(
+                        workspace, base_fit, groups, request.get("references") or [])
+                except (ValueError, ArithmeticError) as exc:
+                    raise AnalysisError("analysis_reference_signal", "标样或校正强度超出计算范围，已保留原曲线") from exc
+                correction["base_snapshot_id"] = snapshot["id"]
+            elif action == "restore_method":
+                workspace.update(method_baseline(line, workspace, method_compatible=sources.method_compatible))
+            elif action == "adapt_control":
                 control_id = request.get("control_task_id")
-                group = next((item for item in json.loads(qc['groups_json'])
-                              if item['line_id'] == line_id and item.get('management_sample')
+                group = next((item for item in groups if item.get('management_sample')
                               and item['acquisition_task_id'] == control_id
                               and item.get('sample_group_position') == request.get('control_sample_group_position')), None)
                 if group is None:
@@ -132,7 +169,16 @@ class CurveService:
                 target = request.get('control_value')
                 if target is None:
                     raise AnalysisError('analysis_control_value_invalid', '必须输入管理样给定含量')
-                adaptation = adapt_control(workspace, group, float(target))
+                profile = run["calculation_profile"]
+                try:
+                    adaptation = adapt_control(workspace, group, float(target), fit=base_fit)
+                    checked = fit_standard_points(workspace["points"], workspace["fit_mode"], workspace["coordinate_type"], profile)
+                    adaptation.update(base_snapshot_id=snapshot["id"], calculation_profile=profile,
+                                      verified_value=verify_control(checked, adaptation))
+                except AnalysisError:
+                    raise
+                except (ValueError, ArithmeticError) as exc:
+                    raise AnalysisError("analysis_control_signal_invalid", "管理样适配超出计算范围，已保留原曲线") from exc
             elif action == "set_fit":
                 if request.get("fit_mode") not in FIT_MODES:
                     raise AnalysisError("analysis_curve_fit_mode_invalid", "拟合方式无效", status_code=422)
@@ -171,6 +217,17 @@ class CurveService:
             }
             # 工作区快照、操作前后值和审计在同一事务中保存，便于追踪人工调整。
             adjustment_id = self._save_workspace(db, run_id, line_id, int(qc["id"]), workspace, actor_user_id)
+            if action in {"auto_correct", "restore_method"}:
+                workspace["adjustment_set_id"] = adjustment_id
+                try:
+                    after["curve_snapshot_id"] = self._write_fit(
+                        db, run_id, line_id, run["calculation_profile"], qc, workspace, actor_user_id, reason,
+                        correction=correction, base_fit=base_fit)
+                except (ValueError, ArithmeticError) as exc:
+                    raise AnalysisError("analysis_reference_signal", "重拟合超出计算范围，已保留原曲线") from exc
+                after["operation"] = action
+                if correction:
+                    after["correction"] = correction
             if adaptation is not None:
                 adaptation |= {'run_id': run_id, 'line_id': line_id, 'qc_snapshot_id': int(qc['id']),
                                'adjustment_set_id': adjustment_id, 'before': before, 'after': after, 'reason': reason}
@@ -187,7 +244,7 @@ class CurveService:
                     run_id,
                     line_id,
                     qc["id"],
-                    'adjust' if adaptation is not None else action,
+                    {"adapt_control": "adjust", "auto_correct": "adjust", "restore_method": "restore_all"}.get(action, action),
                     index,
                     _json(before),
                     _json(after),
@@ -204,6 +261,7 @@ class CurveService:
                 {
                     "line_id": line_id,
                     "action_id": int(cursor.lastrowid),
+                    **({"curve_snapshot_id": after["curve_snapshot_id"]} if "curve_snapshot_id" in after else {}),
                     "adjustment_set_id": adjustment_id,
                     "qc_snapshot_id": int(qc["id"]),
                     "reason": reason,
@@ -260,7 +318,11 @@ class CurveService:
             if intensity is not None:
                 try:
                     calculated = evaluate_curve(fit, float(intensity), coordinate)
-                except (AnalysisError, ArithmeticError):
+                except AnalysisError as exc:
+                    # 旧算法允许重复强度退回直线，但低端外推必须有可用的首段斜率。
+                    if exc.code == "analysis_curve_duplicate_x":
+                        raise
+                except ArithmeticError:
                     pass
             rows.append({"sample_name": group["sample_name"], "intensity": intensity,
                          "calculated_value": calculated, "management_sample": group.get("management_sample", False),
@@ -295,93 +357,196 @@ class CurveService:
             if line is None:
                 raise AnalysisError("analysis_curve_line_not_found", "分析线不存在", status_code=404)
             qc = self.repository._latest_qc(db, run_id)
-            workspace = self.repository._curve_workspace(db, run_id, line, qc)
+            workspace = self.repository._curve_workspace(db, run_id, line, qc, CurveSources(db, run, payload))
+            if request.get("initial_only"):
+                if workspace["adjustment_set_id"] is not None:
+                    # 窗口重开、重复请求以及未拟合的手调都不能产生第二份初拟。
+                    return self.repository._run_dict(db, run_id)
+                if not all(_qc_group_publishable(g) for g in self.repository._line_qc_groups(qc, line_id)):
+                    raise AnalysisError("analysis_curve_qc_unresolved", "请先处理当前谱线的重复性质控提示")
+                request = {"initial_only": True, "reason": request.get("reason")}
             fit_mode = request.get("fit_mode") or workspace["fit_mode"]
             coordinate_type = request.get("coordinate_type") or workspace["coordinate_type"]
             if fit_mode != workspace["fit_mode"] or coordinate_type != workspace["coordinate_type"]:
                 workspace["adjustment_set_id"] = None
             workspace["fit_mode"] = fit_mode
             workspace["coordinate_type"] = coordinate_type
-            coordinate = workspace["coordinate_type"]
-            fit, diagnostics, chart = self._fit_points(workspace["points"], fit_mode, coordinate, run["calculation_profile"])
-            groups = self.repository._line_qc_groups(qc, line_id)
-            diagnostics["sample_preview"] = self._sample_preview(fit, groups, line_id, coordinate)
-            publishable = bool(groups) and all(_qc_group_publishable(group) for group in groups)
-            adjustment_id = workspace["adjustment_set_id"] or self._save_workspace(
-                db, run_id, line_id, int(qc["id"]), workspace, actor_user_id
-            )
-            sequence = int(
-                db.execute(
-                    "SELECT COALESCE(MAX(sequence),0)+1 FROM analysis_curve_snapshots WHERE run_id=? AND line_id=?",
-                    (run_id, line_id),
-                ).fetchone()[0]
-            )
-            snapshot = {
-                "run_id": run_id,
-                "line_id": line_id,
-                "qc_snapshot_id": int(qc["id"]),
-                "adjustment_set_id": adjustment_id,
-                "sequence": sequence,
-                "fit_mode": workspace["fit_mode"],
-                "coordinate_type": workspace["coordinate_type"],
-                "points": workspace["points"],
-                "fit": fit,
-                "diagnostics": diagnostics,
-                "chart": chart,
-                "publishable": publishable,
-            }
-            cursor = db.execute(
-                (
-                    "INSERT INTO analysis_curve_snapshots(run_id, line_id, qc_snapshot_id, "
-                    "adjustment_set_id, sequence, fit_mode, coordinate_type, points_json, fit_json, "
-                    "diagnostics_json, chart_json, publishable, result_sha256, created_by, "
-                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                ),
-                (
-                    run_id,
-                    line_id,
-                    qc["id"],
-                    adjustment_id,
-                    sequence,
-                    workspace["fit_mode"],
-                    workspace["coordinate_type"],
-                    _json(workspace["points"]),
-                    _json(fit),
-                    _json(diagnostics),
-                    _json(chart),
-                    int(publishable),
-                    _sha(snapshot),
-                    self.repository._actor(db, actor_user_id),
-                    utc_now(),
-                ),
-            )
-            snapshot_id = int(cursor.lastrowid)
-            self.repository._audit(
-                db,
-                self.repository._actor(db, actor_user_id),
-                "analysis.curve.fit",
-                run_id,
-                {
-                    "line_id": line_id,
-                    "curve_snapshot_id": snapshot_id,
-                    "fit_mode": workspace["fit_mode"],
-                    "coordinate_type": workspace["coordinate_type"],
-                    "qc_snapshot_id": int(qc["id"]),
-                    "reason": request.get("reason"),
-                },
-            )
+            self._write_fit(db, run_id, line_id, run["calculation_profile"], qc, workspace,
+                            actor_user_id, request.get("reason"), initial=bool(request.get("initial_only")))
         return self.repository.run(run_id)
 
-    def recalculation_curves(self, limit: int) -> list[dict[str, Any]]:
+    def _write_fit(self, db, run_id, line_id, profile, qc, workspace, actor_user_id, reason, *,
+                   initial=False, correction=None, base_fit=None):
+        """调整、重拟合、结果预览与审计必须在同一写事务内完成。"""
+        fit_mode = workspace["fit_mode"]
+        coordinate = workspace["coordinate_type"]
+        fit, diagnostics, chart = self._fit_points(workspace["points"], fit_mode, coordinate, profile)
+        if workspace["adjustment_set_id"] is not None:
+            adapted = db.execute(
+                "SELECT snapshot_json FROM analysis_control_adaptations WHERE adjustment_set_id=?",
+                (workspace["adjustment_set_id"],),
+            ).fetchone()
+            if adapted:
+                diagnostics["control_verified_value"] = verify_control(fit, json.loads(adapted[0]))
+        groups = self.repository._line_qc_groups(qc, line_id)
+        diagnostics["sample_preview"] = self._sample_preview(fit, groups, line_id, coordinate)
+        if correction:
+            verify_correction(base_fit, fit, correction)
+            diagnostics["correction"] = correction
+        source = workspace.get("source_snapshot_id")
+        if source:
+            diagnostics["source_snapshot_id"] = source
+        previous = db.execute(
+            "SELECT run_id,sequence,diagnostics_json FROM analysis_curve_snapshots WHERE (run_id=? AND line_id=?) OR id=? "
+            "ORDER BY id DESC LIMIT 1", (run_id, line_id, source),
+        ).fetchone()
+        prior = self.repository.reference_context(
+            db, previous["run_id"], line_id, previous["sequence"], json.loads(previous["diagnostics_json"])
+        ) if previous else {}
+        diagnostics.update(reference_memory(prior, bool(previous and previous["run_id"] == run_id), correction))
+        diagnostics["saved_for_reuse"] = not initial
+        publishable = bool(groups) and all(_qc_group_publishable(group) for group in groups)
+        adjustment_id = workspace["adjustment_set_id"] or self._save_workspace(
+            db, run_id, line_id, int(qc["id"]), workspace, actor_user_id
+        )
+        sequence = int(
+            db.execute(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM analysis_curve_snapshots WHERE run_id=? AND line_id=?",
+                (run_id, line_id),
+            ).fetchone()[0]
+        )
+        snapshot = {
+            "run_id": run_id,
+            "line_id": line_id,
+            "qc_snapshot_id": int(qc["id"]),
+            "adjustment_set_id": adjustment_id,
+            "sequence": sequence,
+            "fit_mode": workspace["fit_mode"],
+            "coordinate_type": workspace["coordinate_type"],
+            "points": workspace["points"],
+            "fit": fit,
+            "diagnostics": diagnostics,
+            "chart": chart,
+            "publishable": publishable,
+        }
+        cursor = db.execute(
+            (
+                "INSERT INTO analysis_curve_snapshots(run_id, line_id, qc_snapshot_id, "
+                "adjustment_set_id, sequence, fit_mode, coordinate_type, points_json, fit_json, "
+                "diagnostics_json, chart_json, publishable, result_sha256, created_by, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ),
+            (
+                run_id,
+                line_id,
+                qc["id"],
+                adjustment_id,
+                sequence,
+                workspace["fit_mode"],
+                workspace["coordinate_type"],
+                _json(workspace["points"]),
+                _json(fit),
+                _json(diagnostics),
+                _json(chart),
+                int(publishable),
+                _sha(snapshot),
+                self.repository._actor(db, actor_user_id),
+                utc_now(),
+            ),
+        )
+        snapshot_id = int(cursor.lastrowid)
+        self.repository._audit(
+            db,
+            self.repository._actor(db, actor_user_id),
+            "analysis.curve.fit",
+            run_id,
+            {
+                "line_id": line_id,
+                "curve_snapshot_id": snapshot_id,
+                "fit_mode": workspace["fit_mode"],
+                "coordinate_type": workspace["coordinate_type"],
+                "qc_snapshot_id": int(qc["id"]),
+                "reason": reason,
+            },
+        )
+        return snapshot_id
+
+    def recalculation_curves(self, limit: int, *, method_version_id: int | None = None,
+                             before_id: int | None = None, calculation_profile: str | None = None) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        options = []
+        cache = {}
+        filters = ["cs.publishable=1"]
+        parameters = []
+        for condition, value in (("ar.method_version_id=?", method_version_id), ("cs.id<?", before_id),
+                                 ("ar.calculation_profile=?", calculation_profile)):
+            if value is not None:
+                filters.append(condition)
+                parameters.append(value)
         with self.database.read() as db:
-            return [dict(row) for row in db.execute(
+            for row in db.execute(
                 "SELECT cs.id, cs.line_id, cs.fit_mode, cs.coordinate_type, cs.result_sha256, "
+                "cs.qc_snapshot_id, cs.points_json, cs.run_id, cs.diagnostics_json, "
                 "ar.method_version_id, ar.calculation_profile FROM analysis_curve_snapshots cs "
-                "JOIN analysis_runs ar ON ar.id=cs.run_id WHERE cs.publishable=1 ORDER BY cs.id DESC LIMIT ?",
-                (limit,),
-            )]
+                "JOIN analysis_runs ar ON ar.id=cs.run_id WHERE " + " AND ".join(filters) + " ORDER BY cs.id DESC",
+                parameters,
+            ):
+                try:
+                    self.repository.check_recalculation_source(db, row, cache)
+                except AnalysisError as exc:
+                    if exc.code not in {"analysis_curve_not_publishable", "analysis_standard_number_duplicate",
+                                        "analysis_curve_profile_mismatch"}:
+                        raise
+                    continue
+                options.append({k: row[k] for k in row.keys()
+                                if k not in {"qc_snapshot_id", "points_json", "run_id", "diagnostics_json"}})
+                if len(options) == limit:
+                    break
+        return options
+
+    # Positive IDs remain database snapshots. Negative references address a line
+    # in an immutable published revision (at most 300 lines). The batch freezes
+    # the actual fit and points, without fabricating an analysis run or QC rows.
+    _METHOD_STRIDE = 1024
+
+    @classmethod
+    def _method_fit(cls, method, index, line):
+        if calculation_profile(method.payload.get("conditions", {})) != "legacy_2_0_2":
+            raise AnalysisError("analysis_curve_profile_mismatch", "新版定量的标准点不能用于旧版 PDT")
+        stored = [p for p in line.get("standard_points") or [] if p.get("intensity_valid")]
+        points = _base_curve_points(line, [], stored)
+        mode, coordinate = line.get("fit_mode", "linear"), line.get("coordinate_type", "normal")
+        fit, diagnostics, chart = cls._fit_points(points, mode, coordinate, "legacy_2_0_2")
+        data = dict(method_version_id=method.version_id, line_id=str(line["id"]), points=points,
+                    fit_mode=mode, coordinate_type=coordinate, fit=fit, curve_source="method_standards",
+                    calculation_profile="legacy_2_0_2")
+        return dict(data, id=-(method.version_id * cls._METHOD_STRIDE + index),
+                    result_sha256=_sha(data), diagnostics=diagnostics, chart=chart,
+                    created_at=method.created_at, created_by=None, publishable=False,
+                    run_id=0, qc_snapshot_id=0, adjustment_set_id=0, sequence=0)
+
+    @classmethod
+    def method_curve_options(cls, method):
+        for index, line in enumerate(_analysis_lines(method.payload)):
+            try:
+                snapshot = cls._method_fit(method, index, line)
+            except AnalysisError:
+                continue
+            yield {key: snapshot[key] for key in ("id", "method_version_id", "line_id", "fit_mode",
+                   "coordinate_type", "result_sha256", "curve_source", "calculation_profile")}
 
     def recalculation_curve(self, snapshot_id: int, draft: dict[str, Any] | None = None) -> dict[str, Any]:
+        if snapshot_id < 0:
+            version_id, index = divmod(-snapshot_id, self._METHOD_STRIDE)
+            with self.database.read() as db:
+                method = self.repository.methods.bind_snapshots(db).by_id(version_id, published_only=True)
+            lines = _analysis_lines(method.payload) if method else []
+            if index >= len(lines):
+                raise AnalysisError("analysis_curve_line_not_found", "方法分析线不存在", status_code=404)
+            line = lines[index]
+            snapshot = self._method_fit(method, index, line)
+            return self._recalculation_detail(line, snapshot, "legacy_2_0_2", draft)
         with self.database.read() as db:
             row = db.execute(
                 "SELECT cs.*, ar.method_version_id, ar.calculation_profile FROM analysis_curve_snapshots cs "
@@ -390,11 +555,15 @@ class CurveService:
             ).fetchone()
             if row is None:
                 raise AnalysisError("analysis_curve_snapshot_not_found", "可用于重算的曲线快照不存在", status_code=404)
+            self.repository.check_recalculation_source(db, row)
             method = self.repository.methods.bind_snapshots(db).by_id(row["method_version_id"], published_only=True)
             line = next((item for item in _analysis_lines(method.payload) if str(item["id"]) == row["line_id"]), None) if method else None
             if line is None:
                 raise AnalysisError("analysis_curve_line_not_found", "曲线快照对应的谱线不存在", status_code=404)
             snapshot = self.repository._curve_row(row)
+        return self._recalculation_detail(line, snapshot, row["calculation_profile"], draft)
+
+    def _recalculation_detail(self, line, snapshot, profile, draft):
         snapshot["diagnostics"].pop("sample_preview", None)
         if draft is not None:
             by_index = {point["point_index"]: point for point in snapshot["points"]}
@@ -406,13 +575,13 @@ class CurveService:
                 seen.add(index)
                 by_index[index].update(active=change["active"], adjusted_intensity=change["adjusted_intensity"])
             mode, coordinate = draft["fit_mode"], draft["coordinate_type"]
-            fit, diagnostics, chart = self._fit_points(snapshot["points"], mode, coordinate, row["calculation_profile"])
+            fit, diagnostics, chart = self._fit_points(snapshot["points"], mode, coordinate, profile)
             snapshot.update(fit_mode=mode, coordinate_type=coordinate, fit=fit, diagnostics=diagnostics, chart=chart)
             snapshot["result_sha256"] = _sha({
-                "base_sha256": row["result_sha256"], "fit_mode": mode, "coordinate_type": coordinate,
+                "base_sha256": snapshot["result_sha256"], "fit_mode": mode, "coordinate_type": coordinate,
                 "points": snapshot["points"], "fit": fit,
             })
-        return {"line_id": row["line_id"], "element": line["element"],
+        return {"line_id": snapshot["line_id"], "element": line["element"],
                 "wavelength_nm": line["wavelength_nm"], "unit": line.get("unit", ""),
                 "decimal_places": line.get("decimal_places", 3), "snapshot": snapshot}
 
@@ -465,6 +634,7 @@ class CurveService:
                         "所选曲线快照不可发布",
                         details={"curve_snapshot_id": snapshot_id},
                     )
+                self.repository.check_recalculation_source(db, row)
                 line_id = str(row["line_id"])
                 if line_id in evaluators:
                     raise AnalysisError(
@@ -492,6 +662,8 @@ class CurveService:
             ).fetchone()
             if curve is None:
                 raise AnalysisError("analysis_curve_snapshot_not_found", "曲线快照不存在", status_code=404)
+            if not CurveSources(db, run, payload).accepts(curve):
+                raise AnalysisError("analysis_curve_profile_mismatch", "无法核实标准强度与计算档案一致，请按当前档案重新拟合")
             latest_qc = self.repository._latest_qc(db, run_id)
             if curve['qc_snapshot_id'] not in self.repository._current_line_qc_ids(db, run_id, line_id, latest_qc):
                 raise AnalysisError("analysis_curve_qc_stale", "质控决定已变化，请基于最新质控重新拟合")
@@ -599,12 +771,16 @@ class CurveService:
                     "analysis_merge_curves_missing", "所有分析线必须先发布曲线", details={"line_ids": missing}
                 )
             qc = self.repository._latest_qc(db, run_id)
+            sources = CurveSources(db, run, payload)
             stale = [
                 line_id
                 for line_id, snapshot_id in active.items()
-                if db.execute(
-                    "SELECT qc_snapshot_id FROM analysis_curve_snapshots WHERE id=?", (snapshot_id,)
-                ).fetchone()[0] not in self.repository._current_line_qc_ids(db, run_id, line_id, qc)
+                for curve in db.execute(
+                    "SELECT run_id,line_id,qc_snapshot_id,points_json,diagnostics_json "
+                    "FROM analysis_curve_snapshots WHERE id=?", (snapshot_id,)
+                )
+                if not sources.accepts(curve)
+                or curve["qc_snapshot_id"] not in self.repository._current_line_qc_ids(db, run_id, line_id, qc)
             ]
             if stale or not all(_qc_group_publishable(group) for group in json.loads(qc['groups_json'])):
                 raise AnalysisError(
@@ -667,10 +843,7 @@ class CurveService:
                         from .legacy_curves import merge_legacy_lines
                         selected = merge_legacy_lines(items)
                     else:
-                        selected = next(
-                            (item for item in items if item["valid_range_min"] <= item["value"] <= item["valid_range_max"]),
-                            items[-1],
-                        )
+                        selected = merge_modern_lines(items)
                     values.append(
                         {
                             "element": element,

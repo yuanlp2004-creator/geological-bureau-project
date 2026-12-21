@@ -244,6 +244,8 @@ class MaintenanceService:
         if destination.resolve() == self.database.path.resolve().parent:
             raise MaintenanceError("MAINTENANCE_BACKUP_PATH", "备份目录不能与数据库目录相同")
         stamp = self._now().strftime("%Y%m%dT%H%M%SZ")
+        if filename and (filename != Path(filename).name or filename in {".", ".."}):
+            raise MaintenanceError("MAINTENANCE_BACKUP_PATH", "备份文件名不能包含目录")
         target = destination / (filename or f"geospectrum-{stamp}-{uuid.uuid4().hex[:8]}.sqlite3")
         if target.exists():
             raise MaintenanceError("MAINTENANCE_BACKUP_PATH", "备份文件已存在", 409, {"path": str(target)})
@@ -259,13 +261,17 @@ class MaintenanceService:
                     replica.commit()
                 finally:
                     replica.close()
-            os.replace(temporary, target)
-            verification = self._verify_path(target, source_snapshot)
-            backup_hash = self._sha256(target)
+            verification = self._verify_path(temporary, source_snapshot)
+            backup_hash = self._sha256(temporary)
             created = utc_now()
             expires = (self._now() + timedelta(days=retention_days)).isoformat(timespec="milliseconds")
             backup_id = str(uuid.uuid4())
             with self.database.write() as connection:
+                # Serialize publication with retention, after the expensive checks.
+                connection.execute("BEGIN IMMEDIATE")
+                if target.exists() or target.is_symlink():
+                    raise MaintenanceError("MAINTENANCE_BACKUP_PATH", "备份文件已存在", 409, {"path": str(target)})
+                temporary.rename(target)
                 connection.execute(
                     (
                         "INSERT INTO maintenance_backups(id, kind, source_path, backup_path, "
@@ -401,12 +407,12 @@ class MaintenanceService:
         return {"operation_id": operation_id, "result": [list(row) for row in result]}
 
     def reclaim(self, actor_user_id: int | None = None) -> dict[str, Any]:
-        with self.database.read() as connection:
+        # Hold the application's writer slot across both snapshots. VACUUM
+        # itself must run outside a SQLite transaction, before any DML.
+        with self.database.write() as connection:
             before = self._snapshot(connection)
             free_before = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
-        with self.database._write_lock, self.database.connect() as connection:
             connection.execute("VACUUM")
-        with self.database.read() as connection:
             after = self._snapshot(connection)
             free_after = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
         if before != after:
@@ -430,27 +436,55 @@ class MaintenanceService:
         }
 
     def retention(self, actor_user_id: int | None = None) -> dict[str, Any]:
-        now = self._now()
+        now = self._now().isoformat(timespec="milliseconds")
         removed: list[str] = []
+        skipped: list[dict[str, str]] = []
         with self.database.read() as connection:
             rows = connection.execute(
-                (
-                    "SELECT id, backup_path, retention_expires_at FROM maintenance_backups WHERE "
-                    "retention_expires_at IS NOT NULL AND retention_expires_at < ?"
-                ),
-                (now.isoformat(timespec="milliseconds"),),
+                "SELECT id, backup_path, backup_sha256, byte_length, retention_expires_at, status "
+                "FROM maintenance_backups WHERE kind='online' ORDER BY rowid DESC"
             ).fetchall()
+        # A path can be reused. Only its last registered snapshot can own the file.
+        seen: set[Path] = set()
         for row in rows:
             path = Path(row["backup_path"])
+            if path in seen:
+                continue
+            seen.add(path)
+            if not row["retention_expires_at"] or row["retention_expires_at"] >= now or row["status"] == "failed":
+                continue
             try:
-                path.unlink(missing_ok=True)
-                removed.append(str(path))
+                if not path.is_file():
+                    continue
+                before = path.stat()
+                if (not path.is_absolute() or path.is_symlink() or path.resolve() != path
+                        or path.samefile(self.database.path) or before.st_size != row["byte_length"]
+                        or self._sha256(path) != row["backup_sha256"]):
+                    skipped.append({"id": row["id"], "reason": "backup_file_changed"})
+                    continue
+                with self.database.write() as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    latest = connection.execute(
+                        "SELECT id, retention_expires_at FROM maintenance_backups "
+                        "WHERE backup_path=? COLLATE NOCASE ORDER BY rowid DESC LIMIT 1", (str(path),)
+                    ).fetchone()
+                    after = path.stat()
+                    if (not latest or latest["id"] != row["id"] or latest["retention_expires_at"] != row["retention_expires_at"]
+                            or path.is_symlink() or not os.path.samestat(before, after)
+                            or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
+                        skipped.append({"id": row["id"], "reason": "backup_file_changed"})
+                        continue
+                    path.unlink()
+                    removed.append(str(path))
+            except FileNotFoundError:
+                continue
             except OSError as exc:
                 raise MaintenanceError(
                     "MAINTENANCE_RETENTION", "备份保留清理失败", 422, {"path": str(path), "reason": str(exc)}
                 ) from exc
-        operation_id = self._record_operation("retention", "completed", {"removed": removed}, actor_user_id)
-        return {"operation_id": operation_id, "removed": removed}
+        details = {"removed": removed, "skipped": skipped}
+        operation_id = self._record_operation("retention", "completed", details, actor_user_id)
+        return {"operation_id": operation_id, **details}
 
     def cleanup_logs(self, retention_days: int = 30, actor_user_id: int | None = None) -> dict[str, Any]:
         if not self.runtime_log_path:

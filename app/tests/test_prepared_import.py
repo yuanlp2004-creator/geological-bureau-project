@@ -86,6 +86,59 @@ def test_full_time_preserves_selected_burn_and_all_dark(prepared):
         service.import_records(input_for(version, storage_mode='full_interval', start_frame=3), None)
 
 
+def test_full_time_active_membership_history_number_groups_and_stale_exports(tmp_path):
+    from backend.modules.spectrum_viewer import SpectrumViewerError
+    database, service = _fixture(tmp_path)
+    version = seed_prepared(database)
+    viewer = SpectrumViewerService(database)
+
+    def save(strategy='error', revision=None):
+        return service.prepared.import_records(input_for(version, storage_mode='full_interval',
+            same_name_strategy=strategy, expected_target_revision=revision), None)['target']
+
+    first = save()
+    second = save('append', first['revision'])
+    group = 'prepared:' + second['id']
+    active = f"{group}:{second['revision']}"
+    options = {item['id']: item for item in service.full_time.options()['sources']}
+    assert options[active]['record_count'] == 2
+    assert [options[f"task:{item['task_id']}"]['collection_position'] for item in second['records']] == [1, 2]
+    original = viewer.sample_numbers(group)
+    assert len({r['number_group'] for r in original['records']}) == 2
+    merged = viewer.save_sample_numbers(group, original['revision'], [{'name': 'Y', 'repeats': 2}], None)
+    split = viewer.save_sample_numbers(group, merged['revision'], [{'name': 'Y', 'repeats': 1}], None,
+                                       preserve_remaining=True)
+    assert merged['revision'] != split['revision']
+    assert len({r['number_group'] for r in split['records']}) == 2
+    assert split == viewer.sample_numbers(group)
+    with pytest.raises(SpectrumViewerError, match='已变更'):
+        viewer.save_sample_numbers(group, merged['revision'], [], None)
+    page = service.recalculation_options(1)
+    assert page['sources'][0]['id'] == f"sample:{second['records'][1]['id']}"
+    history = service.recalculation_options(1, page='samples', before_sample=page['next_sample'])
+    assert history['sources'][0]['id'] == f"sample:{first['records'][0]['id']}"
+    third = save('replace', second['revision'])
+    current = {item['id']: item for item in service.full_time.options()['sources']}
+    assert active not in current
+    assert current[f"{group}:{third['revision']}"]['record_count'] == 1
+    assert all(current[f"task:{item['task_id']}"]['replaced'] for item in second['records'])
+    with pytest.raises(PostProcessingError, match='更换或追加'):
+        service.full_time.export({'source_id': active, 'start_frame': 1, 'end_frame': 2}, None)
+
+
+def test_corrupt_same_size_edt_rejected_before_preparation(prepared):
+    database, service, version = prepared
+    with database.write() as db:
+        blob = bytes(db.execute("SELECT burn_adcs_blob FROM spectrum_bands WHERE id=1").fetchone()[0])
+        db.execute("UPDATE spectrum_bands SET burn_sha256=?,burn_adcs_blob=? WHERE id=1",
+                   (hashlib.sha256(blob).hexdigest(), b'\xff\xff' + blob[2:]))
+    with pytest.raises(PostProcessingError, match='哈希'):
+        service.import_records(input_for(version), None)
+    with database.read() as db:
+        assert db.execute('SELECT count(*) FROM postprocessing_prepared_targets').fetchone()[0] == 0
+        assert db.execute('SELECT count(*) FROM acquisition_samples').fetchone()[0] == 0
+
+
 def test_append_keeps_target_method_and_replace_preserves_history(prepared):
     database, service, version = prepared
     first = service.import_records(input_for(version, use_method_id=False), None)['target']

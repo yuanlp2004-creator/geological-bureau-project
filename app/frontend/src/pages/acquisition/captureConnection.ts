@@ -68,5 +68,5 @@ export async function ensureCaptureConnection(token: string, profileId: number |
   const result = await api.testDeviceConnection(token, profileId, purpose)
   if (operation && !result.connected) hardwareLockStore.recordPortReleased(operation, profileId)
   if (!result.passed || !result.instrument_responded || result.connected)
-    throw new Error('未收到有效CCD响应，请在设备参数中完成连接测试后再进入摄谱')
+    throw new ApiError('未收到有效CCD响应，请在设备参数中完成连接测试后再进入摄谱', 409, 'serial_connection_failed')
 }

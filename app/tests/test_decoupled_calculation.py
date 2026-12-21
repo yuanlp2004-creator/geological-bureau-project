@@ -61,6 +61,14 @@ def test_pure_legacy_curve_calculation_keeps_internal_standard_and_diagnostics()
     with pytest.raises(PostProcessingError) as background:
         legacy_net((10, 0), {"back": 1}, background_ratio=True)
     assert background.value.code == "postprocessing_background_invalid"
+    # The first sample remains valid, but a zero/negative denominator in the
+    # second cannot be replaced by the legacy display floor and exported.
+    for pair in ((4, 4), (1, 4)):
+        source.matrix[1][1] = pair
+        with pytest.raises(PostProcessingError) as invalid:
+            recalculate_legacy(source, lines, evaluators, "legacy_2_0_2")
+        assert invalid.value.code == "postprocessing_internal_standard_invalid"
+        assert invalid.value.details == {"line_id": "L1", "sample_index": 1}
 
 
 def test_document_geometry_and_pagination_accept_internal_settings():

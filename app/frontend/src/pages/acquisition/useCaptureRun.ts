@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type RefOb
 import { acquireHardwareOperation, hardwareLockStore, useHardwareOwner } from '../../stores/hardwareLockStore'
 import type { CaptureRecovery, OperationToken } from '../../stores/hardwareLockStoreCore'
 import { updateCaptureTask } from './CaptureTurnPages'
+import { useCaptureAlerts } from './useCaptureAlerts'
 import { captureActivity, checkCaptureShutdown, ensureCaptureConnection } from './captureConnection'
 import { captureClock, isAcquisitionTask, readActiveTurn, type CaptureAction, type CaptureDraft, type CaptureTask } from './captureWorkflow'
 
@@ -52,6 +53,7 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
   const { token, active, canExecute, canWrite, selected, runningTask, recovery, busy, setBusy, onToast, setTasks, setSelected } = options
   const { owner } = recovery
   const dispersion = owner === 'dispersion'
+  const alerts = useCaptureAlerts(active, owner, selected)
   useHardwareOwner(token, owner, active, recovery)
   const { generation } = options
   const pendingStep = useRef<Promise<void> | null>(null)
@@ -70,9 +72,7 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
   function applyTask(task: T, message?: string) {
     setSelected(task)
     setTasks(current => updateCaptureTask(current, task))
-    if (dispersion && task.status === 'failed' && selected?.status !== 'failed' && task.failure_message)
-      onToast(task.failure_message)
-    else if (message) onToast(message)
+    if (message) onToast(message)
   }
 
   const clock = captureClock(selected, automaticId, dispersion)
@@ -89,12 +89,13 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
       if (!valid()) return
       hardwareLockStore.observeCapture(observation, owner, captureActivity(next), selected.active_capture_id ?? selected.id)
       applyTask(next)
+      alerts.outcome(next)
       if (!captureClock(next, automaticId, dispersion)) setAutomaticId(null)
     } catch (error) {
       if (!valid()) return
       setAutomaticId(null)
       hardwareLockStore.observeFailure(token, observation, error, recovery)
-      onToast(error instanceof Error ? error.message : dispersion ? '色散操作失败' : '摄谱推进失败')
+      alerts.failure(error, 'step', dispersion ? '色散操作失败' : '摄谱推进失败')
       await options.recover?.(selected.id, epoch, 'step', error)
     }
   }
@@ -128,6 +129,7 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
     if (occupied()) return
     const operation = acquireHardwareOperation({ owner, kind: 'capture_choose', taskId: choice.id, profileId: choice.profileId }, onToast)
     if (!operation) return
+    alerts.reset()
     const epoch = ++generation.current
     controlling.current = { operation }
     setAutomaticId(null)
@@ -144,7 +146,8 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
       hardwareLockStore.failOperation(operation, error, recovery)
       if (epoch === generation.current) {
         choice.onFailure?.()
-        onToast(error instanceof Error ? error.message : '读取摄谱任务失败')
+        if (!alerts.failure(error, 'choose', '读取摄谱任务失败'))
+          onToast(error instanceof Error ? error.message : '读取摄谱任务失败')
       }
     } finally {
       controlling.current = null
@@ -178,6 +181,7 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
     if (!operation) return
     const epoch = ++generation.current
     const pending: PendingControl<T> = { operation }
+    alerts.reset()
     controlling.current = pending
     if (halt) setAutomaticId(null)
     setBusy(true)
@@ -214,12 +218,15 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
       if (epoch !== generation.current) return
       if (prepare) command.onDraftSelected?.()
       applyTask(next, command.message?.(next))
+      if (!halt || next.stop_confirmed !== true) alerts.outcome(next)
       setAutomaticId(!halt && captureClock(next, next.id, dispersion) ? next.id : null)
     } catch (error) {
       if (operation) hardwareLockStore.failOperation(operation, error, recovery)
       if (epoch !== generation.current) return
       setAutomaticId(null)
-      onToast(error instanceof Error ? error.message : halt ? '停止操作失败，请重试' : '采集控制失败')
+      const fallback = halt ? '停止操作失败，请重试' : '采集控制失败'
+      if (!alerts.failure(error, halt ? 'stop' : 'control', fallback))
+        onToast(error instanceof Error ? error.message : fallback)
       await options.recover?.(target.id, epoch, action, error)
     } finally {
       if (controlling.current === pending) {
@@ -229,5 +236,5 @@ export function useCaptureRun<T extends CaptureTask>(options: RunOptions<T>) {
     }
   }
 
-  return { control, choose, occupied, applyTask }
+  return { control, choose, occupied, applyTask, alertDialog: alerts.dialog }
 }

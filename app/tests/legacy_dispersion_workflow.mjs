@@ -2,6 +2,36 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import {call,navigate} from './contract_browser_support.mjs'
 
+export async function checkDispersionLineSearch(page, checks) {
+  const base = '/api/v1/dispersion/tasks'
+  let task = await call(page, base, { name: '色散临时线位', ccd_indices: [0], frame_count: 3,
+    dark_frame_count: 1, pre_excitation_seconds: 0,
+    lines: [100, 200, 300, 400].map((point, i) => ({element: 'Fe', wavelength_nm: 250 + i * 2, ccd_index: 0, actual_position: point})) })
+  const path = `${base}/${task.id}`
+  task = await call(page, path + '/start', {})
+  for (let n = 0; n < 30 && task.status !== 'completed'; n++) task = await call(page, path + '/step', {})
+  assert.equal(task.status, 'completed')
+  await navigate(page, 'analysis-tests', '色散曲线', '[data-testid="dispersion-page"][data-view="curve"]')
+  const host = page.getByTestId('dispersion-page')
+  const selector = host.getByLabel('选择谱线', {exact: true})
+  const line = task.lines[0]
+  await selector.selectOption(String(line.id))
+  const moved = page.waitForResponse(r => new URL(r.url()).pathname === path + '/lines/' + line.id + '/move')
+  await selector.press('Control+ArrowRight')
+  const move = await moved
+  assert.equal(move.status(), 200)
+  assert.equal((await move.json()).located_position, (line.located_position ?? line.expected_position) + 1)
+  await host.locator('button[aria-label="校正谱线"]:enabled').waitFor()
+  const locating = page.waitForResponse(r => new URL(r.url()).pathname === path + '/lines/locate-all')
+  await selector.press('F6')
+  const reply = await locating
+  assert.equal(reply.status(), 200)
+  assert.equal(new URL(reply.url()).searchParams.get('legacy_window'), 'true')
+  const current = await call(page, path)
+  assert.equal(current.lines.find(item => item.id === line.id).saved_position, line.saved_position)
+  checks.push('色散曲线选线后 Ctrl+右移，移动完成后在选线框按 F6 使用旧版窗口，已保存位置不变')
+}
+
 export async function checkLegacyDispersion(page,fixture,result,output) {
   const check=text=>{result.checks.push(text);console.log(`PASS: ${text}`)}
   const entries=(await call(page,'/api/v1/capabilities')).capabilities.flatMap(item=>item.navigation_entries)

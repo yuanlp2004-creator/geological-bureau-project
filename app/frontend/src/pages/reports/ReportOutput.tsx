@@ -2,11 +2,28 @@ import { Eye, Files } from 'lucide-react'
 import type { Report } from '../../api'
 import type { ReportSummary } from '../../api/reports'
 import { PreviewFrame } from '../../components/PreviewFrame'
+import { sampleNumberLabel } from '../../components/sampleNumberLabel'
 import type { ReactNode } from 'react'
 import { reportSourceLabel, reportStatusLabel } from './reportPreviewActions'
 
+// 多元素报告对同一条记录只显示一次。依据报告内的冻结来源复核，不重新访问采集任务。
+export function ReportSampleNumbers({ report }: { report: Report }) {
+  const records = new Map<string, string>()
+  for (const row of report.model.rows) {
+    for (const source of row.sample_number_history ?? []) {
+      const key = `批次 #${row.analysis_run_id} · 记录 #${source.id}`
+      records.set(key, sampleNumberLabel(row.sample_display_name ?? row.sample_name, source))
+    }
+  }
+  return records.size ? <div className="report-sample-numbers" role="region" aria-label="样号复核" tabIndex={0}>
+    {[...records].map(([key, label]) => <div key={key}>{key}　<strong>{label}</strong></div>)}
+  </div> : null
+}
+
 type Props = {
   reports: ReportSummary[]
+  listLoading: boolean
+  loadOlder?: () => Promise<void>
   active: Report | null
   selectedId?: number
   loading: boolean
@@ -17,13 +34,23 @@ type Props = {
   preview: (report: Report) => Promise<void>
 }
 
-export function ReportOutput({ reports, active, selectedId, loading, error, retry, disabled, selectReport, preview }: Props) {
+function sourceId(report: ReportSummary | Report) {
+  const id = report.source_run_ids[0] ?? report.first_legacy_result_id ??
+    ('model' in report ? report.model.legacy_sources?.[0]?.id : undefined)
+  return id ? ` #${id}` : ''
+}
+
+export function ReportOutput({ reports, listLoading, loadOlder, active, selectedId, loading, error, retry, disabled, selectReport, preview }: Props) {
   return (
     <section className="surface report-output">
       <div className="surface-heading">
         <div>
           <h2>报告版本</h2>
         </div>
+        {loadOlder && <button type="button" className="secondary-button compact-button"
+          disabled={listLoading || disabled} onClick={() => void loadOlder()}>
+          {listLoading ? '加载中…' : '加载更早报告'}
+        </button>}
         {active && (
           <span className={`state-chip ${active.status}`}>
             v{active.version} · {reportStatusLabel(active.status)}
@@ -51,7 +78,7 @@ export function ReportOutput({ reports, active, selectedId, loading, error, retr
             </option>
             {reports.map((report) => (
               <option key={report.id} value={report.id}>
-                {report.report_number} v{report.version} · {reportStatusLabel(report.status)} · {reportSourceLabel(report)}
+                {report.report_number} v{report.version} · {reportStatusLabel(report.status)} · {reportSourceLabel(report)}{sourceId(report)}
               </option>
             ))}
           </select>
@@ -68,9 +95,10 @@ export function ReportOutput({ reports, active, selectedId, loading, error, retr
             <strong>
               {active.report_number} v{active.version}
             </strong>
-            <span>{reportSourceLabel(active)} · {active.model.rows.length} 行</span>
+            <span>{reportSourceLabel(active)}{sourceId(active)} · {active.model.rows.length} 行</span>
             {active.model.provenance_note && <span>{active.model.provenance_note}</span>}
           </div>
+          <ReportSampleNumbers report={active} />
           <div className="report-format-actions">
             <button className="secondary-button" disabled={disabled} onClick={() => void preview(active)}>
               <Eye size={16} />

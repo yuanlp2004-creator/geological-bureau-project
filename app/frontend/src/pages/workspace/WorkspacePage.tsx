@@ -12,6 +12,8 @@ import {
   Gauge,
   Info,
   MessageSquareText,
+  Plug,
+  Unplug,
   ShieldCheck,
   SlidersHorizontal,
   SquareTerminal,
@@ -64,7 +66,13 @@ export function Workspace({
     : deviceReady && deviceStatus.port != null ? `COM${deviceStatus.port}`
     : deviceReady && deviceStatus.transport === 'serial' ? '串口' : '—'
   const deviceState = canReadDevices ? deviceStatus.stateLabel : '未授权'
-  const deviceActive = deviceReady && (deviceStatus.connected || deviceStatus.activeCapturesCount > 0) && !deviceStatus.lastError
+  const deviceFault = canReadDevices && (deviceStatus.status === 'error'
+    || (deviceReady && (deviceState === '连接异常' || !!deviceStatus.lastError)))
+  const deviceActive = deviceReady && !deviceFault && (deviceStatus.connected || deviceStatus.activeCapturesCount > 0)
+  const deviceTone = deviceFault ? 'protocol-error' : deviceActive ? 'protocol-ok'
+    : deviceReady ? 'protocol-pending' : 'protocol-neutral'
+  const DeviceIcon = !deviceReady && !deviceFault ? Clock3 : deviceActive ? Plug : Unplug
+  const deviceDetail = canReadDevices ? deviceStatus.lastError ?? undefined : undefined
 
   const clearEvents = async () => {
     if (!canClearEvents) {
@@ -112,10 +120,16 @@ export function Workspace({
                 <span className="current-method-label">当前运行方法</span>
                 <h2>{currentMethod?.title || '尚未选择运行方法'}</h2>
               </div>
-              <span className={`ready-badge ${hasCurrentMethod ? '' : 'pending'}`}>
-                {hasCurrentMethod ? <CheckCircle2 size={14} /> : <Clock3 size={14} />}
-                {hasCurrentMethod ? `版本 ${currentMethod?.version}` : '等待选择'}
-              </span>
+              <div className="workspace-status-badges">
+                <span className={`ready-badge ${hasCurrentMethod ? '' : 'pending'}`}>
+                  {hasCurrentMethod ? <CheckCircle2 size={14} /> : <Clock3 size={14} />}
+                  {hasCurrentMethod ? `版本 ${currentMethod?.version}` : '等待选择'}
+                </span>
+                <span className={deviceTone} title={deviceDetail}>
+                  <DeviceIcon size={14} aria-hidden="true" />
+                  {deviceChannel === '—' ? '设备' : deviceChannel} · {deviceState}
+                </span>
+              </div>
             </div>
             <div className="readiness-grid">
               <ReadinessItem
@@ -245,13 +259,12 @@ export function Workspace({
             <div className="protocol-row">
               <span>运行环境</span>
               <code>{isDesktop ? 'Tauri 2' : '浏览器'}</code>
-              <span className="protocol-ok">{isDesktop ? '桌面程序' : '浏览器预览'}</span>
+              <span className="protocol-neutral">{isDesktop ? '桌面程序' : '浏览器预览'}</span>
             </div>
             <div className="protocol-row">
               <span>设备通道</span>
               <code>{deviceChannel}</code>
-              <span className={deviceActive ? 'protocol-ok' : 'protocol-error'}
-                title={canReadDevices ? deviceStatus.lastError ?? undefined : undefined}>{deviceState}</span>
+              <span className={deviceTone} title={deviceDetail}>{deviceState}</span>
             </div>
           </section>
         </aside>
@@ -275,11 +288,8 @@ function StatCard({
 }) {
   return (
     <div className={`stat-card ${tone}`}>
-      <div className="stat-icon">
-        <Icon size={17} />
-      </div>
       <div>
-        <span>{label}</span>
+        <span><Icon size={14} aria-hidden="true" />{label}</span>
         <strong>{value}</strong>
         <small>{note}</small>
       </div>

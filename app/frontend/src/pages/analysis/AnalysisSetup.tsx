@@ -24,7 +24,7 @@ type SetupOptions = {
 
 type Draft = NonNullable<AnalysisPageSnapshot['picker']>
 const initialDraft: Draft = {
-  sampleIds: [], name: '', profile: null, slowMode: true, timeout: 300,
+  sampleIds: [], name: '', profile: null,
   legacy: false, legacyIds: [], legacyMethod: null,
 }
 
@@ -108,10 +108,13 @@ export function useAnalysisSetup({
       return api.createAnalysisRun(token, {
         name: input.legacy ? selected.name : input.name.trim() || selected.name,
         acquisition_sample_ids: sampleIds,
+        ...(!input.legacy && options && { confirmed_capture_numbers: sampleIds.map(id => {
+          const sample = options.samples.find(item => item.id === id)!
+          return { sample_name: sample.sample_name, number_group: sample.number_group, number_position: sample.number_position }
+        }) }),
         method_version_id: method.method_version_id,
         calculation_profile: profile,
-        slow_mode: input.slowMode,
-        intervention_timeout_seconds: input.timeout,
+        slow_mode: false,
       })
     }, '谱图已打开，方法版本和输入已锁定', undefined,
     error => feedback.report(error, '打开谱图失败', {
@@ -141,9 +144,7 @@ export function useAnalysisSetup({
   const openLegacy = async (result: LegacyOpened) => {
     if (!canExecute) return
     const valid = ticket()
-    const legacyIds = result.records?.filter(record => record.sample_no > 0 && record.sample_name?.trim())
-      .map(record => record.id) ?? result.record_ids
-    const input = { ...draft, legacy: true, legacyIds, legacyMethod: null }
+    const input = { ...draft, legacy: true, legacyIds: [] as number[], legacyMethod: null }
     change(input)
     let next
     try {
@@ -153,13 +154,18 @@ export function useAnalysisSetup({
       return
     }
     if (!valid() || !next) return
+    const numbered = new Set(next.legacy_sources
+      .filter(record => (record.sample_no ?? 0) > 0 && record.sample_name?.trim()).map(record => record.id))
+    const legacyIds = result.record_ids.filter(id => numbered.has(id))
+    const opened = { ...input, legacyIds }
+    change(opened)
     const candidates = legacyMethods(next)
     const method = candidates.find(item => item.method_version_id === currentMethodVersionId)
       ?? (candidates.length === 1 ? candidates[0] : null)
     if (!legacyIds.length) {
       feedback.show('文件中没有可直接分析的已编号样品，请核对样号', ['record_ids'])
     } else if (method) {
-      const ready = { ...input, legacyMethod: method.method_version_id }
+      const ready = { ...opened, legacyMethod: method.method_version_id }
       change(ready)
       if (await openSelection(ready, describeSelection(next, ready))) return
     }

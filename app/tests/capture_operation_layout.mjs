@@ -113,8 +113,10 @@ export async function checkCaptureOperations(page, result, output) {
   const editor = page.getByRole('dialog', { name: '预录样号', exact: true })
   assert.deepEqual(await editor.locator('footer button').allTextContents(), ['关闭', '确认'])
   assert.equal(await editor.getByRole('button', { name: '使用此样号表', exact: true }).count(), 0)
-  assert.equal(await editor.getByRole('button', { name: '插入样品', exact: true }).count(), 0)
   await editor.getByLabel('选择样品队列').selectOption(String(queue.id))
+  for (const name of ['添加样品', '插入样品']) {
+    await editor.getByRole('button', { name, exact: true }).waitFor()
+  }
   await editor.getByRole('button', { name: '关闭', exact: true }).click()
   await editor.waitFor({ state: 'hidden' })
   assert.equal((await call(page, '/api/v1/sample-queues/current'))?.id, currentQueue?.id)

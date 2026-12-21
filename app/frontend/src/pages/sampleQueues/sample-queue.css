@@ -166,7 +166,9 @@
   --sample-role-mark: var(--sample-control-mark);
   --sample-role-bg: var(--sample-control-bg);
 }
-.sample-number-toolbar { margin-bottom: 10px; }
+.sample-number-toolbar { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between;
+  align-items: center; color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+.sample-number-toolbar .sample-number-hint { font-size: 11px; }
 .sample-number-toolbar nav { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
 .sample-number-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 2px; }
 .sample-number-table { min-width: 0; table-layout: fixed; border-collapse: collapse; color: var(--ink); }
@@ -182,7 +184,7 @@
 .sample-number-cell:hover { background: var(--surface-soft); }
 .sample-number-cell[aria-pressed="true"] { background: var(--ui-selected); }
 .sample-number-table [data-sample-fill-preview] .sample-number-cell { background: var(--ui-selected); }
-.sample-fill-handle { position: absolute; right: 0; bottom: 0; z-index: 1; width: 10px; height: 10px; padding: 0;
+.sample-fill-handle { position: absolute; right: 0; bottom: 0; z-index: 1; width: 13px; height: 13px; padding: 0;
   border: 1px solid var(--surface); border-radius: 0; background: var(--ui-accent); cursor: crosshair; touch-action: none; }
 .sample-number-cell[data-sample-active="true"] { box-shadow: inset 2px 0 var(--sample-role-mark, transparent), inset 0 0 0 1px var(--ui-accent); }
 :root .app-shell .sample-queue-page .sample-number-table .sample-number-cell strong { display: block; width: 100%; min-width: 0; font: 12px/13px Consolas, 'Microsoft YaHei UI', monospace; white-space: normal; word-break: break-all; }
@@ -230,6 +232,19 @@
   grid-template-rows: minmax(0, 1fr);
   min-height: 20rem;
   padding-bottom: 10px;
+}
+:root .app-shell dialog.spectroscopy-task-dialog:has(.sample-queue-workspace) {
+  width: min(1040px, calc(100vw - 40px));
+  height: min(900px, calc(100dvh - 48px));
+}
+:root .app-shell .spectroscopy-task-fields:has(> .sample-queue-workspace) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  padding: 8px 12px;
+}
+:root .app-shell .spectroscopy-task-fields > .sample-queue-workspace {
+  min-width: 0;
+  padding: 0;
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-queue-grid {
   grid-template-rows: auto minmax(0, 1fr);
@@ -299,17 +314,25 @@
   border: 0;
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-fields {
-  grid-template-columns: 100px minmax(0, 220px) minmax(0, 260px) 84px;
+  flex: 1 1 480px;
+  max-width: 708px;
+  grid-template-columns: 120px minmax(0, 11fr) minmax(0, 13fr) 84px;
   gap: 8px;
   min-width: 0;
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-existing .sample-entry-fields {
-  grid-template-columns: 100px minmax(0, 260px) 84px;
+  flex-basis: 360px;
+  max-width: 480px;
+  grid-template-columns: 120px minmax(0, 1fr) 84px;
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-entry-actions {
   gap: 6px;
 }
-:root .app-shell .sample-queue-page.sample-queue-workspace :is(.sample-entry-actions, .sample-number-detail-actions, .queue-context-controls > .file-actions) > button {
+:root .app-shell .sample-queue-page.sample-queue-workspace :is(.sample-entry-actions, .queue-context-controls > .file-actions) > button {
+  min-height: var(--ui-control);
+  height: var(--ui-control);
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-detail-actions > button {
   min-height: 32px;
   height: 32px;
   padding-block: 4px;
@@ -322,9 +345,21 @@
   margin-top: 7px;
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin-bottom: 5px;
   padding-top: 5px;
   border-top: 1px solid var(--ui-border);
+}
+:root .app-shell .sample-queue-workspace .sample-number-toolbar :is(nav, .sample-number-location) {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+:root .app-shell .sample-queue-workspace .sample-number-location strong {
+  margin-left: 3px;
+  color: var(--ui-accent);
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-toolbar .icon-button {
   width: 30px;
@@ -334,6 +369,15 @@
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-scroll {
   scrollbar-gutter: stable;
   scroll-padding-top: 29px;
+  border-radius: 5px;
+}
+:root .app-shell .sample-queue-workspace .sample-number-table {
+  font-variant-numeric: tabular-nums;
+}
+:root .app-shell .sample-queue-workspace .sample-number-table th {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-table thead th {
   position: sticky;
@@ -341,10 +385,48 @@
   z-index: 2;
   box-shadow: 0 1px 0 var(--ui-border);
 }
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-table th[data-current-axis] {
+  color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-selected));
+  box-shadow: inset 0 -2px var(--ui-accent);
+}
+:root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-table th[scope="row"][data-current-axis] {
+  box-shadow: inset -2px 0 var(--ui-accent);
+}
+:root .app-shell .sample-queue-workspace .sample-number-table .sample-number-cell {
+  border-radius: 0;
+}
+:root .app-shell .sample-queue-workspace .sample-skip-notice,
+:root .app-shell .sample-queue-workspace .sample-number-cell[data-skip] strong {
+  color: var(--ui-danger);
+}
+:root .app-shell .sample-queue-workspace .sample-number-scroll:focus-within .sample-number-cell[data-sample-active="true"] {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: -2px;
+  box-shadow: inset 4px 0 var(--sample-role-mark, transparent);
+}
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-detail {
   min-width: 0;
   margin-top: 6px;
   padding: 6px 10px;
+  background: var(--ui-soft);
+  font-variant-numeric: tabular-nums;
+}
+:root .app-shell .sample-queue-workspace .sample-number-detail :is(dt, .sample-number-hint) {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+:root .app-shell .sample-queue-workspace .sample-number-detail .sample-number-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+:root .app-shell .sample-queue-workspace .sample-number-hint svg {
+  flex: none;
+  color: var(--ui-accent);
+}
+:root .app-shell .sample-queue-workspace .sample-number-edit-error {
+  color: var(--ui-danger);
 }
 :root .app-shell .sample-queue-page.sample-queue-workspace .sample-number-detail dl {
   grid-template-columns: minmax(125px, 260px) auto auto minmax(80px, 160px);

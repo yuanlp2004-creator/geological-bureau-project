@@ -8,6 +8,7 @@ import sqlite3
 from typing import Any
 
 from ...db import utc_now
+from .compensation import compensate, compensation_notices, retain_gap
 from .execution import capture_completed, countdown_tick, frame_received
 from .frame_store import store_damaged, store_event, virtual_time
 from .monitoring import evaluate_event_monitoring, format_anomaly_summary
@@ -202,28 +203,47 @@ class CaptureProgress:
     def save_frame(self, task_id, request, frame, actor_user_id, *, serial):
         phase, frame_index = request.phase, request.frame_index
         isolated = request.isolated
+        gap = serial and frame.event_type == 'frame_gap'
         with self.database.write() as db:
             task = self.repository._context(task_id, db)[0]
             sample = self.repository._current_sample(db, task_id, int(task["current_repeat_index"]))
-            state = get_monitoring_state(db, task_id) if isolated else None
+            state = get_monitoring_state(db, task_id) if isolated or serial else {}
             observation = None
-            if isolated and phase == 'burn':
+            if gap:
+                if state.get('attempt_anomalies') and not state.get('frame_gaps'):
+                    state['before_gap'] = [state['last_summary'], state['observation']]
+                slot = f"{'燃烧' if phase == 'burn' else '空白'}第 {frame_index + 1} 帧"
+                state.setdefault('frame_gaps', []).append(slot)
+                observation = {**frame.details, 'detected': ['frame_fault'], 'abnormal': True}
+                anomalies = list(dict.fromkeys([*state.get('attempt_anomalies', []), 'frame_fault']))
+                state.update(status='alert', last_summary=frame.message, last_anomalies=anomalies,
+                             attempt_anomalies=anomalies, observation=observation)
+                # Store the physical short read immediately in an immutable decision. The frame slot
+                # itself is write-once: fill it only after confirmed completion, or mark it damaged.
+                warning_id = self.monitor_decision(db, task, request.turn_index, state, 'warn', frame.message, actor_user_id)
+                if len(state['frame_gaps']) == 1:
+                    state['pending_gap_id'] = warning_id
+                save_monitoring_state(db, task_id, state)
+            elif isolated and phase == 'burn':
                 observation = evaluate_event_monitoring(frame.ccds, request.binding, request.settings['thresholds'],
                     radius_override=request.settings['search_radius_points'], selected_ccds=request.ccds)
                 self._record_observation(db, task, state, observation, frame_index, phase, request.turn_index, actor_user_id)
                 save_monitoring_state(db, task_id, state)
             elapsed = (frame.details["elapsed_ms"] if serial
                        else virtual_time(task, int(sample["repeat_index"]), phase, frame_index))
-            store_event(db, task, sample, phase, frame_index, frame, elapsed,
-                        attempt=state['attempt'] if state else 0, monitoring=observation,
-                        isolate_attempts=isolated)
+            if not gap or len(state['frame_gaps']) > 1:
+                store_event(db, task, sample, phase, frame_index, frame, elapsed,
+                            damaged=gap, damage_code=frame.details['code'] if gap else None,
+                            damage_message=frame.message if gap else None,
+                            attempt=state.get('attempt', 0), monitoring=observation,
+                            isolate_attempts=isolated)
             progress = frame_received(phase, burn_captured=int(task["burn_frames_captured"]),
                                      dark_captured=int(task["dark_frames_captured"]), burn_count=int(task["burn_frame_count"]),
                                      dark_count=int(task["dark_frame_count"]))
             turn_finished = progress.next_phase is None
             # Serial captures also retain this phase until the port has settled.
             next_state = progress.next_phase or (phase if isolated or serial else 'completed')
-            message = f"{phase} 第 {frame_index + 1} 帧已保存"
+            message = frame.message if gap else f"{phase} 第 {frame_index + 1} 帧已保存"
             db.execute(
                 "UPDATE acquisition_tasks SET status=?, burn_frames_captured=?, dark_frames_captured=?, "
                 "last_event_json=?, last_message=?, updated_at=? WHERE id=?",
@@ -231,16 +251,34 @@ class CaptureProgress:
                  message, utc_now(), task_id),
             )
             details = {"phase": phase, "frame_index": frame_index, "repeat_index": sample["repeat_index"]}
-            self.repository._message(db, task_id, "info", "frame.capture", message, details)
+            if not gap:
+                self.repository._message(db, task_id, "info", "frame.capture", message, details)
             self.repository._audit(
-                db, actor_user_id, "acquisition.frame.capture", task_id,
+                db, actor_user_id, "acquisition.anomaly.detected" if gap else "acquisition.frame.capture", task_id,
                 {**details, "sha256": frame.details.get("sha256", ""),
+                 **({"actual": frame.details["actual"], "expected": frame.details["expected"],
+                     "anomaly_kinds": ["frame_fault"], "attempt": state["attempt"], "turn_index": request.turn_index} if gap else {}),
                  **({"communication": frame.details.get("communication", []),
                      "turn_position": frame.details.get("turn_position")} if serial else {})},
             )
             if turn_finished and not isolated and not serial:
                 next_state = self.finish_repeat(db, task, sample, actor_user_id)
-        return task, sample, turn_finished, next_state
+        return task, sample, turn_finished, next_state, state.get('frame_gaps', [])
+
+    def compensate_gap(self, db, task, sample, turn_index, actor):
+        state = get_monitoring_state(db, task['id'])
+        summary, evidence = compensate(db, task, sample, state, turn_index)
+        other = [kind for kind in state['attempt_anomalies'] if kind != 'frame_fault']
+        prior_summary, prior_observation = state['last_summary'], state['observation']
+        before_gap = state.pop('before_gap', None)
+        if before_gap and prior_observation.get('code') == 'serial_frame_incomplete':
+            prior_summary, prior_observation = before_gap
+        state.update(status='alert', last_summary=summary, observation=evidence)
+        self.monitor_decision(db, task, turn_index, state, 'correct', summary, actor)
+        if other:
+            state.update(last_summary=f'{summary}。{prior_summary}', observation=prior_observation)
+        state['attempt_anomalies'] = other
+        save_monitoring_state(db, task['id'], state)
 
     def save_fault(self, task, sample, request, event, actor):
         code = event.details.get('code', 'frame_fault')
@@ -272,6 +310,7 @@ class CaptureProgress:
             self.repository._audit(db, actor, f'acquisition.decision.{action}', task_id, details)
         self.repository._message(db, task_id, 'error' if action == 'stop' else 'warning' if detected else 'info',
                                  f'monitoring.{action}', summary, details)
+        return decision_id
 
     def _record_observation(self, db, task, state, result, frame_index, phase, turn_index, actor):
         detected = result['detected']
@@ -292,6 +331,7 @@ class CaptureProgress:
 
     @staticmethod
     def _reset_attempt(state):
+        state.pop('frame_gaps', None)
         state.update(attempt=0, retry_count=0, awaiting_intervention=False, can_accept=False,
                      accept_blocked_reason=None, attempt_anomalies=[], observation={})
 
@@ -376,7 +416,7 @@ class CaptureProgress:
                 ),
             )
         else:
-            self._complete_task(db, task, completed_repeats, actor_user_id)
+            self._complete_task(db, task, completed_repeats, actor_user_id, accepted_attempts)
         return status
 
     def _complete_task(
@@ -385,6 +425,7 @@ class CaptureProgress:
         task: sqlite3.Row,
         completed_repeats: int,
         actor_user_id: int | None,
+        accepted_attempts,
     ) -> None:
         """在同一事务内保存任务结果、关联队列并记录完成消息与审计。"""
         task_id = int(task["id"])
@@ -395,10 +436,14 @@ class CaptureProgress:
         task_hash = hashlib.sha256(
             "|".join(row["result_sha256"] or "" for row in sample_hashes).encode("ascii")
         ).hexdigest()
+        corrections = compensation_notices(db, task_id, winners=accepted_attempts)
+        message = '全部采集完成'
+        if corrections:
+            message += '，' + (corrections[0] if len(corrections) == 1 else f'含 {len(corrections)} 次缺帧补偿')
         db.execute(
             "UPDATE acquisition_tasks SET status='completed', completed_repeats=?, result_sha256=?, "
             "completed_at=?, last_message=?, updated_at=? WHERE id=?",
-            (completed_repeats, task_hash, utc_now(), "全部采集完成", utc_now(), task_id),
+            (completed_repeats, task_hash, utc_now(), message, utc_now(), task_id),
         )
         if task["queue_id"] is not None and task["queue_item_id"] is not None and task["sample_kind"] != "preheat":
             self.repository.sample_queues.attach_acquisition(
@@ -413,7 +458,7 @@ class CaptureProgress:
             task_id,
             "success",
             "task.completed",
-            "全部采集完成",
+            message,
             {"result_sha256": task_hash},
         )
         self.repository._audit(db, actor_user_id, "acquisition.task.completed", task_id, {"repeat_count": completed_repeats})
@@ -458,7 +503,12 @@ class CaptureProgress:
                     task_id,
                 ),
             )
-            self.repository._message(db, task_id, "error", code, message, {})
+            state = get_monitoring_state(db, task_id)
+            if state.get('frame_gaps'):
+                retain_gap(db, task, sample, state)
+                state.update(status='alert', last_summary=message)
+                save_monitoring_state(db, task_id, state)
+            self.repository._message(db, task_id, "warning" if code == 'sample_frame_gap' else "error", code, message, {})
             self.repository._audit(db, actor_user_id, "acquisition.task.failed", task_id, {"code": code, "message": message})
 
     def stop(self, task_id, status, actor_user_id):
@@ -484,4 +534,11 @@ class CaptureProgress:
                 (utc_now(), "采集已停止，已收帧保留", utc_now(), task_id),
             )
             self.repository._message(db, task_id, "warning", "task.stop", "采集已停止，已收帧保留", {})
+            state = get_monitoring_state(db, task_id)
+            if state.get('frame_gaps'):
+                task = self.repository._context(task_id, db)[0]
+                sample = self.repository._current_sample(db, task_id, task['current_repeat_index'])
+                retain_gap(db, task, sample, state)
+                state['last_summary'] = f"采集已停止，{'、'.join(state['frame_gaps'])}缺帧。"
+                save_monitoring_state(db, task_id, state)
             self.repository._audit(db, actor_user_id, "acquisition.task.stop", task_id, {"from": status})

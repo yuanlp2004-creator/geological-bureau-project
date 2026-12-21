@@ -5,7 +5,7 @@ export type SpectralLineFilters = {
   lineType: 'all' | SpectralLine['line_type']
   ccdFilter: 'all' | 'unassigned' | `${number}`
   angleFilter: 'all' | 'undetermined' | `${number}`
-  statusFilter: 'all' | 'undetectable' | 'disabled' | 'attention'
+  statusFilter: 'all' | 'undetectable'
 }
 
 export const defaultSpectralLineFilters: SpectralLineFilters = {
@@ -30,9 +30,7 @@ function matchingFilters(line: SpectralLine, filters: SpectralLineFilters, query
     lineType: filters.lineType === 'all' || line.line_type === filters.lineType,
     ccdFilter: filters.ccdFilter === 'all' || (ccd == null ? 'unassigned' : String(ccd)) === filters.ccdFilter,
     angleFilter: filters.angleFilter === 'all' || (angle == null ? 'undetermined' : String(angle)) === filters.angleFilter,
-    statusFilter: filters.statusFilter === 'all' ||
-      (filters.statusFilter !== 'disabled' && isUndetectable(line)) ||
-      (filters.statusFilter !== 'undetectable' && !line.enabled)
+    statusFilter: filters.statusFilter === 'all' || isUndetectable(line)
   }
 }
 
@@ -66,14 +64,11 @@ export function buildBatchPreviewSummary(
   const offList = selected.filter(line => !visibleIds.has(line.id))
   const byType = { baseline: 0, analysis: 0, internal_standard: 0, positioning: 0 }
   for (const line of selected) byType[line.line_type]++
-  const enabledCount = selected.filter(line => line.enabled).length
   const undetectableCount = selected.filter(isUndetectable).length
   return {
     totalCount: selected.length,
     offListCount: offList.length,
     byType,
-    enabledCount,
-    disabledCount: selected.length - enabledCount,
     detectableCount: selected.length - undetectableCount,
     undetectableCount,
     wavelengthRange: wavelengthRange(selected),

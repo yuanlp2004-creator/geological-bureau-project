@@ -9,7 +9,7 @@ export async function checkAnalysisWorkspace(page, fixture, result, output) {
   assert.deepEqual(entries.filter(entry => entry.page === 'analysis').map(entry => entry.label), ['样品分析'])
   await call(page, '/api/v1/methods/current', { method_id: fixture.method_id })
   await page.reload(); await page.getByTestId('workspace').waitFor()
-  const emptyRuns = /\/api\/v1\/analyses\/runs$/
+  const emptyRuns = /\/api\/v1\/analyses\/run-summaries$/
   const emptyList = route => route.request().method() === 'GET'
     ? route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }) : route.continue()
   await page.route(emptyRuns, emptyList)

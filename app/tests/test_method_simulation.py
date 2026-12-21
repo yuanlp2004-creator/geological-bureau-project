@@ -1,6 +1,8 @@
 """S11 explicit method scene, through physical frames, monitoring and quantitation."""
 import pytest
 
+from backend.modules.analysis import AnalysisError
+from backend.schemas.methods import SpectralLineInput
 from tests.test_methods import method_client, _publish
 from tests.test_spectral_lines import _create_line, _line
 
@@ -48,7 +50,7 @@ def capture(scene, name, **settings):
     pytest.fail("模拟摄谱未结束")
 
 
-def test_method_signal_captures_calibrates_and_fits_measured_points(scene):
+def _measure(scene):
     runtime, _, version = scene
     samples = []
     for name in ("STD-01", "STD-02", "STD-03", "STD-04", "ES-A"):
@@ -81,6 +83,36 @@ def test_method_signal_captures_calibrates_and_fits_measured_points(scene):
     quality = analysis.build_quality(run_id)
     groups = quality["quality"]["latest_snapshot"]["groups"]
     assert len(groups) == 15 and all(not group["warnings"] for group in groups)
+    return quality
+
+
+def test_method_signal_captures_calibrates_and_fits_measured_points(scene):
+    runtime, method, original = scene
+    analysis = runtime.analysis_service()
+    first = _measure(scene)
+    # 模拟发射不读手工强度，拟合却必须尊重操作员保存的整套值。重复强度不能被静默替换。
+    for line in first["curves"]["lines"]:
+        standards = [group["statistics"]["mean"] for group in first["quality"]["latest_snapshot"]["groups"]
+                     if group["line_id"] == line["line_id"] and group["sample_kind"] == "standard"]
+        assert len(set(standards)) == 4 and 42 not in standards
+        assert [point["adjusted_intensity"] for point in line["workspace"]["points"]] == [42] * 4
+        with pytest.raises(AnalysisError) as invalid:
+            analysis.fit_standard_curve(first["id"], line["line_id"], {})
+        assert invalid.value.code == "analysis_curve_duplicate_x"
+
+    # 通过正式谱线编辑显式停用旧强度。新版本重新摄谱，不更换原分析的绑定版本。
+    for line in original["lines"]:
+        if line["line_type"] != "analysis":
+            continue
+        edited = SpectralLineInput(**{k: v for k, v in line.items() if k in SpectralLineInput.model_fields})
+        for point in edited.standard_points:
+            point.intensity_valid = False
+        runtime.spectral_lines_service().update(method, line["id"], edited, 1)
+    version = runtime.methods_service().publish(method, 1)["version"]
+    assert version["id"] != original["id"]
+    quality = _measure((runtime, method, version))
+    run_id = quality["id"]
+    assert analysis.run(first["id"])["method_version_id"] == original["id"]
     for i, line in enumerate(quality["curves"]["lines"]):
         fitted = analysis.fit_standard_curve(run_id, line["line_id"], {})
         snapshot = fitted["curves"]["lines"][i]["snapshots"][-1]

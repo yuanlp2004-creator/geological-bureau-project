@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from backend.db import Database
+from backend.modules.analysis import AnalysisError
 from backend.modules.dispersion import DispersionService, DispersionError
 from tests.legacy_history_fixture import HARDWARE, seed_hardware_task
 from tests.test_methods import method_client, _create, _publish
@@ -105,6 +106,10 @@ def test_confirmed_turn_samples_reach_analysis_curves_and_report(method_client):
         if run['status']!='running':break
         run=service.step(run['id'])
     assert run['status']=='completed',run
+    assert {(b['angle_deg'], b['ccd_index']) for b in run['input_snapshot']['samples'][0]['bands']} == {
+        (10, 0), (10, 1), (20, 2), (30, 4), (30, 5),
+    }
+    assert all(row['intermediates']['angle_deg'] == 10 for row in run['line_results'] if row['line_type'] == 'analysis')
     run=service.build_quality(run['id'])
     for group in run['quality']['latest_snapshot']['groups']:
         if group['warnings']:run=service.decide_quality(run['id'],{'acquisition_task_id':group['acquisition_task_id'],'line_id':group['line_id'],'action':'accept','reason':'核对单次黄金帧'})
@@ -117,6 +122,26 @@ def test_confirmed_turn_samples_reach_analysis_curves_and_report(method_client):
     reports=runtime.reports_service();report=reports.create({'analysis_run_ids':[run['id']]});reports.confirm(report['id'])
     assert 'T1' in reports.preview(report['id'])
     assert runtime.methods_service().get(method['id'])['published_version']['content_sha256']==method_hash
+
+
+@pytest.mark.parametrize('key,changed', [('angle_deg', 20), ('mean_sha256', '0' * 64), ('method_content_sha256', 'f' * 64)])
+def test_confirmed_turn_rejects_inconsistent_evidence(method_client, key, changed):
+    client, runtime, headers = method_client
+    method = _method(client, headers, runtime)
+    task = seed_method_history(runtime, method)
+    saved = client.post(f"{HARDWARE}/tasks/{task}/analysis-sample", headers=headers, json={"sample_name": "T1"})
+    saved.raise_for_status()
+    record = saved.json()
+    with runtime.database.write() as db:
+        params = (record['acquisition_task_id'],)
+        proof = json.loads(db.execute('SELECT simulator_json FROM acquisition_tasks WHERE id=?', params).fetchone()[0])
+        next(item for item in proof['confirmed_exposures'] if item['ccd_index'] == 0)[key] = changed
+        db.execute('UPDATE acquisition_tasks SET simulator_json=? WHERE id=?', (json.dumps(proof), *params))
+    with pytest.raises(AnalysisError) as exc:
+        runtime.analysis_service().create_run({'acquisition_sample_ids': [record['acquisition_sample_id']]})
+    assert exc.value.code == 'analysis_sample_turn_incomplete'
+    with runtime.database.read() as db:
+        assert db.execute('SELECT COUNT(*) FROM analysis_runs').fetchone()[0] == 0
 
 
 def test_turn_adaptation_rejects_incomplete_history(method_client):

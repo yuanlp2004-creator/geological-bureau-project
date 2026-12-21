@@ -96,13 +96,19 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
     const enter = host.locator(`[data-task-id="${task.id}"]`).getByRole('button', { name: '进入摄谱' })
     await enter.waitFor()
     const actions = viewerActions.slice(0, 3)
+    // 蒸发摄谱只临时移线。样品摄谱要等有已摄记录才显示移线和保存位置。
+    if (mode === 'evaporation') actions.push('谱线左移一点', '谱线右移一点')
     if (mode === 'sample') actions.push('crosshair')
-    const expected = wdt ? wdtBar.slice(0, -1) : [...fields, ...actions]
+    const expected = wdt ? wdtBar : [...fields, ...actions]
     await checkTaskList(host, label)
     captureTasks.push({label, host, enter, selector})
     await enter.click()
     const desk = host.getByTestId('spectroscopy-console')
     const main = await checkRow(desk.getByRole('toolbar', toolbar), expected, label+'操作')
+    if (mode === 'evaporation') {
+      assert.deepEqual(main.slice(-2).map(item => item.title),
+        ['向短波移动一点（Ctrl+←），仅本次观察有效', '向长波移动一点（Ctrl+→），仅本次观察有效'])
+    }
     assert.equal(await desk.locator('.legacy-main-toolbar + .legacy-dock-body').count(), 1, label+'谱线栏应紧接谱图工作区')
     const observation = await checkRow(desk.getByRole('group', { name: '谱图观察工具', exact: true })
       .or(desk.getByRole('toolbar', { name: '图像查看工具' })), singleObservation, label+'观察')
@@ -113,8 +119,19 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
     const record = mode === 'sample' ? await checkRow(desk.locator('.capture-record-actions'),
       ['sample-list-input','sample-list-clear','record-lock'], label+'已摄记录') : []
     assert.deepEqual(main.filter(item => !item.disabled).map(item => item.control),
-      mode === 'sample' ? ['crosshair'] : [], label+'空任务可用操作')
+      wdt ? ['close'] : mode === 'sample' ? ['crosshair'] : [], label+'空任务可用操作')
     result[label] = { preparation: [], main, observation, input, excitation, record }
+    if (wdt) {
+      const bar = desk.getByRole('toolbar', toolbar)
+      const opacity = await bar.locator('button:disabled img').evaluateAll(images =>
+        images.map(img => Number(getComputedStyle(img).opacity) * Number(getComputedStyle(img.closest('button')).opacity)))
+      assert.equal(opacity.length, 4)
+      assert.ok(opacity.every(value => value === .4), '色散工具图标仅淡化一次，保持浅灰轮廓')
+      await bar.getByRole('button', { name: '关闭窗口', exact: true }).click()
+      await checkTaskList(host, label)
+      await enter.click()
+      await bar.waitFor()
+    }
     assert.equal(await desk.getByRole('button', { name: '返回任务列表' }).count(), 0)
     await desk.getByRole('button', { name: '隐藏摄谱窗口' }).click()
     await desk.getByRole('button', { name: '返回任务列表' }).click()
@@ -185,13 +202,18 @@ export async function checkWorkbenchToolbars(page, fixture, data, output) {
       await openViewerPlotMenu(host)
       assert.equal(await fixed.getAttribute('aria-checked'), 'false')
       await fixed.click()
+      // The same canvas still contains the multi-sample plot when the grayscale strip first appears.
+      const multiPaint = await waitForSpectrumInk(host)
       await setViewerDisplayMode(host, 'single')
+      await waitForSpectrumInk(host, { after: multiPaint.seq })
       await assertViewerPlotMenu(await openViewerPlotMenu(host), true)
       await menu.getByRole('menuitemcheckbox', { name: '显示分时' }).click()
       const panel = host.getByRole('complementary', { name: '分时数据' })
       await panel.getByText('第1次积分强度', { exact: true }).waitFor()
       await panel.getByText('第1次空白强度', { exact: true }).waitFor()
+      const singlePaint = await waitForSpectrumInk(host)
       await setViewerDisplayMode(host, 'multi')
+      await waitForSpectrumInk(host, { after: singlePaint.seq })
       await assertViewerPlotMenu(await openViewerPlotMenu(host))
       assert.equal(await host.locator('.spectrum-point-panel').count(), 0)
       await page.keyboard.press('Escape')

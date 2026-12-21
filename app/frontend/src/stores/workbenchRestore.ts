@@ -12,8 +12,15 @@ export function methodEditorSection(view: string | null): MethodsPageSnapshot['e
   return 'conditions'
 }
 
+type MethodLineChoice = { id: string; line_type?: string }
+
+export function selectedMethodLine(lines: readonly MethodLineChoice[], preferred?: string | null) {
+  return availableId(lines.map(line => line.id), preferred,
+    lines.find(line => line.line_type === 'analysis')?.id ?? lines.find(line => line.line_type !== 'baseline')?.id)
+}
+
 export function restoreMethodsSelection(
-  methods: readonly { id: number; status: string; version: { lines: readonly { id: string }[] } | null }[],
+  methods: readonly { id: number; status: string; version: { lines: readonly MethodLineChoice[] } | null }[],
   currentId: number | null,
   snapshot: Readonly<MethodsPageSnapshot> | null,
   explicitSection?: MethodsPageSnapshot['editorSection']
@@ -24,7 +31,7 @@ export function restoreMethodsSelection(
   return {
     selectedMethodId,
     editorSection: explicitSection ?? snapshot?.editorSection ?? 'conditions',
-    selectedLineId: availableId(lines.map(line => line.id),
+    selectedLineId: selectedMethodLine(lines,
       selectedMethodId === snapshot?.selectedMethodId ? snapshot.selectedLineId : null) ?? null
   }
 }

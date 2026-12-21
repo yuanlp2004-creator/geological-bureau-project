@@ -69,7 +69,7 @@ export async function checkMethodCcd(page, fixture, result, output) {
   const unsafe = (range.wavelength_start_nm + range.safe_start_nm) / 2
   assert.equal((await detect(unsafe)).reason_code, 'wavelength_outside_safe_boundary')
   await page.locator('.method-editor-tabs button').filter({ hasText: '分析谱线' }).click()
-  await page.getByRole('button', { name: '添加谱线', exact: true }).click()
+  await page.getByRole('button', { name: '增加谱线', exact: true }).click()
   const wavelength = page.getByLabel('理论波长 (nm)', { exact: true })
   await wavelength.fill('254')
   await page.locator('.detectability-card').getByText('当前条件可检测', { exact: true }).waitFor()

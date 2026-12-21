@@ -1,13 +1,23 @@
-"""Read-only spectrum controls for the sample and evaporation capture workbenches."""
+"""Spectrum observations and saved sample line positions for capture workbenches."""
 import json
 from base64 import b64encode
 from math import isfinite
 
+from ...db import utc_now
+from ..calculation_profile import calculation_profile
 from ..methods import MethodService
 from ..spectral_lines import exposure_interval
 from ..spectrum_calibration import correct_workbench_positions
 from .turns import band_rows, context
-from .values import AcquisitionError
+from .values import AcquisitionError, _json
+
+
+def saved_line_positions(db, sample_id):
+    """Return the exact CCD coordinates of the sample's explicitly saved lines."""
+    return {line_id: {**location, 'turn_index': row['turn_index']}
+            for row in db.execute('SELECT turn_index, positions_json FROM acquisition_saved_line_positions WHERE sample_id=?',
+                                  (sample_id,))
+            for line_id, location in json.loads(row['positions_json']).items()}
 
 
 class CaptureObservation:
@@ -66,7 +76,7 @@ class CaptureObservation:
             if line.get('reference_baseline') and theory is not None and theory.ccd_index == ccd:
                 reference_offset = point - round(theory.point)
             lines.append({**line, 'ccd_index': ccd, 'point_index': point, 'observation_interval': interval})
-        if reference_offset and conditions.get('calculation_profile') == 'legacy_2_0_2':
+        if reference_offset and calculation_profile(conditions) == 'legacy_2_0_2':
             for line in lines:
                 shifted = line['point_index'] + reference_offset
                 if not line.get('reference_baseline') and 0 <= shifted < geometry['points_per_ccd']:
@@ -81,6 +91,43 @@ class CaptureObservation:
         if row is None or row['status'] not in {'completed', 'collecting'}:
             raise AcquisitionError('acquisition_observation_unavailable', '当前记录没有可用的采集谱图', status_code=409)
         return row
+
+    def saved_positions(self, repeat):
+        sample = self._sample(repeat)
+        row = self.db.execute(
+            'SELECT positions_json FROM acquisition_saved_line_positions WHERE sample_id=? AND turn_index=?',
+            (sample['id'], self.turn_index),
+        ).fetchone()
+        return {key: value['point_index'] for key, value in json.loads(row['positions_json']).items()} if row else {}
+
+    def save_positions(self, repeat, positions, previous_positions, actor):
+        sample = self._sample(repeat)
+        if (self.task['task_kind'] != 'sample' or sample['sample_kind'] == 'preheat'
+                or sample['status'] != 'completed' or not sample['finalized']):
+            raise AcquisitionError('acquisition_positions_sample_unfinished', '请在完成并保存的样品谱图上校正谱线', status_code=409)
+        current = self.saved_positions(repeat)
+        if positions == current:
+            return current
+        if previous_positions != current:
+            raise AcquisitionError('acquisition_positions_changed', '此样品的校正位置已更新，请重新打开谱图后再保存', status_code=409)
+        lines = {line['id']: line for line in self.method_lines()['lines']}
+        bands = {row['ccd_index']: row['points_count'] for row in band_rows(self.db, sample['id'], band_position=-1)
+                 if row.get('turn_index', self.turn_index) == self.turn_index}
+        saved = {}
+        for line_id, point in positions.items():
+            line = lines.get(line_id)
+            if line is None or not 0 <= point < bands.get(line['ccd_index'], 0):
+                raise AcquisitionError('acquisition_position_outside_ccd', '校正点位必须属于本转角中谱线对应的 CCD',
+                                       details={'line_id': line_id, 'point': point})
+            saved[line_id] = {'ccd_index': line['ccd_index'], 'point_index': point}
+        self.db.execute(
+            'INSERT INTO acquisition_saved_line_positions(sample_id,turn_index,positions_json,updated_at) VALUES (?,?,?,?) '
+            'ON CONFLICT(sample_id,turn_index) DO UPDATE SET positions_json=excluded.positions_json, updated_at=excluded.updated_at',
+            (sample['id'], self.turn_index, _json(saved), utc_now()),
+        )
+        self.service.repository._audit(self.db, actor, 'acquisition.sample.positions.save', self.task['id'],
+            {'sample_id': sample['id'], 'turn_index': self.turn_index, 'previous_positions': current, 'positions': positions})
+        return positions
 
     def _frames(self, repeat, ccd, **filters):
         rows, _ = self.service.measurement_frames(self.db, self.task['id'], repeat, self.frame_turn,

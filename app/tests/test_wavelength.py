@@ -10,7 +10,7 @@ import pytest
 from backend.db import Database
 from backend.modules.acquisition import AcquisitionService
 from backend.modules.acquisition.turns import wavelength_at
-from backend.modules.analysis import AnalysisService
+from backend.modules.analysis import AnalysisError, AnalysisService
 from backend.modules.devices.replay import _endpoints
 from backend.modules.dispersion.fitting import legacy_quadratic_fit
 from backend.modules.methods import MethodService
@@ -58,8 +58,19 @@ def test_legacy_fit_through_acquisition_replay_and_analysis(tmp_path):
         source = {"source_format": "cmt", "source_layout": geometry}
         db.execute("UPDATE acquisition_tasks SET simulator_json=?", (json.dumps(source),))
     analysis = AnalysisService(database, methods=MethodService(database))
-    run = analysis.create_run({"method_version_id": version, "acquisition_sample_ids": samples,
-                               "calculation_profile": "legacy_2_0_2"})
+    request = {"method_version_id": version, "acquisition_sample_ids": samples,
+               "calculation_profile": "legacy_2_0_2"}
+    # The single-CCD synthetic recording is not compatible with the default
+    # method. Replay the same fitted axis with matching detector geometry.
+    with pytest.raises(AnalysisError) as rejected:
+        analysis.create_run(request)
+    assert rejected.value.code == 'analysis_legacy_geometry_mismatch'
+    with database.write() as db:
+        db.execute("UPDATE dispersion_calibrations SET coefficients_json=? WHERE name='default'",
+                   (json.dumps(coefficients),))
+        source['source_layout'] = MethodService(database).bind_geometry(db, {}).prepared_layout()
+        db.execute("UPDATE acquisition_tasks SET simulator_json=?", (json.dumps(source),))
+    run = analysis.create_run(request)
     spectrum = analysis.spectrum(run["id"], 0, AcquisitionService(database), reference_offset_points=2)
     assert spectrum["legacy_reference"]["offset_points"] == 2
     axis = spectrum["bands"][0]["wavelengths_nm"]

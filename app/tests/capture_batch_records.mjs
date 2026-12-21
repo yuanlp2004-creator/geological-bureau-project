@@ -45,9 +45,12 @@ export async function checkCaptureBatchRecords(page, previous, writes, checks) {
   assert.ok(pixel >= 0)
   await locate.fill(`1,${pixel + 1}`)
   await locate.press('Enter')
-  const expectIntensity = value => desk.locator('.capture-plot-readout').filter({
-    hasText: `强度：${value.toLocaleString('zh-CN', { maximumFractionDigits: 6 })}　坐标：${pixel + 1}`
-  }).waitFor()
+  const expectIntensity = async value => {
+    const readout = desk.locator('.capture-plot-readout').filter({
+      hasText: `强度：${value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}　坐标：${pixel + 1} · CCD 1`
+    })
+    assert.equal(await readout.getAttribute('title'), String(value))
+  }
   await expectIntensity(points[pixel])
   assert.equal(await exposure.inputValue(), '1-1')
   await exposure.fill('')

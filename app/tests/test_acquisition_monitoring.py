@@ -11,6 +11,8 @@ from backend.modules.acquisition import service as acquisition_service
 from backend.modules.acquisition.observations import CaptureObservation
 from backend.modules.acquisition.monitoring import evaluate_event_monitoring, format_anomaly_summary, normalize_thresholds
 from backend.modules.devices import AcqSimulatorAdapter
+from backend.modules.methods import MethodService
+from backend.schemas.acquisition import SampleSessionCreate
 from tests.test_legacy_serial_acquisition import Wire, serial_profile, serial_wires, transfer, wait_for, wire_factory
 from tests.test_continuous_capture_motor import CheckedWire, bind, motor_server
 from tests.test_methods import method_client
@@ -274,6 +276,55 @@ def test_intervene_route_rejects_a_damaged_frame(method_client):
     assert response.json()['detail']['code'] == 'acquisition_intervention_frame_incomplete'
     stopped = client.post(url, json={'action': 'stop', 'reason': '检查仪器'}, headers=headers)
     assert stopped.status_code == 200 and stopped.json()['status'] == 'stopped'
+
+
+def test_default_sample_session_warns_on_field_baseline_shift_and_saves_once(tmp_path, wire_factory):
+    database, method = seed(tmp_path, multiple=False)
+    with database.write() as db:
+        payload = json.loads(db.execute('SELECT payload_json FROM method_versions WHERE method_id=? AND version=2',
+                                        (method,)).fetchone()[0])
+        conditions = payload['conditions']
+        coefficients = json.loads(db.execute('SELECT coefficients_json FROM dispersion_calibrations WHERE id=?',
+                                             (conditions['dispersion_calibration_id'],)).fetchone()[0])
+        wavelength = MethodService(database)._step_to_wave(1152.9, coefficients)
+        conditions.update(sampling_period_seconds=1, reference_wavelength_nm=wavelength,
+                          actual_reference_wavelength_nm=wavelength)
+        baseline = next(line for line in payload['lines'] if line['line_type'] == 'baseline')
+        baseline.update(wavelength_nm=wavelength, actual_wavelength_nm=wavelength)
+        db.execute("INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at)"
+                   " VALUES (?,3,'published',?,'[]',?)", (method, json.dumps(payload), utc_now()))
+
+    # CCD 0 in a non-mirrored transfer is the second interleaved channel in group 3.
+    burn = bytearray(transfer(180))
+    struct.pack_into('<H', burn, 2 * 8193 + 1 + 4 * 1192 + 2, 1368)
+    wire = Wire([burn, burn, transfer(65000), transfer(20)])
+    wire_factory[0].append(wire)
+    profile = serial_profile(database)
+    service = AcquisitionService(database)
+    try:
+        session = SampleSessionCreate(name='现场基线偏移', naming_mode='post')
+        task = task_for(service, method, method_version=3, device_profile_id=profile['id'], **session.model_dump())
+        assert (task['monitoring']['anomaly_policy'], task['monitoring']['retry_limit']) == ('warn', 0)
+        service.start(task['id'])
+        wait_for(lambda: service.get_task(task['id'])['status'] in {'completed', 'failed', 'stopped'})
+        result = service.get_task(task['id'])
+        assert result['status'] == 'completed' and result['completed_repeats'] == 1
+        assert wire.closed and wire_factory[1] == [wire] and service._hardware.current() is None
+        assert wire.writes == [bytes.fromhex('f0000404f0'), b'\x04', b'\x00']
+        assert result['monitoring']['state']['retry_count'] == 0
+        decision, = result['monitoring']['decisions']
+        assert decision['decision'] == 'warn' and decision['anomaly_kinds'] == ['baseline_shift']
+        observed = next(item for item in decision['observed']['observations'] if item['baseline_monitored'])
+        assert observed['expected_baseline_position'] == pytest.approx(1152.9, abs=.01)
+        assert observed['baseline_position'] == 1192 and observed['baseline_intensity'] == 1368
+        assert observed['baseline_position'] - observed['expected_baseline_position'] == pytest.approx(39.1, abs=.01)
+        frames = service.frames(task['id'], evidence=True, ccd_index=0)
+        assert len(frames) == 3 and all(frame['accepted'] and frame['attempt'] == 0 for frame in frames)
+        assert result['result_sha256'] and result['samples'][0]['bands']
+        band = service.band(result['samples'][0]['id'], include_points=True)[0]
+        assert band['mean_points'][1192] == 1368 - 20
+    finally:
+        service.shutdown()
 
 
 @pytest.mark.parametrize('multiple', [False, True], ids=['fixed', 'multiple'])

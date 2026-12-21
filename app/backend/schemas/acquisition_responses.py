@@ -37,6 +37,7 @@ class AcquisitionDisposal(OpenResponse):
 
 
 class AcquisitionSampleResponse(OpenResponse):
+    compensation_notice: str = None
     id: int
     task_id: int
     queue_item_id: int | None

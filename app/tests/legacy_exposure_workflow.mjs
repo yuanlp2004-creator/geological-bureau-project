@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme, openMethodLines } from './contract_browser_support.mjs'
 
 export async function checkLegacyExposure(page, checks, output) {
   let method = await call(page, '/api/v1/methods', { name: '曝光逻辑检查', conditions: {
@@ -17,6 +17,7 @@ export async function checkLegacyExposure(page, checks, output) {
   const legacyPublished = method.published_version
   assert.equal(method.version.conditions.exposure_mode, 'simple_mean')
   const go = async (label) => {
+    if (label === '分析谱线') return openMethodLines(page, method.id)
     await navigate(page, 'methods', label, '.methods-page')
     const picker = page.getByLabel('选择编辑方法')
     await picker.locator(`option[value="${method.id}"]`).waitFor({ state: 'attached' })
@@ -26,7 +27,7 @@ export async function checkLegacyExposure(page, checks, output) {
   const selectLine = async () => {
     const host = await go('分析谱线')
     await host.locator(`.spectral-line-card[data-line-id="${lineId}"]`).click()
-    await host.locator('.spectral-editor-surface').getByText('曝光起始帧', { exact: true }).waitFor()
+    await host.locator('.spectral-editor-surface .spectral-identity').waitFor()
     return host
   }
   const saveMethod = async (expectedStatus = 200) => {
@@ -45,7 +46,7 @@ export async function checkLegacyExposure(page, checks, output) {
     assert.deepEqual(saved.conditions, expected.conditions)
   }
   const fill = async (label, value) => {
-    const input = page.locator('.spectral-editor-surface label.field').filter({ has: page.getByText(label, { exact: true }) }).locator('input')
+    const input = page.locator('.spectral-editor-surface').getByLabel(label, { exact: true })
     await input.fill(String(value)); await input.blur()
   }
   let host = await go('方法管理与参数')
@@ -90,26 +91,29 @@ export async function checkLegacyExposure(page, checks, output) {
   checks.push('存储方式与转角同行；未标定多转角禁止保存；单转角一次保存且历史2–3帧快照保留')
 
   host = await selectLine()
-  assert.equal(await host.getByLabel('曝光起始帧').isDisabled(), true)
-  assert.equal(await host.getByLabel('曝光结束帧').inputValue(), '4')
+  assert.equal(await host.locator('.spectral-exposure-block').count(), 0)
+  assert.equal(await host.locator('.spectral-identity .spectral-frame-range strong').innerText(), '1–4 帧')
   assert.equal(await host.locator('.method-advanced-exposure').count(), 0)
   assert.equal(await host.locator('.method-angle-selection').count(), 0)
-  const exposure = host.getByRole('region', { name: '谱线曝光区间', exact: true })
-  await exposure.getByRole('heading', { name: '谱线曝光区间', exact: true }).waitFor()
+  const exposure = host.locator('.spectral-identity .spectral-frame-range')
   const exposureBox = await exposure.boundingBox()
   const typeBox = await host.locator('.spectral-form-grid > label.field').filter({ has: page.getByText('谱线类型', { exact: true }) }).boundingBox()
   assert.ok(exposureBox && typeBox && exposureBox.y + exposureBox.height <= typeBox.y)
-  checks.push('分析谱线顶部保留唯一逐线曝光区间，位于其他谱线参数之前')
+  checks.push('简单均值仅在波长旁显示全部帧范围，位于测量参数之前')
 
   host = await go('方法管理与参数')
   await host.getByRole('checkbox', { name: '区间曝光', exact: true }).check()
   await saveMethod()
   assert.equal(method.version.conditions.exposure_mode, 'line_interval')
   host = await selectLine()
+  assert.equal(await host.locator('.spectral-frame-range').count(), 0)
+  const interval = host.getByRole('region', { name: '谱线曝光区间', exact: true })
+  const bounds = await interval.boundingBox()
+  assert.ok(bounds && bounds.y + bounds.height <= (await host.locator('.spectral-form-grid').boundingBox()).y)
   assert.equal(await host.getByLabel('曝光起始帧').isEnabled(), true)
   await fill('曝光起始帧', 2); await fill('曝光结束帧', 3)
   const saved = page.waitForResponse((r) => r.url().endsWith(`/api/v1/methods/${method.id}/lines/${lineId}`) && r.request().method() === 'PATCH')
-  await host.getByRole('button', { name: '保存谱线', exact: true }).click()
+  await page.locator('.spectral-actions').getByRole('button', { name: '确定', exact: true }).click()
   const response = await saved
   assert.equal(response.status(), 200)
   method = await response.json()
@@ -120,7 +124,7 @@ export async function checkLegacyExposure(page, checks, output) {
   const listener = (r) => { if (r.url().endsWith(`/lines/${lineId}`) && r.method() === 'PATCH') writes++ }
   page.on('request', listener)
   await fill('曝光结束帧', 5)
-  await host.getByRole('button', { name: '保存谱线', exact: true }).click()
+  await page.locator('.spectral-actions').getByRole('button', { name: '确定', exact: true }).click()
   assert.equal(writes, 0)
   page.off('request', listener)
   const unchanged = await call(page, `/api/v1/methods/${method.id}/lines`)
@@ -198,14 +202,16 @@ export async function checkLegacyExposure(page, checks, output) {
   await saveMethod()
   await assertPublishedSnapshot(published)
   host = await selectLine()
-  assert.equal(await host.getByLabel('曝光起始帧').isDisabled(), true)
-  assert.equal(await host.getByLabel('曝光起始帧').inputValue(), '2')
-  assert.equal(await host.getByLabel('曝光结束帧').inputValue(), '3')
+  assert.equal(await host.locator('.spectral-exposure-block').count(), 0)
+  assert.equal(await host.locator('.spectral-identity .spectral-frame-range strong').innerText(), '1–6 帧')
+  const retained = (await call(page, `/api/v1/methods/${method.id}/lines`)).lines.find(line => line.id === lineId)
+  assert.equal(retained.exposure_start_frame, 2)
+  assert.equal(retained.exposure_end_frame, 3)
   const mean = await call(page, '/api/v1/acquisitions/tasks', {
     method_id: method.id, sample_name: 'U002', use_method_conditions: true, repeat_count: 1, storage_mode: 'full_interval',
   })
   assert.equal(mean.storage_mode, 'averaged')
-  checks.push('关闭后保留逐线配置但禁用并按简单均值保存；原已发布版本哈希保持')
+  checks.push('关闭后显示全区间 1–6，保留逐线配置 2–3 并按简单均值保存；原已发布版本哈希保持')
 
   host = await go('方法管理与参数')
   await host.getByLabel('第1项存储方式', { exact: true }).selectOption('full_interval')

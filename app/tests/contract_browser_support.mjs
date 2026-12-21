@@ -72,6 +72,16 @@ export async function navigate(page, group, label, selector) {
   await page.locator(selector).waitFor()
 }
 
+export async function openMethodLines(page, id) {
+  await navigate(page, 'methods', '方法管理与参数', '.methods-page')
+  const picker = page.getByLabel('选择编辑方法')
+  await picker.locator(`option[value="${id}"]`).waitFor({ state: 'attached' })
+  if (await picker.inputValue() !== String(id)) await picker.selectOption(String(id))
+  await page.getByRole('navigation', { name: '方法视图' }).getByRole('button', { name: '分析谱线' }).click()
+  await page.getByTestId('spectral-lines-panel').waitFor()
+  return page.getByTestId('methods-page')
+}
+
 export async function openDeviceSettings(page) {
   await navigate(page, 'tools', '设备连接', '#device-panel-device')
   const panel = page.getByRole('tabpanel', { name: '连接与参数', exact: true })

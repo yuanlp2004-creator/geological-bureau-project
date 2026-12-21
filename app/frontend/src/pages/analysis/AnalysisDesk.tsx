@@ -1,7 +1,7 @@
 import { runPageAction } from '../../layout/runPageAction'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, saveFile, type AcquisitionTask, type AnalysisRun, type SpectrumRecord } from '../../api'
-import { getAnalysisSpectrum, printAnalysisSpectrum, previewDailyCalibration, saveDailyCalibration, type AnalysisRepeatDefaults, type AnalysisSampleNumber, type AnalysisSampleOption, type AnalysisSpectrum, type CalibrationPreview, type ManualAnalysisPoints, type MeasurementCalibration } from '../../api/analysis'
+import { printAnalysisSpectrum, previewDailyCalibration, saveDailyCalibration, type AnalysisRepeatDefaults, type AnalysisSampleNumber, type AnalysisSampleOption, type AnalysisSpectrum, type CalibrationPreview, type ManualAnalysisPoints, type MeasurementCalibration } from '../../api/analysis'
 import { latestMeasurementResult } from '../../api/analysis'
 import { ccdLeftStep, stepToWavelength } from '../../components/wavelength'
 import { SpectrumInspector, type SpectrumViewRange } from '../../components/SpectrumInspector'
@@ -9,6 +9,8 @@ import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { LegacyViewingDesk } from '../../components/LegacyViewingDesk'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
+import { CompensationNotice, SampleNumber } from '../../components/SampleCompensation'
+import { analysisSampleLabel } from './analysisSampleNames'
 import { SpectrumPointDetails } from '../../components/SpectrumPointDetails'
 import { formatSpectrumTime } from '../../components/dateFormat'
 import { ViewerDialog } from '../spectra/ViewerDialog'
@@ -24,7 +26,7 @@ import {
 
 type Props = {
   token: string; run: AnalysisRun | null; canReadMethods: boolean; canSaveMethod: boolean; canPrint: boolean; canExecute: boolean
-  busy: boolean; railCollapsed: boolean; paused: boolean
+  busy: boolean; switchingRun: boolean; railCollapsed: boolean; paused: boolean; reviewOpen: boolean
   revision: number
   sampleSources?: AnalysisSampleOption[]
   repeatDefaults?: AnalysisRepeatDefaults
@@ -35,7 +37,11 @@ type Props = {
   onViewMerges?: () => void
   onReport?: () => void
   onHideRail: () => void; onPrepare: () => void; onStart: (calibration?: MeasurementCalibration) => void; onPause: () => void; onClose: () => void
-  onObservationReady: (sample: number, line: string) => void
+  readObservation: (runId: number, sample: number, line: string | null) => Promise<AnalysisSpectrum>
+  onObservationReady: (sample: number, line: string, failed?: boolean) => void
+  canIntervene: boolean
+  adjustedPosition: number | null
+  onAdjust: (point: number) => void
   onToast: (message: string) => void; followSample?: boolean
   information?: { expanded: boolean; setExpanded: (value: boolean) => void }
 }
@@ -53,7 +59,7 @@ function projectWavelengths(band: AnalysisSpectrum['bands'][number] | undefined,
 
 // FmViewSingle/FmDockAwareSam: retain the original two tool rows and sample table.
 export function AnalysisDesk(p: Props) {
-  const { token, run, onToast, onObservationReady } = p
+  const { token, run, onToast, onObservationReady, readObservation } = p
   const fixed = useFixedSpectrumView()
   const emptyMenu = useContextMenu<null>()
   const [sample, setSample] = useState(0), [ccd, setCcd] = useState(0)
@@ -67,6 +73,7 @@ export function AnalysisDesk(p: Props) {
   const [recordLocked, setRecordLocked] = useState(false), [focus, setFocus] = useState<number | null>(null), [picked, setPicked] = useState<number | null>(null)
   const [dialog, setDialog] = useState<'calibration' | 'point' | 'names' | null>(null), [calibration, setCalibration] = useState<CalibrationPreview | null>(null)
   const [preflight, setPreflight] = useState<Partial<MeasurementCalibration>>({})
+  const [reviewSample, setReviewSample] = useState(0)
   const [measuredPositions, setMeasuredPositions] = useState<Record<string, number>>({})
   const [manualPositions, setManualPositions] = useState<ManualAnalysisPoints>({})
   const [restoredLines, setRestoredLines] = useState<string[]>([])
@@ -77,11 +84,14 @@ export function AnalysisDesk(p: Props) {
   const [calibrating, setCalibrating] = useState(false), [printing, setPrinting] = useState(false)
   const generation = useRef(0)
   const shortcuts = useRef<HTMLDivElement>(null)
-  useButtonShortcuts(shortcuts)
+  const lineSelector = useRef<HTMLSelectElement>(null)
+  useButtonShortcuts(shortcuts, !p.reviewOpen, lineSelector)
   const active = run?.samples.find(item => item.position === sample)
   const measuring = run?.status === 'running' || run?.status === 'paused'
-  const running = run?.status === 'running' && !p.paused
-  const navigationLocked = running || p.busy
+  const needsCalibration = run?.status === 'draft'
+  const checkpoint = run?.checkpoint?.status === 'pending' ? run.checkpoint : null
+  const running = measuring && p.busy && !p.paused
+  const navigationLocked = Boolean(checkpoint) || p.busy
   const sampleNavigationLocked = recordLocked || navigationLocked
   const runSources = useMemo(() => new Map(run?.sample_sources?.map(item => [item.id, item])), [run?.sample_sources])
   const optionSources = useMemo(() => new Map(p.sampleSources?.map(item => [item.id, item])), [p.sampleSources])
@@ -109,7 +119,7 @@ export function AnalysisDesk(p: Props) {
     return {
       explicitManagementTask: runSources.get(id)?.management_sample ?? (taskId != null && managementTaskIds.has(taskId)),
       qualityManagementSample: group?.management_sample,
-      sourceKind: acquisitionSourceKind(runSources.get(id) ?? optionSources.get(id) ?? activeTaskSources.get(id) ?? group),
+      sourceKind: acquisitionSourceKind(runSources.get(id) ?? optionSources.get(id) ?? activeTaskSources.get(id), group?.sample_kind),
       sampleNumbering: !!numbering,
     }
   }
@@ -147,54 +157,70 @@ export function AnalysisDesk(p: Props) {
       .catch(() => {})
     return () => { live = false }
   }, [token, run?.method_id, run?.method_version, p.canReadMethods])
-  // The run cursor points to the next line. The monitor shows the line just measured.
-  const observed = p.followSample && !p.paused && run && ['running', 'paused'].includes(run.status)
-    ? (run.checkpoint?.status === 'pending' ? run.checkpoint : latestMeasurementResult(run.line_results)) : undefined
-  useEffect(() => {
+  // Reopening a paused run must restore the exact sample and line even before options load.
+  const observed = checkpoint ?? (p.followSample && measuring ? latestMeasurementResult(run.line_results) : undefined)
+  useLayoutEffect(() => {
     if (!observed) return
+    if (sample !== observed.sample_position || lineId !== observed.line_id) setData(null)
     setSample(observed.sample_position)
     setLineId(observed.line_id)
     setWave('')
-  }, [observed?.sample_position, observed?.line_id])
+    if (sample === observed.sample_position && lineId === observed.line_id) {
+      setFocus(checkpoint?.automatic_position ?? latestMeasurementResult(run?.line_results ?? [])?.peak_position ?? null)
+      setFocusRevision(value => value + 1)
+    }
+  }, [observed?.sample_position, observed?.line_id, observed?.id])
   const viewLinePosition = (line: AnalysisSpectrum['lines'][number]) => {
+    if (checkpoint?.sample_position === sample && checkpoint.line_id === line.id)
+      return p.adjustedPosition ?? checkpoint.automatic_position
     if (positionSample === sample && manualPositions[line.id] !== undefined) return manualPositions[line.id]
     if (positionSample === sample && measuredPositions[line.id] !== undefined) return measuredPositions[line.id]
     if (positionSample === sample && restoredLines.includes(line.id)) return line.point
     return run?.line_results.find(item => item.sample_position === sample && item.line_id === line.id)?.peak_position ?? line.point
   }
+  const focusLoadedLine = useEffectEvent((line: AnalysisSpectrum['lines'][number]) => setFocus(viewLinePosition(line)))
   useEffect(() => {
     const ticket = ++generation.current
-    setData(null); setSource(null); setTask(null); setError(''); setFocus(null); setPicked(null); setDialog(null)
+    setData(null); setError(''); setFocus(null); setPicked(null); setDialog(null)
     if (!run || !active) return
     setLoading(true)
-    void getAnalysisSpectrum(token, run.id, sample, lineId).then(next => {
+    void readObservation(run.id, sample, lineId).then(next => {
       if (ticket !== generation.current) return
       setData(next)
       const line = next.lines.find(item => item.id === lineId)
       setTurnIndex(line?.turn_index ?? next.bands[0]?.turn_index)
       setCcd(current => line?.ccd_index ?? (next.bands.some(band => band.ccd_index === current) ? current : next.bands[0]?.ccd_index ?? 0))
-      if (line) setFocus(viewLinePosition(line))
+      if (line) focusLoadedLine(line)
     }).catch(failure => { if (ticket === generation.current) {
       setError(failure instanceof Error ? failure.message : '谱图读取失败')
-      if (lineId) onObservationReady(sample, lineId)
+      if (lineId) onObservationReady(sample, lineId, true)
     } })
       .finally(() => { if (ticket === generation.current) setLoading(false) })
     return () => { generation.current++ }
-  }, [token, run?.id, active?.id, sample, lineId, refresh, p.revision, onObservationReady])
+  }, [token, run?.id, active?.id, sample, lineId, refresh, p.revision, onObservationReady, readObservation])
   useEffect(() => {
     if (!data || !lineId || data.selected_line_id !== lineId || data.acquisition_sample_id !== active?.acquisition_sample_id) return
     onObservationReady(sample, lineId)
-  }, [data, lineId, active?.acquisition_sample_id, sample, onObservationReady])
-  useEffect(() => {
+  }, [data, lineId, active?.acquisition_sample_id, sample, observed?.id, onObservationReady])
+  // F9 后谱线显示跟随实际测量结果。保存校正波长仍由后端读取独立的校线回执。
+  useLayoutEffect(() => {
     setCalibration(null); setPreflight({}); setPositionSample(sample); setMeasuredPositions({}); setManualPositions({}); setRestoredLines([])
-  }, [token, run?.id, sample, refresh, p.revision])
+  }, [token, run?.id, sample, refresh, p.revision, needsCalibration])
+  // A new line on the same detector does not change the acquisition metadata.
+  // Keep the last slot during the brief gap between verified spectra.
+  const [metadata, setMetadata] = useState<{ sample: number; slot: number } | null>(null)
+  useEffect(() => {
+    if (data && data.acquisition_sample_id === active?.acquisition_sample_id) {
+      const slot = data.bands.findIndex(item => item.ccd_index === ccd && item.turn_index === turnIndex)
+      setMetadata({ sample: data.acquisition_sample_id, slot })
+    }
+  }, [data, active?.acquisition_sample_id, ccd, turnIndex])
+  const metadataSlot = metadata && metadata.sample === active?.acquisition_sample_id ? metadata.slot : -1
   useEffect(() => {
     let live = true
     setSource(null); setTask(null)
-    if (!active || !data) return
-    const slot = data.bands.findIndex(item => item.ccd_index === ccd && item.turn_index === turnIndex)
-    if (slot < 0) return
-    void api.spectrum(token, `sample:${active.acquisition_sample_id}`, { ccd: slot, detail: 'summary' }).then(record => {
+    if (!active || metadataSlot < 0) return
+    void api.spectrum(token, `sample:${active.acquisition_sample_id}`, { ccd: metadataSlot, detail: 'summary', metadataOnly: true }).then(record => {
       if (!live) return
       setSource(record)
       if (record.task_id) void api.acquisitionTask(token, record.task_id).then(next => {
@@ -206,7 +232,7 @@ export function AnalysisDesk(p: Props) {
       }).catch(() => {})
     }).catch(() => {}) // Metadata is optional; intensities always come from the verified analysis snapshot.
     return () => { live = false }
-  }, [token, active?.acquisition_sample_id, data, ccd, turnIndex])
+  }, [token, run?.id, active?.acquisition_sample_id, metadataSlot, refresh, p.revision])
   const bandPosition = data?.bands.findIndex(item => item.ccd_index === ccd && item.turn_index === turnIndex) ?? -1
   const observation = useAnalysisExposure(token, run?.id, sample, lineId, bandPosition, data)
   const band = observation.band
@@ -231,38 +257,78 @@ export function AnalysisDesk(p: Props) {
   }
   const referenceKey = preflight.sample_position === sample ? preflight.reference_source_key : undefined
   const linesKey = preflight.sample_position === sample ? preflight.lines_source_key : undefined
-  const needsCalibration = run?.status === 'draft'
-  const correctionRequired = !referenceKey ? '请先校参考线（F5）' : !linesKey ? '请先校正谱线（F6）' : ''
+  const referenceSearchPoints = preflight.sample_position === sample ? preflight.reference_search_points : undefined
+  const confirmed = preflight.manual_points ?? {}
+  const isConfirmed = (row: CalibrationPreview['positions'][number]) =>
+    row.confirmation_required && confirmed[row.line_id] === row.measured_point
+  const calibrationIssue = calibration?.positions.find(row => row.issue && !isConfirmed(row))
+  const confirmable = Boolean(needsCalibration && p.canExecute && referenceKey && scope === 'all'
+    && calibration?.positions.every(row => row.found && !row.offset_points && (!row.issue || row.confirmation_required)))
+  const confirmPosition = (row: CalibrationPreview['positions'][number]) => {
+    if (!confirmable || !calibration || !row.confirmation_required || reviewSample !== sample) return
+    const accepted = { ...confirmed, [row.line_id]: row.measured_point }
+    const complete = calibration.positions.every(item => !item.confirmation_required
+      || accepted[item.line_id] === item.measured_point)
+    setPreflight(current => ({ ...current, manual_points: accepted,
+      lines_source_key: complete ? calibration.source_key : undefined }))
+  }
+  const correctionRequired = calibrationIssue
+    ? `${calibrationIssue.element} ${calibrationIssue.theoretical_wavelength_nm.toFixed(4)} nm · ${calibrationIssue.issue}`
+      + (calibrationIssue.confirmation_required ? (confirmable ? '，请在「校线结果」核对峰位' : '，请先完成校线') : '')
+    : !referenceKey ? '请先校参考线（F5）' : !linesKey ? '请先校正谱线（F6）' : ''
+  const unnamedSamples = run?.samples.some(item => !item.sample_name.trim())
+  const startBlock = !p.canExecute ? '当前账户没有测量权限'
+    : unnamedSamples ? '请录入样品编号'
+      : !needsCalibration ? ''
+        : loading ? '正在读取谱图…'
+          : error ? '请重新读取谱图' : correctionRequired
   const correct = async (nextScope: 'reference' | 'all') => {
-    if (!run || calibrating) return
+    if (!run || !data || data.sample_position !== sample || loading || calibrating) return
     const ticket = generation.current
     const passes = needsCalibration ? (nextScope === 'reference' ? 1 : Math.min((preflight.passes ?? 0) + 1, 64)) : undefined
-    setScope(nextScope); setCalibrating(true)
+    const centers = Object.fromEntries(lines
+      .filter(line => nextScope === 'all' || line.line_type === 'baseline')
+      .map(line => [line.id, Math.round(viewLinePosition(line))]))
+    const searchPoints = Object.keys(centers).length ? centers : undefined
+    setCalibrating(true)
+    setCalibration(null)
     if (needsCalibration) setPreflight(nextScope === 'reference' ? {} : {
-      sample_position: sample, reference_source_key: referenceKey, passes: preflight.passes,
+      sample_position: sample, reference_source_key: referenceKey, reference_search_points: referenceSearchPoints,
+      passes: preflight.passes,
     })
     try {
-      const next = await previewDailyCalibration(token, run.id, sample, nextScope, passes)
+      const next = await previewDailyCalibration(token, run.id, sample, nextScope, passes, searchPoints)
       if (ticket === generation.current) {
-        const positions = next.positions.filter(row => row.found)
+        const positions = next.positions.filter(row => row.found && (!row.issue || row.confirmation_required))
+        const issue = next.positions.find(row => row.issue)
+        setScope(nextScope)
         setCalibration(next)
+        setReviewSample(sample)
         if (needsCalibration) {
           if (nextScope === 'reference' && next.measurement_ready) {
-            setPreflight({ sample_position: sample, reference_source_key: next.source_key })
+            setPreflight({ sample_position: sample, reference_source_key: next.source_key, reference_search_points: searchPoints })
           } else if (nextScope === 'all' && referenceKey) {
             setPreflight({ sample_position: sample, reference_source_key: referenceKey, passes,
+              reference_search_points: referenceSearchPoints, lines_search_points: searchPoints,
               lines_source_key: next.measurement_ready ? next.source_key : undefined })
           }
         }
-        if (!positions.length) return onToast(next.positions.length ? '未找到有效峰，原位置保持' : '当前方法未启用参考线，请校正其余谱线')
-        setMeasuredPositions(current => ({ ...current, ...Object.fromEntries(positions.map(row => [row.line_id, row.measured_point])) }))
+        if (!positions.length) return onToast(issue ? `${issue.element} · ${issue.issue}，保留原位置`
+          : next.positions.length ? '未找到有效峰，原位置保持' : '当前方法未启用参考线，请校正其余谱线')
+        const referenceLine = nextScope === 'reference' && lines.find(line => line.id === positions[0].line_id)
+        const shifted = referenceLine ? shiftedReferencePeers(referenceLine, positions[0].measured_point - centers[referenceLine.id]) : {}
+        setMeasuredPositions(current => ({ ...current, ...shifted, ...Object.fromEntries(positions.map(row => [row.line_id, row.measured_point])) }))
         const correctedIds = new Set(positions.map(row => row.line_id))
-        setManualPositions(current => Object.fromEntries(Object.entries(current).filter(([id]) => !correctedIds.has(id))))
-        setRestoredLines(current => current.filter(id => !positions.some(row => row.line_id === id)))
-        const position = positions.find(row => row.line_id === lineId) ?? positions[0]
-        setCcd(position.ccd_index); setTurnIndex(position.turn_index); setFocus(position.measured_point); setPicked(position.measured_point)
+        setManualPositions(current => Object.fromEntries(Object.entries(current)
+          .filter(([id]) => !correctedIds.has(id)).map(([id, point]) => [id, shifted[id] ?? point])))
+        setRestoredLines(current => current.filter(id => !correctedIds.has(id) && shifted[id] === undefined))
+        const position = nextScope === 'reference' || !lineId ? positions[0] : positions.find(row => row.line_id === lineId)
+        if (position) {
+          setCcd(position.ccd_index); setTurnIndex(position.turn_index); setFocus(position.measured_point); setPicked(position.measured_point)
+        }
         const missed = next.positions.length - positions.length
-        onToast(nextScope === 'reference' ? '参考线已校正' : missed
+        onToast(issue ? `${issue.element} · ${issue.issue}` + (issue.confirmation_required ? '，请核对峰位' : '，保留原位置')
+          : nextScope === 'reference' ? '参考线已校正' : missed
           ? `已校正 ${positions.length} 条谱线，${missed} 条未找到有效峰，保留原位置`
           : needsCalibration && !next.measurement_ready ? '谱线仍有偏移，请再次校正（F6）' : '谱线已校正')
       }
@@ -271,17 +337,24 @@ export function AnalysisDesk(p: Props) {
     finally { setCalibrating(false) }
   }
   const saveCalibration = async (saveMode = mode, saveScope = scope, measuredIds?: string[]) => {
-    const manual = saveMode === 'measured' && positionSample === sample ? Object.fromEntries(
-      Object.entries(manualPositions).filter(([id]) => saveScope === 'all'
-        || data?.lines.some(line => line.id === id && line.line_type === 'baseline'))
+    const currentPoints = saveMode === 'measured' && positionSample === sample ? Object.fromEntries(
+      Object.entries({ ...measuredPositions, ...manualPositions }).filter(([id]) =>
+        (!measuredIds || measuredIds.includes(id)) && (saveScope === 'all'
+          || lines.some(line => line.id === id && line.line_type === 'baseline')))
     ) : {}
-    const manualPoints = Object.keys(manual).length ? manual : undefined
-    if (!run || !p.canSaveMethod || (!calibration && !manualPoints) || calibrating || navigationLocked) return
+    const positionsToSave = Object.keys(currentPoints).length ? currentPoints : undefined
+    if (!run || !p.canSaveMethod || calibrating || navigationLocked) return
+    if (saveMode === 'measured') {
+      if (!positionsToSave || (!measuredIds && (!calibration?.save_allowed
+          || calibration.positions.some(row => currentPoints[row.line_id] !== row.measured_point)))) {
+        return onToast('当前点位已变化，请重新校线后再保存')
+      }
+    } else if (!calibration) return
     const ticket = generation.current
     setCalibrating(true)
     try {
       const passes = needsCalibration ? (saveScope === 'reference' ? 1 : preflight.passes) : undefined
-      const next = await saveDailyCalibration(token, run.id, sample, saveMode, saveScope, measuredIds, passes, manualPoints)
+      const next = await saveDailyCalibration(token, run.id, sample, saveMode, saveScope, measuredIds, passes, positionsToSave)
       if (ticket === generation.current) onToast(`位置已保存为方法草稿 v${next.latest_version}，请在方法页审核并保存`)
     } catch (failure) { if (ticket === generation.current) onToast(failure instanceof Error ? failure.message : '位置保存失败') }
     finally { setCalibrating(false) }
@@ -290,35 +363,59 @@ export function AnalysisDesk(p: Props) {
   const chooseLine = (line: AnalysisSpectrum['lines'][number], position = viewLinePosition(line)) => {
     setLineId(line.id); setWave(''); setFocus(position); setFocusRevision(value => value + 1)
   }
-  const canMoveLine = Boolean(data && run && !navigationLocked && !loading && !calibrating && !dialog
-    && !['running', 'paused'].includes(run.status))
-  const shiftedPoint = (line: AnalysisSpectrum['lines'][number], direction: -1 | 1) => {
+  const canAdjust = Boolean(checkpoint && !p.busy && p.canIntervene && p.canExecute && !loading && !error
+    && checkpoint.sample_position === sample && checkpoint.line_id === lineId && data?.selected_line_id === lineId)
+  const canMoveLine = Boolean(data && run && !loading && !calibrating && !dialog
+    && ((!navigationLocked && !measuring) || canAdjust))
+  // The detector search range is narrower than the surrounding preview spectrum.
+  const search = checkpoint?.candidate.intermediates.search as { window_start?: number; window_end?: number } | undefined
+  const minPoint = search?.window_start ?? checkpoint?.automatic_position ?? 0
+  const maxPoint = search?.window_end ?? checkpoint?.automatic_position ?? 0
+  const adjustPeak = (target: number) => {
+    if (!checkpoint || !canAdjust) return
+    const point = Math.max(minPoint, Math.min(maxPoint, Math.round(target)))
+    if (point === (p.adjustedPosition ?? checkpoint.automatic_position)) return
+    p.onAdjust(point)
+    setFocus(point)
+    setFocusRevision(value => value + 1)
+  }
+  const shiftedPoint = (line: AnalysisSpectrum['lines'][number], delta: number) => {
     const lineBand = data?.bands.find(item => item.ccd_index === line.ccd_index && (item.turn_index ?? 0) === (line.turn_index ?? 0))
-    const point = Math.round(viewLinePosition(line)) + direction
+    const point = Math.round(viewLinePosition(line)) + delta
+    if (checkpoint && (line.id !== checkpoint.line_id || point < minPoint || point > maxPoint)) return null
     return lineBand && point >= 0 && point < lineBand.mean_points.length ? point : null
+  }
+  const shiftedReferencePeers = (line: AnalysisSpectrum['lines'][number], delta: number): ManualAnalysisPoints => {
+    if (!delta || line.line_type !== 'baseline' || run?.calculation_profile !== 'legacy_2_0_2') return {}
+    return Object.fromEntries(lines.flatMap(peer => {
+      if (peer.id === line.id || (peer.turn_index ?? 0) !== (line.turn_index ?? 0)) return []
+      const shifted = shiftedPoint(peer, delta)
+      return shifted === null ? [] : [[peer.id, shifted]]
+    }))
   }
   const moveLine = (line: AnalysisSpectrum['lines'][number], direction: -1 | 1) => {
     if (!canMoveLine) return
     const point = shiftedPoint(line, direction)
     if (point === null) return
-    const move = { [line.id]: point }
-    if (line.line_type === 'baseline' && run?.calculation_profile === 'legacy_2_0_2') {
-      for (const peer of lines) {
-        if (peer.id === line.id || (peer.turn_index ?? 0) !== (line.turn_index ?? 0)) continue
-        const shifted = shiftedPoint(peer, direction)
-        if (shifted !== null) move[peer.id] = shifted
-      }
-    }
-    setManualPositions(current => ({ ...current, ...move }))
+    if (checkpoint) return adjustPeak(point)
+    setCalibration(null)
+    setPreflight(line.line_type === 'baseline' ? {} : {
+      sample_position: sample, reference_source_key: referenceKey, reference_search_points: referenceSearchPoints,
+    })
+    setManualPositions(current => ({ ...current, [line.id]: point, ...shiftedReferencePeers(line, direction) }))
     chooseLine(line, point)
   }
   useEffect(() => {
     if (!canMoveLine || !lineId) return
     const handle = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey
-        || !['ArrowLeft', 'ArrowRight'].includes(event.key)
-        || (event.target instanceof Element && event.target.closest('input,select,textarea,[contenteditable],[role="menu"]'))
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || event.metaKey
+        || (event.target !== lineSelector.current && event.target instanceof Element && event.target.closest('input,select,textarea,[contenteditable],[role="menu"]'))
         || document.querySelector('dialog[open], [aria-modal="true"]')) return
+      if (event.key === 'Escape' && !event.ctrlKey && canAdjust && checkpoint) {
+        event.preventDefault()
+        return adjustPeak(checkpoint.automatic_position)
+      }
+      if (!event.ctrlKey || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return
       const line = lines.find(item => item.id === lineId)
       if (!line) return
       event.preventDefault()
@@ -328,31 +425,47 @@ export function AnalysisDesk(p: Props) {
     return () => window.removeEventListener('keydown', handle)
   })
   const markers: SpectrumPlotMarker[] = lines.filter(line => line.ccd_index === ccd && (line.turn_index ?? 0) === (turnIndex ?? 0))
-    .map(line => ({ key: line.id, kind: 'located', position: viewLinePosition(line) + 1,
-      label: `${line.element} ${line.wavelength_nm.toFixed(4)} nm`, selected: line.id === lineId,
-      select: navigationLocked ? undefined : () => chooseLine(line) }))
+    .map(line => {
+      const movable = canAdjust && line.id === checkpoint?.line_id
+      const label = `${line.element} ${line.wavelength_nm.toFixed(4)} nm`
+      return { key: line.id, kind: 'located', position: viewLinePosition(line) + 1,
+        label: movable ? `${label} · 拖动或 Ctrl + ← / → 微调（${minPoint + 1}–${maxPoint + 1}），Esc 还原，空格继续` : label,
+        selected: line.id === lineId,
+        move: movable ? position => adjustPeak(position - 1) : undefined,
+        select: navigationLocked ? undefined : () => chooseLine(line) }
+    })
+  // Several exposure intervals can share a peak. Paint the draggable dot on top.
+  if (canAdjust) markers.sort((a, b) => Number(a.selected) - Number(b.selected))
   const lineMenu = (id: string) => {
     const line = lines.find(item => item.id === id)
     if (!line) return undefined
+    if (canAdjust && checkpoint && id === checkpoint.line_id) return [[
+      { label: '移向短波', disabled: shiftedPoint(line, -1) === null, run: () => moveLine(line, -1) },
+      { label: '移向长波', disabled: shiftedPoint(line, 1) === null, run: () => moveLine(line, 1) },
+      { label: '还原自动峰位', disabled: viewLinePosition(line) === checkpoint.automatic_position,
+        run: () => adjustPeak(checkpoint.automatic_position) },
+    ]]
     const measuredIds = [...new Set([...Object.keys(measuredPositions), ...Object.keys(manualPositions)])]
     return spectralLineMenuGroups(navigationLocked ? [line] : lines, line, chooseLine,
       { label: '优先显示', checked: priority, run: () => setPriority(value => !value) }, [
         { label: '移向短波', disabled: !canMoveLine || shiftedPoint(line, -1) === null, run: () => moveLine(line, -1) },
         { label: '移向长波', disabled: !canMoveLine || shiftedPoint(line, 1) === null, run: () => moveLine(line, 1) },
       ], [
-        { label: '还原实际位置', disabled: navigationLocked, run: () => {
+        { label: '还原实际位置', disabled: navigationLocked || calibrating, run: () => {
+          setCalibration(null)
           const baseline = line.line_type === 'baseline'
-          setPreflight(baseline ? {} : { sample_position: sample, reference_source_key: referenceKey })
+          setPreflight(baseline ? {} : { sample_position: sample, reference_source_key: referenceKey, reference_search_points: referenceSearchPoints })
           setMeasuredPositions(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
           setManualPositions(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
           setRestoredLines(current => current.includes(id) ? current : [...current, id])
           chooseLine(line, line.point)
         } },
-        { label: '还原全部位置', disabled: navigationLocked, run: () => {
+        { label: '还原全部位置', disabled: navigationLocked || calibrating, run: () => {
+          setCalibration(null)
           setPreflight({})
           setMeasuredPositions({}); setManualPositions({}); setRestoredLines(lines.map(item => item.id)); chooseLine(line, line.point)
         } },
-        { label: '保存全部位置', disabled: !p.canSaveMethod || navigationLocked || calibrating || !measuredIds.length,
+        { label: '保存全部位置', disabled: !p.canSaveMethod || navigationLocked || calibrating || !measuredIds.length || Boolean(calibrationIssue),
           run: () => void saveCalibration('measured', 'all', measuredIds) }
       ])
   }
@@ -381,12 +494,20 @@ export function AnalysisDesk(p: Props) {
     ...(p.information ? [{ label: '展开信息记录', checked: p.information.expanded, run: () => p.information?.setExpanded(!p.information.expanded) }] : []),
     { label: '分析操作', children: analysisMenu }
   ]
-  const continuing = p.paused || run?.status === 'paused'
+  const continuing = measuring && !running
   const startLabel = continuing ? '继续测量' : '开始测量'
+  const snapshotSamples = run?.input_snapshot?.samples ?? []
+  const captureCount = snapshotSamples.filter(item => typeof item === 'object' && item.saved_line_positions).length
+  const reviewed = snapshotSamples[reviewSample]
+  const saved = typeof reviewed === 'object' ? reviewed.saved_line_positions : undefined
+  const measurementStatus = checkpoint && !p.canIntervene ? '测量已暂停，需要慢进人工干预权限'
+    : needsCalibration && p.canExecute ? startBlock || (captureCount
+      ? `${captureCount} 条记录有摄谱保存点。当前记录采用本次校线点，其他记录优先采用各自保存点，可在「校线结果」逐条核对。`
+      : '') : ''
   return <LegacyViewingDesk>
     <div ref={shortcuts} className="legacy-view-top analysis-desk-top" role="toolbar" aria-label="样品分析工具">
       <div className="spectroscopy-line-bar" aria-label="谱线与曝光区间">
-        <label><span>选择谱线:</span><select aria-label="选择分析谱线" value={lineId ?? ''} disabled={!data?.lines.length || navigationLocked} onChange={event => { setLineId(event.target.value || null); setWave('') }}>
+        <label><span>选择谱线:</span><select ref={lineSelector} aria-label="选择分析谱线" value={lineId ?? ''} disabled={!data?.lines.length || navigationLocked} onChange={event => { setLineId(event.target.value || null); setWave('') }}>
           <option value="" />{data?.lines.map(line => <option key={line.id} value={line.id}>
             {`${line.element} ${line.wavelength_nm.toFixed(4)}${line.exposure_interval ? ' ' + intervalLabel(line.exposure_interval) : ''}`}
           </option>)}
@@ -399,19 +520,23 @@ export function AnalysisDesk(p: Props) {
       <span className="legacy-toolbar-separator" />
       <SpectroscopyToolButton icon="sample-input" label="录入样品编号" disabled={namesDisabled} onClick={inputNames} />
       <SpectroscopyToolButton icon="reference-correction" label="校参考线" aria-keyshortcuts="F5"
-        disabled={!points.length || running || p.busy || calibrating} onClick={() => void correct('reference')} />
-      <SpectroscopyToolButton icon="line-correction" label="校正谱线" aria-description={needsCalibration && !referenceKey ? '请先校参考线' : undefined} aria-keyshortcuts="F6"
-        disabled={!points.length || running || p.busy || calibrating || (needsCalibration && !referenceKey)} onClick={() => void correct('all')} />
-      <SpectroscopyToolButton icon="measure" label={startLabel} aria-description={needsCalibration && correctionRequired ? correctionRequired : undefined}
-        aria-keyshortcuts={continuing ? 'Space' : 'F9'} disabled={!p.canExecute || p.busy || calibrating || !run || run.samples.some(item => !item.sample_name.trim()) || !['draft', 'running', 'paused'].includes(run.status) || Boolean(needsCalibration && correctionRequired)}
+        disabled={!points.length || !!checkpoint || p.busy || calibrating} onClick={() => void correct('reference')} />
+      <SpectroscopyToolButton icon="line-correction" label="校正谱线" aria-keyshortcuts="F6"
+        disabled={!points.length || !!checkpoint || p.busy || calibrating} onClick={() => void correct('all')} />
+      <SpectroscopyToolButton icon="measure" label={startLabel} aria-description={startBlock || undefined}
+        aria-keyshortcuts={continuing ? 'F9 Space' : 'F9'} disabled={p.busy || calibrating || (!needsCalibration && !measuring)
+          || Boolean(checkpoint ? !canAdjust : startBlock)}
         onClick={() => p.onStart(referenceKey && linesKey && preflight.passes
           ? { sample_position: sample, reference_source_key: referenceKey, lines_source_key: linesKey, passes: preflight.passes,
-            ...(Object.keys(manualPositions).length ? { manual_points: manualPositions } : {}) } : undefined)} />
+            reference_search_points: referenceSearchPoints, lines_search_points: preflight.lines_search_points,
+            ...(Object.keys(manualPositions).length || preflight.manual_points
+              ? { manual_points: { ...manualPositions, ...confirmed } } : {}) } : undefined)} />
       <SpectroscopyToolButton icon="pause" label="暂停测量" aria-keyshortcuts={running ? 'Space' : undefined}
         disabled={!p.canExecute || !running} onClick={p.onPause} />
       <span className="legacy-toolbar-separator" />
-      <SpectroscopyToolButton icon="close" label={run && ['running', 'paused'].includes(run.status) ? '停止测量并关闭' : '关闭样品分析'} disabled={!run || (p.busy && !running)} onClick={p.onClose} />
+      <SpectroscopyToolButton icon="close" label={run && ['running', 'paused'].includes(run.status) ? '停止测量并关闭' : '关闭样品分析'} disabled={!p.switchingRun && (!run || (p.busy && !running))} onClick={p.onClose} />
     </div>
+    {measurementStatus && <div className="analysis-measurement-status" role="status">{measurementStatus}</div>}
     <div className={`legacy-view-body analysis-desk-body${p.railCollapsed ? ' left-hidden' : ''}`}>
       {!p.railCollapsed && <aside className="legacy-view-rail analysis-sample-rail">
         <header><h2>{source?.storage_mode === 'full_interval' ? '全时样品' : '均值样品'}</h2><button aria-label="隐藏样品列表" onClick={p.onHideRail}>×</button></header>
@@ -421,14 +546,16 @@ export function AnalysisDesk(p: Props) {
             onClick={() => { if (run) void p.onSaveSampleNames(recordIds, null) }} />
           <SpectroscopyToolButton icon={recordLocked ? 'record-unlock' : 'record-lock'} label={recordLocked ? '解锁谱带记录' : '锁定谱带记录'} aria-pressed={recordLocked} disabled={!canLockRecord} onClick={() => setRecordLocked(value => !value)} />
         </div>
-        <div className="legacy-view-table-wrap"><table className="legacy-view-table"><colgroup><col style={{ width: 18 }} /><col style={{ width: 54 }} /><col /><col style={{ width: 65 }} /></colgroup>
+        <div className="legacy-view-table-wrap"><table className="legacy-view-table"><colgroup><col style={{ width: 18 }} /><col style={{ width: 46 }} /><col /><col style={{ width: 57 }} /></colgroup>
           <thead><tr><th className="row-indicator" /><th>记录号</th><th>样品编号</th><th>样品序号</th></tr></thead>
           <tbody>{run?.samples.map(item => {
+            const label = analysisSampleLabel(run, item.position)
             const role = resolveSampleSemanticRole({ name: item.sample_name, methodStandardNames, ...roleEvidenceFor(item.acquisition_sample_id) })
             return <tr key={item.id} aria-selected={sample === item.position} data-sample-role={role} onClick={() => chooseSample(item.position)}>
               <td className="row-indicator">{sample === item.position && <RowSelectionArrow />}</td><td>{item.position + 1}</td>
               <td><button disabled={sampleNavigationLocked}
-                title={role === 'neutral' ? item.sample_name : `${item.sample_name} · ${sampleRoleLabels[role]}`}>{item.sample_name}</button></td>
+                title={role === 'neutral' ? label : `${label} · ${sampleRoleLabels[role]}`}>
+                <SampleNumber notice={item.compensation_notice}>{label}</SampleNumber></button></td>
               <td>{item.sample_name ? groupNumbers.get(item.position) : '?'}</td>
             </tr>
           })}</tbody>
@@ -440,9 +567,11 @@ export function AnalysisDesk(p: Props) {
         {!points.length && emptyMenu.target && <ContextMenu target={emptyMenu.target} close={emptyMenu.close} label="样品分析操作" groups={analysisMenu} />}
         {error && <div role="alert" className="analysis-desk-error">{error}<button onClick={() => setRefresh(value => value + 1)}>重新读取谱图</button></div>}
         {observation.error && <p role="alert" className="analysis-desk-error">{observation.error}</p>}
+        <CompensationNotice notice={active?.compensation_notice ??
+          (data?.acquisition_sample_id === active?.acquisition_sample_id ? data?.compensation_notice : undefined)} />
         <SpectrumInspector key={`${run?.id}:${sample}:${bandPosition}:${lineId}:${refresh}:${observation.interval?.join('-') ?? ''}`} fitPlot iconToolbar panOnStripOnly
-          legacyTitle={`记录号：[${sample + 1}]  样品编号：[${active?.sample_name ?? ''}]  ${bandLabel}${observation.interval ? `  临时曝光：[${observation.interval.join('-')}]` : ''}`}
-          points={points} pointOrigin={1} wavelengths={wavelengths} label={`分析样品 ${active?.sample_name ?? ''} CCD ${ccd + 1}`}
+          legacyTitle={`记录号：[${sample + 1}]  样品编号：[${analysisSampleLabel(run, sample)}]  ${bandLabel}${observation.interval ? `  临时曝光：[${observation.interval.join('-')}]` : ''}`}
+          points={points} pointOrigin={1} ccdIndex={ccd} wavelengths={wavelengths} label={`分析样品 ${active?.sample_name ?? ''} CCD ${ccd + 1}`}
           focusPoint={focus} focusRevision={focusRevision} markers={markers} onPick={setPicked} onPrint={range => void print(range)}
           context={{ fixed, scope: `${run?.id}:${turnIndex}:${ccd}`, extras: () => extras, lineMenu, pointDetails }}
           printDisabledReason={!p.canPrint ? '需要分析打印权限' : printing || observation.busy ? '正在准备谱图' : undefined}
@@ -462,22 +591,43 @@ export function AnalysisDesk(p: Props) {
           methodStandardNames={methodStandardNames} bandEvidence={recordIds.map(roleEvidenceFor)}
           capacity={recordIds.length} busy={namesDisabled} onSave={entries => p.onSaveSampleNames(recordIds, entries)}
           onClose={() => setDialog(null)} />)}
-    {dialog === 'calibration' && <ViewerDialog width={observation.count > 0 ? 760 : 690} title={scope === 'reference' ? '校参考线' : '校正谱线'} onClose={() => setDialog(null)}>
+    {dialog === 'calibration' && calibration && <ViewerDialog width={observation.count > 0 ? 940 : 870} title={scope === 'reference' ? '校参考线' : '校正谱线'} onClose={() => setDialog(null)}>
       {calibrating && <p role="status">正在处理谱线位置…</p>}
-      <div className="viewer-dialog-fields"><label>位置来源<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="measured">本次实测位置</option><option value="stored">还原原方法保存位置</option><option value="theoretical">复位理论位置</option></select></label></div>
+      <div className="viewer-dialog-fields">
+        <label>位置来源<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="measured">本次实测位置</option><option value="stored">还原原方法保存位置</option><option value="theoretical">复位理论位置</option></select></label>
+        {needsCalibration && scope === 'all' && <label>测量点位核对<select value={reviewSample} onChange={event => setReviewSample(Number(event.target.value))}>
+          {run?.samples.map(item => <option key={item.position} value={item.position}>
+            {item.position + 1} · {item.sample_name}{item.position === sample ? '（本次校线）' : ''}
+          </option>)}
+        </select></label>}
+      </div>
       {calibration && <div className="table-scroll dialog-scroll-region" role="region" aria-label="校线结果列表" tabIndex={0}>
         <table><thead><tr><th>谱线</th>{observation.count > 0 && <th>区间</th>}
-          <th>理论 (nm)</th><th>原保存 (nm)</th><th>实测 (nm)</th><th>偏移（点）</th><th>寻峰</th></tr></thead><tbody>
-          {calibration.positions.filter(row => scope === 'all' || row.line_type === 'baseline').map(row => <tr key={row.line_id}>
+          <th>理论 (nm)</th><th>原保存 (nm)</th><th>校线 (nm)</th><th>偏移（点）</th><th>寻峰</th><th>采用点位</th></tr></thead><tbody>
+          {calibration.positions.filter(row => scope === 'all' || row.line_type === 'baseline').map(row => {
+            const capture = saved?.[row.source_line_id ?? row.line_id]
+            const capturePoint = capture?.ccd_index === row.ccd_index && capture.turn_index === (row.turn_index ?? 0)
+              ? capture.point_index : undefined
+            const source = reviewSample === sample ? (!row.found || (row.issue && !isConfirmed(row))
+              ? '待核对' : `校线点 ${row.measured_point + 1}`)
+              : capturePoint !== undefined ? `摄谱保存点 ${capturePoint + 1}` : run?.calculation_profile === 'legacy_2_0_2'
+                && reviewSample !== sample - 1 && reviewSample !== sample + 1 ? '沿用前样峰位寻峰'
+                : `自动寻峰（起点 ${row.measured_point + 1}）`
+            return <tr key={row.line_id}>
             <td>{row.element}</td>
             {observation.count > 0 && <td>{intervalLabel(lines.find(line => line.id === row.line_id)?.exposure_interval)}</td>}
             <td>{row.theoretical_wavelength_nm.toFixed(5)}</td><td>{row.stored_wavelength_nm.toFixed(5)}</td>
             <td>{row.measured_wavelength_nm.toFixed(5)}</td><td>{row.offset_points ?? '—'}</td>
-            <td>{row.found ? '有效峰' : '未找到有效峰'}</td>
-          </tr>)}
+            <td>{row.issue ?? (row.found ? '有效峰' : '未找到有效峰')}
+              {row.confirmation_required === true && reviewSample === sample && (isConfirmed(row)
+                ? '（已确认）' : <button type="button" disabled={!confirmable}
+                  onClick={() => confirmPosition(row)}>确认第 {row.measured_point + 1} 点</button>)}
+            </td>
+            <td>{source}{reviewSample === sample && capturePoint !== undefined && `（摄谱点 ${capturePoint + 1}）`}</td>
+          </tr>})}
         </tbody></table>
       </div>}
-      <div className="viewer-dialog-actions"><button className="primary-button" disabled={!p.canSaveMethod || calibrating || !calibration?.positions.length || (mode === 'measured' && !calibration.save_allowed)} onClick={() => void saveCalibration()}>保存位置为方法草稿</button><button className="secondary-button" onClick={() => setDialog(null)}>关闭</button></div>
+      <div className="viewer-dialog-actions"><button className="primary-button" disabled={!p.canSaveMethod || calibrating || reviewSample !== sample || !calibration.positions.length || (mode === 'measured' && !calibration.save_allowed)} onClick={() => void saveCalibration()}>保存位置为方法草稿</button><button className="secondary-button" onClick={() => setDialog(null)}>关闭</button></div>
     </ViewerDialog>}
     {dialog === 'point' && picked != null && <ViewerDialog width={pointDetails ? 560 : 400} title="谱图点位明细" onClose={() => setDialog(null)}>
       {pointDetails ? <SpectrumPointDetails {...pointDetails} point={picked} autoLoad />

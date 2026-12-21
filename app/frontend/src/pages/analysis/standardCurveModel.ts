@@ -11,9 +11,17 @@ export function qcHasInvalidInternalStandard(group: AnalysisQcGroup) {
   return group.warnings.some(warning => warning.code === 'analysis_qc_internal_standard_invalid')
 }
 
+export function qcHasInvalidMeasurement(group: AnalysisQcGroup) {
+  return qcHasInvalidInternalStandard(group) || group.warnings.some(warning => warning.code === 'analysis_qc_peak_missing')
+}
+
 export function qcGroupBlocksPublishing(group: AnalysisQcGroup) {
-  return group.statistics.effective_count === 0 || qcHasInvalidInternalStandard(group)
+  return group.statistics.effective_count === 0 || qcHasInvalidMeasurement(group)
     || (group.warnings.length > 0 && !group.warning_accepted)
+}
+
+export function qcGroupReviewed(group: AnalysisQcGroup) {
+  return group.warning_accepted || group.members.some(member => !member.included || member.last_decision_id != null)
 }
 
 export function currentCurveFit(line: AnalysisCurveLine, qcId: number | undefined) {
@@ -67,21 +75,12 @@ export function computeCurveKpis({ points, currentFit, shownSnapshot, previousSn
     && shownSnapshot.coordinate_type === previousSnapshot.coordinate_type
     && (shownSnapshot.id !== previousSnapshot.id || shownSnapshot.result_sha256 !== previousSnapshot.result_sha256)
 
-  let maxRelativeErrorPercent: number | null = null
-  for (const { active, relative_error_percent: error } of diagnostics?.points ?? []) {
-    if (active && finiteNumber(error)) {
-      maxRelativeErrorPercent = Math.max(maxRelativeErrorPercent ?? 0, Math.abs(error))
-    }
-  }
-
   return {
     correlation,
     deltaR: comparable && finiteNumber(correlation) && finiteNumber(previousCorrelation)
       ? correlation - previousCorrelation
       : null,
     activeCount: points.filter((item) => item.active && item.adjusted_intensity != null).length,
-    totalCount: points.length,
-    maxRelativeErrorPercent,
     pendingFit: !currentFit,
   }
 }

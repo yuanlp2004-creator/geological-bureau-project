@@ -46,7 +46,8 @@ export async function checkSampleWorkbenchParity(page, checks, output) {
   await entry.fill('TMP02')
   await numbering.getByRole('button', { name: '确定', exact: true }).click()
   await numbering.waitFor({ state: 'hidden', timeout: 5000 })
-  assert.deepEqual(await desk.locator('.capture-record-table strong').allTextContents(), ['TMP01', 'TMP02'])
+  assert.deepEqual(await desk.locator('.capture-record-table strong').allTextContents(),
+    ['TMP01（原号 未编号）', 'TMP02（原号 未编号）'])
   await b('结束').click()
   checks.push('Ctrl+C 直接定位编号框，临时摄谱无预录连拍两条，保留原始谱带并在顶部补录两个样号')
   await b('新建任务').click()
@@ -112,7 +113,7 @@ export async function checkSampleWorkbenchParity(page, checks, output) {
   await entry.fill('MXTMP')
   await numbering.getByRole('button', { name: '确定', exact: true }).click()
   await numbering.waitFor({ state: 'hidden' })
-  assert.deepEqual(await names.allTextContents(), ['MX01', 'MXTMP'])
+  assert.deepEqual(await names.allTextContents(), ['MX01', 'MXTMP（原号 未编号）'])
   assert.deepEqual((await call(page, `${source}/tasks/${named.id}`)).samples, saved.samples)
   assert.deepEqual((await call(page, '/api/v1/sample-queues/current')).items, before.items)
   await b('录入样品编号').click()

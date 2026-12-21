@@ -160,7 +160,9 @@ async function checkContractClosure(page, output) {
   await plot.getByTestId('spectrum-plot').waitFor()
   const full = await call(page, `/api/v1/analyses/runs/${run.id}/spectra/0`)
   await plot.getByLabel('读取点位', { exact: true }).fill('901')
-  assert.ok((await plot.getByLabel('任意点强度').innerText()).includes(full.bands[0].mean_points[900].toFixed(6)))
+  const expectedIntensity = full.bands[0].mean_points[900]
+  assert.ok((await plot.getByLabel('任意点强度').innerText()).endsWith('强度 ' + expectedIntensity.toLocaleString('zh-CN', { maximumFractionDigits: 1 })))
+  assert.equal(await plot.getByLabel('任意点强度').getAttribute('title'), String(expectedIntensity))
   const before = await plot.locator('path[data-curve-id]').first().getAttribute('d')
   await plot.getByRole('button', { name: '横向放大', exact: true }).click()
   const horizontal = await plot.locator('path[data-curve-id]').first().getAttribute('d')

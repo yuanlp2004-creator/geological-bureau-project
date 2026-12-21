@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 import json
 import sqlite3
 import math
@@ -65,8 +66,34 @@ class ResultSources:
     def get(self, identifier: int) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM result_matrices WHERE id=?", (identifier,)).fetchone()
 
+    @staticmethod
+    def verified_pairs(row, payload: dict) -> list[tuple[float, float]]:
+        """Validate the committed PDT before either presentation or quantitation."""
+        blob = bytes(row['matrix_blob'] or b'')
+        bands, lines = int(payload['band_count']), int(payload['line_count'])
+        segments = payload.get('exposure_segments') or []
+        if (bands <= 0 or lines <= 0 or len(blob) != bands * lines * 8
+                or len(payload.get('lines') or []) != lines or len(payload.get('sample_rows') or []) != bands
+                or (segments and len(segments) != lines)
+                or hashlib.sha256(blob).hexdigest() != row['matrix_sha256']):
+            raise ResultMigrationError('intensity_pdt_integrity', 'PDT 强度矩阵形状或哈希错误')
+        pairs = list(struct.iter_unpack('<ff', blob))
+        if not all(math.isfinite(value) for pair in pairs for value in pair):
+            raise ResultMigrationError('intensity_pdt_nonfinite', 'PDT 含无效强度值')
+        return pairs
+
     def latest(self, limit: int) -> list[sqlite3.Row]:
         return self._db.execute(f"SELECT * FROM {self.INDEX_SQL} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def pdt_page(self, limit: int, before_id: int | None = None) -> list[sqlite3.Row]:
+        query = f"SELECT * FROM {self.INDEX_SQL} WHERE format='pdt'"
+        if before_id is not None:
+            query += " AND id<?"
+        args = (limit,) if before_id is None else (before_id, limit)
+        return self._db.execute(query + " ORDER BY id DESC LIMIT ?", args).fetchall()
+
+    def pdt_header(self, identifier: int) -> sqlite3.Row | None:
+        return self._db.execute(f"SELECT * FROM {self.INDEX_SQL} WHERE format='pdt' AND id=?", (identifier,)).fetchone()
 
 
 class ResultMigrationService:
@@ -125,17 +152,28 @@ class ResultMigrationService:
             row=connection.execute('SELECT * FROM result_matrices WHERE id=?',(identifier,)).fetchone()
             if row is None or row['format']!='pdt':
                 raise ResultMigrationError('intensity_pdt_required','旧强度表只接受已导入 PDT')
-            payload=json.loads(row['payload_json']);blob=bytes(row['matrix_blob'])
-            count=int(payload['line_count'])*int(payload['band_count'])
-            if len(blob)!=count*8 or hashlib.sha256(blob).hexdigest()!=row['matrix_sha256']:
-                raise ResultMigrationError('intensity_pdt_integrity','PDT 强度矩阵形状或哈希错误')
-            pairs=list(struct.iter_unpack('<ff',blob))
-            if not all(math.isfinite(value) for pair in pairs for value in pair):
-                raise ResultMigrationError('intensity_pdt_nonfinite','PDT 含无效强度值')
+            payload = json.loads(row['payload_json'])
+            pairs = ResultSources.verified_pairs(row, payload)
             header=['强度编号']
-            for line in payload['lines']:
-                header.append(str(line.get('element',''))+' 峰值')
-                if line.get('back',line.get('background',line.get('background_offset_points',0))):header.append(str(line.get('element',''))+' 背景')
+            segments = payload.get('exposure_segments') or []
+            layout, labels = [], []
+            for i, line in enumerate(payload['lines']):
+                name = str(line.get('element', ''))
+                wavelength = line.get('wavelength_nm')
+                span = segments[i] if segments else None
+                background = line.get('back', line.get('background', line.get('background_offset_points', 0)))
+                layout.append((name, wavelength, span, background))
+                label = f'{name} {wavelength:.4f} nm' if wavelength is not None else name
+                if span:
+                    label += f" [{span['left']}–{span['right']} 帧]"
+                labels.append(label)
+            duplicates = Counter(labels)
+            for i, label in enumerate(labels):
+                if duplicates[label] > 1:
+                    label += f' #{i + 1}'
+                header.append(label + ' 峰值')
+                if layout[i][-1]:
+                    header.append(label + ' 背景')
             table=[header]
             for index,sample in enumerate(payload['sample_rows']):
                 data=[f"{sample.get('name','')} [{int(sample.get('repeat_index') or 1)}]"]
@@ -143,7 +181,7 @@ class ResultMigrationService:
                     peak,back=pairs[line_index*int(payload['band_count'])+index];data.append(peak)
                     if line.get('back',line.get('background',line.get('background_offset_points',0))):data.append(back)
                 table.append(data)
-            result.append({'id':identifier,'source_sha256':row['source_sha256'],'table':table})
+            result.append({'id':identifier,'source_sha256':row['source_sha256'],'table':table,'layout':layout})
         return result
 
     @staticmethod
@@ -372,13 +410,17 @@ class ResultMigrationService:
         method_match_status = "not_present" if method_legacy_id is None else "orphan"
         issues: list[dict[str, Any]] = []
         if method_legacy_id is not None:
-            method_target_id = (
-                LegacyMigrationService(source.get("database")).resolve_method_id(method_legacy_id)
-                if source.get("database") is not None
-                else None
-            )
-            if method_target_id is not None:
+            candidates = ()
+            if source.get("database") is not None:
+                with source["database"].read() as db:
+                    candidates = LegacyMigrationService.method_candidates(db, method_legacy_id)
+            if len(candidates) == 1:
+                method_target_id = candidates[0]
                 method_match_status = "matched"
+            elif candidates:
+                method_match_status = "ambiguous"
+                issues.append({"level": "warning", "code": "result_method_ambiguous",
+                               "message": "多个旧方法库使用相同编号，请根据来源和谱线布局核对方法。"})
             else:
                 issues.append(
                     {

@@ -11,7 +11,7 @@ from .errors import AnalysisError
 from .serialization import _json, _sha
 from .algorithms import repeat_statistics
 from .repository import AnalysisRepository
-from .rules import _qc_group_publishable
+from .rules import _measurement_flags, _measurement_warnings, _qc_group_publishable
 from ..acquisition import AcquisitionService, SampleQueries
 
 
@@ -49,7 +49,7 @@ class QualityService:
                 latest[int(decision["line_result_id"])] = decision
         rows = db.execute(
             "SELECT lr.id AS line_result_id, lr.line_id, lr.element, lr.wavelength_nm, lr.quantitative_signal,"
-            " json_extract(lr.intermediates_json,'$.invalid_internal_standard') AS internal_error,"
+            " lr.intermediates_json,"
             " lr.result_sha256 AS source_sha256, ars.sample_name, ars.position AS sample_position,"
             " s.repeat_index, s.sample_kind, s.task_id AS acquisition_task_id FROM analysis_line_results lr "
             "JOIN analysis_run_samples ars ON ars.run_id=lr.run_id AND ars.position=lr.sample_position "
@@ -72,7 +72,8 @@ class QualityService:
                 decision = latest.get(int(row["line_result_id"]))
                 included = True if decision is None else bool(decision["after_included"])
                 value = float(row["quantitative_signal"])
-                if included and not row["internal_error"]:
+                flags = _measurement_flags(json.loads(row["intermediates_json"]))
+                if included and not flags:
                     included_values.append(value)
                 member_payload.append(
                     {
@@ -81,7 +82,7 @@ class QualityService:
                         "repeat_index": numbered[row["sample_position"]]["numbered_repeat_index"] if numbered is not None else int(row["repeat_index"]),
                         "value": value,
                         "included": included,
-                        **({"invalid_internal_standard": True} if row["internal_error"] else {}),
+                        **flags,
                         "source_sha256": row["source_sha256"],
                         "last_decision_id": int(decision["id"]) if decision else None,
                     }
@@ -89,17 +90,12 @@ class QualityService:
             # 只用当前被纳入的重复计算统计，剔除的数据和原哈希仍保留在组内供追溯。
             stats = repeat_statistics(included_values)
             # 阈值超限只产生质控提示，不自动删重复；是否剔除由后续人工决定记录。
-            warnings: list[dict[str, Any]] = []
-            invalid = [str(m["repeat_index"] + 1) for m in member_payload
-                       if m["included"] and m.get("invalid_internal_standard")]
-            if invalid:
-                warnings.append({"code": "analysis_qc_internal_standard_invalid",
-                                 "message": f"第 {'、'.join(invalid)} 次重复内标无效，未计入均值，请剔除该重复或重新测量"})
-            elif stats["effective_count"] == 0:
+            warnings = _measurement_warnings(member_payload)
+            if not warnings and stats["effective_count"] == 0:
                 warnings.append(
                     {"code": "analysis_qc_no_effective_repeat", "message": "全部重复已剔除，无法形成有效均值"}
                 )
-            elif stats["effective_count"] == 1 and len(members) > 1:
+            elif not warnings and stats["effective_count"] == 1 and len(members) > 1:
                 warnings.append(
                     {"code": "analysis_qc_single_effective_repeat", "message": "仅剩一个有效重复，标准差和 RSD 为零"}
                 )
@@ -135,7 +131,9 @@ class QualityService:
                     "sample_name": sample_name,
                     "sample_kind": sample_kind,
                     **({"sample_group_position": group_id} if numbered is not None else {}),
-                    'management_sample': sample_name.upper().startswith('D') if numbered is not None else task_id in management_tasks,
+                    'management_sample': (numbered[first['sample_position']].get(
+                        'numbered_management_sample', sample_name.upper().startswith('D')
+                    ) if numbered is not None else task_id in management_tasks),
                     "standard_index": self._standard_index(sample_name),
                     "line_id": line_id,
                     "element": first["element"],
@@ -218,8 +216,8 @@ class QualityService:
                     raise AnalysisError(
                         "analysis_qc_accept_scope_invalid", "接受提示是组级操作，不能指定重复记录", status_code=422
                     )
-                if any(w["code"] == "analysis_qc_internal_standard_invalid" for w in group["warnings"]):
-                    raise AnalysisError("analysis_qc_internal_standard_invalid", "内标无效，请剔除相应重复或重新测量")
+                if errors := _measurement_warnings(group["members"]):
+                    raise AnalysisError(errors[0]["code"], errors[0]["message"])
                 if not group['statistics']['effective_count']:
                     raise AnalysisError('analysis_qc_no_effective_repeat', '请恢复至少一次有效重复后再确认')
                 snapshot_id = request.get('qc_snapshot_id')

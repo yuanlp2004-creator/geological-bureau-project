@@ -1,6 +1,7 @@
 """Golden peak locations and per-frame output through both spectrum sources."""
+import csv
 import hashlib
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import struct
 
@@ -12,6 +13,7 @@ from backend.db import utc_now
 from backend.main import create_app
 from backend.modules.acquisition_import import AcquisitionRecordImporter, ImportedAcquisition, ImportedBand
 from backend.modules.spectrum_calibration import correct_workbench_positions
+from backend.modules.spectrum_viewer import SpectrumViewerService
 from tests.test_s10_spectrum_viewer import seed_database
 from tests.test_s16_analysis import _seed
 
@@ -124,6 +126,20 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
             assert next(item for item in moved.json()['positions'] if item['element'] == 'Cu')['point'] == 912
             assert client.post(endpoint, json={'scope': 'all', 'exposure_start': 2, 'exposure_end': 1}).status_code == 422
 
+        sample_url = f'/api/v1/spectra/sample:{sample_id}'
+        interval = {'exposure_start': 1, 'exposure_end': 2}
+        for mode, expected in (('stored', 820), ('legacy_2_0_2', 405)):
+            view = client.get(sample_url, params=interval | {'intensity_mode': mode}).raise_for_status().json()
+            assert view['intensity_mode'] == mode
+            assert view['ccd']['points'][902]['value'] == expected
+            content, _, _ = SpectrumViewerService(database).export_csv(
+                f'sample:{sample_id}', intensity_mode=mode, **interval,
+            )
+            points = csv.DictReader(StringIO(content.decode('utf-8-sig')))
+            assert float(next(row for row in points if row['point_index'] == '902')['value']) == expected
+        frame = client.get(sample_url, params={'detail': 'frame', 'intensity_mode': 'legacy_2_0_2'}).json()
+        assert frame['intensity_mode'] == 'stored' and frame['frame_detail']['ccd']['points'][902]['value'] == 1200
+
         for identifier, expected_count in ((f'raw:{source}', 2), (f'task:{task_id}', 1)):
             payload = {'source_id': identifier, 'method_version_id': version_id, 'start_frame': 1, 'end_frame': 2}
             response = client.post(root + '/export', json=payload)
@@ -144,6 +160,28 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
             assert client.post(root + '/export', json=payload | {'end_frame': 3}).status_code == 422
         assert client.post(root + '/export', json={'source_id': f'raw:{source}', 'method_version_id': version_id + 1,
                                                   'start_frame': 1, 'end_frame': 2}).status_code == 409
+        # One incompatible curve later in a batch must not reuse the first
+        # record's line calibration or produce an apparently successful file.
+        wrong = layout['ws_cof'].copy()
+        wrong[2] += 5000
+        with database.write() as db:
+            db.execute("UPDATE spectrum_bands SET layout_json=? WHERE source_sha256=? AND record_index=1",
+                       (json.dumps(layout | {'ws_cof': wrong}), source))
+        catalog = client.get('/api/v1/spectra/records', params={'group': f'raw:{source}'}).json()
+        second = next(record['id'] for record in catalog if record['record_index'] == 1)
+        display = client.get(f'/api/v1/spectra/{second}', params={'method_version_id': version_id}).json()
+        assert display['method_compatible'] is False and display['observation_lines'] == []
+        assert display['reference_offset_points'] == 0 and '偏移超限' in display['method_notice']
+        for blocked in (client.get(f'/api/v1/spectra/{second}/calibration?scope=reference'),
+                        client.post(f'/api/v1/spectra/{second}/calibration',
+                                    json={'scope': 'all', 'method_version_id': version_id})):
+            assert blocked.status_code == 422
+            assert blocked.json()['detail']['code'] == 'spectrum_calibration_layout_incompatible'
+        incompatible = client.post(root + '/export', json={'source_id': f'raw:{source}', 'method_version_id': version_id,
+                                                          'start_frame': 1, 'end_frame': 2})
+        assert incompatible.status_code == 422
+        assert incompatible.json()['detail']['code'] == 'full_time_layout_incompatible'
+        assert incompatible.json()['detail']['details'] == {'record_number': 2, 'reason': 'dispersion_offset'}
         point_url = f'/api/v1/spectra/sample:{sample_id}/point-details'
         audited = client.get(point_url, params={'point': 502})
         assert audited.is_success, audited.text
@@ -159,6 +197,14 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
         assert saved.is_success, saved.text
         assert client.get(numbering, params={'group': 'prepared:batch'}).json() == saved.json()
         assert client.get(f'/api/v1/spectra/sample:{sample_id}').json()['sample_name'] == '采集样号'
+        assert client.get(point_url, params={'point': 502}).json()['sample_name'] == '采集样号'
+        exported = client.post(root + '/export', json=payload | {'source_id': 'prepared:batch:1'}).raise_for_status()
+        workbook = load_workbook(BytesIO(exported.content), read_only=True)
+        try:
+            for sheet in ('逐帧强度', '谱线峰位'):
+                assert {row[1] for row in list(workbook[sheet].values)[1:]} == {'采集样号'}
+        finally:
+            workbook.close()
         with database.write() as db:
             repeat = dict(db.execute('SELECT * FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone())
             repeat.pop('id')
@@ -175,13 +221,18 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
         assert [(record['sample_name'], record['sample_no']) for record in saved.json()['records']] == [('查看样号', 1)] * 2
         assert client.get('/api/v1/spectra/records', params=raw_group | {'query': '查看样号', 'limit': 1, 'offset': 1}).json()[0]['sample_name'] == '查看样号'
         assert client.put(numbering, params=raw_group, json=payload).status_code == 409
+        saved = client.put(numbering, params=raw_group, json={
+            'revision': saved.json()['revision'], 'entries': [{'name': '查看样号', 'repeats': 1}],
+            'preserve_remaining': True,
+        }).raise_for_status()
+        assert [record['sample_no'] for record in saved.json()['records']] == [2, 1]
         cleared = client.put(numbering, params=raw_group, json={'revision': saved.json()['revision'], 'entries': []})
         assert [(record['sample_name'], record['sample_no']) for record in cleared.json()['records']] == [(None, 0)] * 2
         assert client.get('/api/v1/spectra/raw:1').json()['sample_name'] is None
         with database.write() as db:
             assert db.execute('SELECT sample_name FROM spectrum_bands WHERE id=1').fetchone()[0] == '=sample'
             assert db.execute('SELECT sample_name FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone()[0] == '新版样品'
-            assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='spectrum.sample_numbers.save'").fetchone()[0] == 3
+            assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='spectrum.sample_numbers.save'").fetchone()[0] == 4
             db.execute('DROP TRIGGER acquisition_frames_raw_immutable_update')
             db.execute("UPDATE acquisition_frames SET points_blob=zeroblob(length(points_blob)) "
                        "WHERE task_id=? AND phase='burn' AND frame_index=0", (task_id,))
@@ -194,4 +245,4 @@ def test_calibration_and_full_time_export_keep_fixed_points_and_validate_source(
 
     with database.read() as db:
         assert tuple(db.execute('SELECT burn_adcs_blob, dark_adcs_blob FROM spectrum_bands WHERE id=1').fetchone()) == (burn, dark)
-        assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='postprocessing.full_time.export'").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='postprocessing.full_time.export'").fetchone()[0] == 3

@@ -10,7 +10,7 @@ from .curve_range import curve_range_status
 from .curves import published_line_curves
 from .errors import AnalysisError
 from .inputs import calculation_profile
-from .rules import _operational_lines
+from .rules import _operational_lines, quantitation_error
 from ..methods import MethodDomainError
 from ..spectral_lines import exposure_interval
 from ..acquisition import AcquisitionService, AcquisitionError
@@ -39,7 +39,7 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
     for position, sample in enumerate(snapshot["samples"]):
         bands = {(band.get('turn_index', 0), band['ccd_index']): band for band in sample['bands']}
         # 每个重复独立维护基准偏移和内标结果；不能沿用另一个样品的修正值。
-        offsets, prior = {}, {}
+        turn_offsets, prior = {}, {}
         for line_position, line in enumerate(lines):
             row = {"sample_id": sample["id"], "sample_name": sample["name"], "repeat_index": sample["repeat_index"],
                    "line_id": str(line["id"]), "element": line.get("element", ""), "wavelength_nm": line["wavelength_nm"],
@@ -52,7 +52,9 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
                 if detected is None and location is None:
                     raise AnalysisError("analysis_line_outside_ccd", "谱线超出检测范围")
                 ccd, expected = (location['ccd_index'], location['point_index']) if location else detected[:2]
-                band = bands.get((location['turn_index'] if location else 0, ccd))
+                turn_index = location['turn_index'] if location else 0
+                offsets = turn_offsets.setdefault(turn_index, {})
+                band = bands.get((turn_index, ccd))
                 if band is None:
                     raise AnalysisError("analysis_band_missing", "等待该 CCD 的有效燃烧帧")
                 # 复用正式分析的寻峰、扣背景和内标公式；这里的当前帧结果不写入正式分析表。
@@ -70,7 +72,8 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
                     values = AcquisitionService.interval_band(db, sample['id'], internal_ccd, interval,
                         turn_index=internal_location['turn_index'] if internal_location else None)['points']
                     line_prior[str(internal['id'])] = calculate_candidate(internal, lines, position, lines.index(internal),
-                        internal_ccd, internal_point, values, offsets, prior, profile, None)
+                        internal_ccd, internal_point, values,
+                        turn_offsets.get(internal_location['turn_index'] if internal_location else 0, {}), prior, profile, None)
                 candidate = calculate_candidate(line, lines, position, line_position, ccd, expected,
                                                 points, offsets, line_prior, profile, None)
                 # 先保存所有操作谱线的候选，后面的分析线才能引用已算内标及定位偏移。
@@ -78,6 +81,8 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
                 offsets[str(line["id"])] = candidate["peak_position"] - candidate["corrected_expected_position"]
                 row.update({key: candidate[key] for key in ("peak_position", "peak_height", "background", "net_signal", "quantitative_signal")})
                 row.update({"burn_count": band["burn_count"], "dark_count": band["dark_count"], "message": "未发布对应标准曲线"})
+                if error := quantitation_error(candidate["intermediates"]):
+                    raise AnalysisError(error["code"], error["message"])
                 curve = curves.get(str(line["id"]))
                 if curve:
                     internal_result = candidate if line.get("internal_standard_mode") == "background" else line_prior.get(str(line.get("internal_standard_line_id")))

@@ -81,6 +81,10 @@ class RuntimeMessages:
         if not isinstance(event, dict) or not event.get('event_type'):
             return result
         kind = str(event['event_type'])
+        if kind == 'frame_gap' and source == 'acquisition':
+            # The serial reader already logged the warning with its one-based
+            # cycle number, even when nobody was polling the task.
+            return result
         frame = event.get('frame_index')
         key = f"{source}:device:{event.get('correlation_id')}:{event.get('occurred_at')}:{kind}:{frame}"
         timing = event.get('details') or {}
@@ -115,6 +119,16 @@ class RuntimeMessages:
         if heading:
             prefix += f'{heading} · '
         writer = self._write_serial if transport == 'serial' else self._write
+        # Keep timing and integrity evidence from this transfer only. The
+        # rolling trace can contain up to 31 unrelated commands and frames.
+        communication = timing.get("communication")
+        receive = (communication[-1] if transport == "serial"
+                   and isinstance(communication, (list, tuple)) and communication else None)
+        metrics = {}
+        if isinstance(receive, dict) and receive.get("direction") == "rx":
+            metrics = {k: receive[k] for k in (
+                "headers", "sha256", "chunks", "empty_reads", "first_read_ms", "duration_ms", "high_water_rx"
+            ) if k in receive}
         byte_length = timing.get('byte_length')
         size = f' · {byte_length} 字节' if transport == 'serial' and byte_length is not None else ''
         writer(
@@ -125,6 +139,7 @@ class RuntimeMessages:
             source=source, task_id=task_id, event_type='ccd_transfer', phase=phase,
             frame_index=frame_index, repeat_index=repeat_index, transport=transport,
             receive_start_ms=receive_start, receive_end_ms=receive_end, stored_ms=stored, byte_length=byte_length,
+            **({"receive": metrics} if metrics else {}),
         )
 
     def task(self, result: dict[str, Any], *, source: str, category: str = 'acquisition') -> dict[str, Any]:

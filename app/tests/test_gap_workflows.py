@@ -240,6 +240,31 @@ def test_migrated_standard_indices_keep_original_name(tmp_path, source_name, exp
         assert sample["sample_name_original"] == source_name and sample["sample_name"] == expected
         assert sample["sample_kind"] == "standard"
 
+    from backend.modules.spectrum_viewer import SpectrumViewerService
+    from backend.modules.spectrum_migration import SpectrumMigrationService
+
+    viewer = SpectrumViewerService(database)
+    group = 'raw:' + source['source_sha256']
+    initial = viewer.sample_numbers(group)
+    entries = [{'name': expected, 'repeats': 1} if record['record_id'] == f'raw:{identifier}'
+               else {'name': '', 'repeats': 0} for record in initial['records']]
+    saved = viewer.save_sample_numbers(group, initial['revision'], entries, None)
+    opened = SpectrumMigrationService(database).opened_records(source['source_sha256'])
+    assert [item['id'] for item in opened if item['sample_name'] == expected] == [identifier]
+    option = next(item for item in analysis.options()['legacy_sources'] if item['id'] == identifier)
+    assert option['sample_name'] == expected and option['sample_no'] == 1
+    assigned = analysis.import_legacy_sources([identifier], version)
+    assert assigned['sample_ids'] != imported['sample_ids']
+    assert assigned['name_mappings'] == [{'source_name': expected, 'analysis_name': expected, 'sample_kind': 'standard'}]
+    assert analysis.import_legacy_sources([identifier], version) == assigned
+    with database.read() as db:
+        assert db.execute('SELECT sample_name_original FROM acquisition_samples WHERE id=?',
+                          (assigned['sample_ids'][0],)).fetchone()[0] == source_name
+    viewer.save_sample_numbers(group, saved['revision'], [], None)
+    with pytest.raises(AnalysisError) as exc:
+        analysis.import_legacy_sources([identifier], version)
+    assert exc.value.code == 'analysis_legacy_source_invalid'
+
 
 def test_legacy_headers_stream_repeats_rollback_and_skip_duplicate_buffers(tmp_path, monkeypatch):
     from backend.modules.spectrum_migration import SpectrumSources

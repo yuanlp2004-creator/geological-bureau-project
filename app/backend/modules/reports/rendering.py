@@ -30,15 +30,28 @@ def _headers(model: dict[str, Any]) -> list[str]:
     return [labels[key] for key in model["columns"]]
 
 
+def sample_key(row: dict[str, Any]) -> tuple:
+    return (row.get("analysis_run_id", row.get("legacy_result_id")),
+            row.get("sample_id", row.get("sample_index", row["sample_name"])), row["sample_name"])
+
+
+def _detail_value(row: dict[str, Any], key: str) -> Any:
+    if key == "sample_name":
+        return row.get("sample_display_name", row[key])
+    if key == "calculated_value":
+        return row.get("display_value", row.get(key))
+    return row.get(key)
+
+
 def _table(model: dict[str, Any]) -> list[list[Any]]:
     if model.get('table_layout') != 'legacy_matrix':
         keys = model['columns']
-        return [_headers(model)] + [[row.get('display_value',row.get(key)) if key=='calculated_value' else row.get(key) for key in keys] for row in model['rows']]
+        return [_headers(model)] + [[_detail_value(row, key) for key in keys] for row in model['rows']]
     samples, elements, cells = {}, {}, {}
     for row in model['rows']:
-        sample=(row.get('analysis_run_id',row.get('legacy_result_id')),row.get('sample_id',row.get('sample_index',row['sample_name'])),row['sample_name'])
+        sample = sample_key(row)
         element=(row['element'],row.get('wavelength_nm'),row.get('unit',''))
-        samples.setdefault(sample,row['sample_name'])
+        samples.setdefault(sample, row.get("sample_display_name", row["sample_name"]))
         label=str(row['element'])+(f" {row['wavelength_nm']:g} nm" if row.get('wavelength_nm') else '')+(f" ({row['unit']})" if row.get('unit') else '')
         elements.setdefault(element,label)
         value=row.get('display_value',row.get('calculated_value'))

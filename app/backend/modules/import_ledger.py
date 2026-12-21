@@ -23,13 +23,17 @@ class ImportLedger:
         ).fetchone()
         return json.loads(row["details_json"]).get("evidence", {}) if row else {}
 
-    def method_id(self, legacy_id: int) -> int | None:
-        row = self._db.execute(
-            "SELECT target_id FROM legacy_import_entities WHERE entity_type='method' AND "
-            "legacy_key=? AND target_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+    def method_ids(self, legacy_id: int) -> tuple[int, ...]:
+        rows = self._db.execute(
+            "SELECT DISTINCT target_id FROM legacy_import_entities WHERE entity_type='method' AND "
+            "legacy_key=? AND target_id IS NOT NULL ORDER BY target_id",
             (str(int(legacy_id)),),
-        ).fetchone()
-        return int(row["target_id"]) if row else None
+        )
+        return tuple(int(row["target_id"]) for row in rows)
+
+    def method_id(self, legacy_id: int) -> int | None:
+        ids = self.method_ids(legacy_id)
+        return ids[0] if len(ids) == 1 else None
 
     def contains(self, source_sha256: str) -> bool:
         return self._db.execute(

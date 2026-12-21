@@ -1,0 +1,22 @@
+.compensated-number {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.compensated-number > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compensation-icon {
+  display: inline-flex;
+  flex: none;
+  color: #c35505;
+}
+[data-theme="dark"] .compensation-icon { color: #ffab4a; }
+.compensation-icon > svg { color: inherit; }
+:root .app-shell .analysis-sample-rail .legacy-view-table th { padding-inline: 3px; }

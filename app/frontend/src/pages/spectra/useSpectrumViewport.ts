@@ -1,6 +1,7 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { api, type SpectrumRecord, type SpectrumRecordSummary } from '../../api'
 import { observeSpectrumPlotFrame, type SpectrumPlotCurve } from '../../components/SpectrumPlot'
+import { validWave } from '../../components/spectrumCoordinates'
 import { physicalPointPixels, screenPixelWidth, ScreenWidthContext } from '../../components/screenCalibration'
 import { clampSpectrumZoom, limitSpectrumRange, stepSpectrumRange, type SpectrumAxis, type SpectrumViewRange } from '../../components/spectrumZoom'
 import type { SpectrumViewerSnapshot } from '../../stores/workbenchStore'
@@ -35,10 +36,9 @@ export function useSpectrumViewport({
   const [panY, setPanY] = useState(0)
   const [tool, setTool] = useState<'crosshair' | 'pan' | 'box'>('crosshair')
   const [pixelMode, setPixelMode] = useState<1 | 4 | 10 | null>(null)
-  const [usePixelScale, setPointCoordinates] = useState(false)
   const legacyAxis = active?.kind === 'raw' && ['cdt', 'cmt', 'edt'].includes(active.format)
-  const pointCoordinates = legacyAxis || usePixelScale
-  const plotRef = useRef<HTMLDivElement>(null)
+  // Keep all raw records on the same physical detector grid, including overlays.
+  const pointCoordinates = raw
   const [plotPixels, setPlotPixels] = useState(872)
   const [screenPixels, setScreenPixels] = useState(screenPixelWidth)
   const currentScreenWidth = useContext(ScreenWidthContext)
@@ -66,9 +66,9 @@ export function useSpectrumViewport({
         const points = record.kind === 'result' ? record.line?.points ?? [] : record.ccd?.points ?? []
         const data = points
           .map((point, pointIndex) => {
-            const x = pointCoordinates && record.kind !== 'result' ? Number(point.point_index ?? pointIndex) + (legacyAxis ? 1 : 0) :
-              Number(point.wavelength_nm ?? point.step ?? point.x ?? pointIndex) +
-              (record.kind !== 'result' ? referenceShift : 0)
+            const detector = record.kind !== 'result'
+            const x = detector ? Number(point.point_index ?? pointIndex) + 1 :
+              Number(point.wavelength_nm ?? point.step ?? point.x ?? pointIndex)
             const y = Number(
               mode === 'peak'
                 ? point.peak
@@ -76,7 +76,9 @@ export function useSpectrumViewport({
                   ? point.back
                   : (point.value ?? point.peak ?? point.adc ?? 0)
             )
-            return { point, x, y }
+            const projected = detector && referenceShift && validWave(point.wavelength_nm)
+              ? { ...point, wavelength_nm: point.wavelength_nm + referenceShift } : point
+            return { point: projected, x, y }
           })
           .filter((item) => Number.isFinite(item.x) && Number.isFinite(item.y))
         const summary = records.find((item) => item.id === id)
@@ -90,16 +92,16 @@ export function useSpectrumViewport({
           }
         ]
       }),
-    [displayIds, details, selectedId, referenceShift, mode, records, priorityId, pointCoordinates, legacyAxis]
+    [displayIds, details, selectedId, referenceShift, mode, records, priorityId]
   )
 
-  useLayoutEffect(() => {
-    if (!plotRef.current) return
-    return observeSpectrumPlotFrame(plotRef.current, (frame, dpr) => {
+  const plotRef = useCallback((host: HTMLDivElement | null) => {
+    if (!host) return
+    return observeSpectrumPlotFrame(host, (frame, dpr) => {
       setPlotPixels(frame.width * dpr)
       setScreenPixels(screenPixelWidth())
     })
-  }, [active?.id])
+  }, [])
   const fullRange = useMemo(() => {
     const all = curves.flatMap((curve) => curve.data)
     if (!all.length) return { xMin: 0, xMax: 1, yMin: 0, yMax: 1 }
@@ -154,7 +156,6 @@ export function useSpectrumViewport({
     [manualZoomX, zoomY, panX, panY, tool, pixelMode, pointCoordinates],
   )
   const restoreViewport = (snapshot: ViewportState) => {
-    setPointCoordinates(snapshot.pointCoordinates)
     const scale = snapshot.pixelMode
     setPixelMode(raw && (scale === 1 || scale === 4 || scale === 10) ? scale : null)
     setZoomX(snapshot.manualZoomX)
@@ -165,7 +166,6 @@ export function useSpectrumViewport({
   }
   const resetX = () => {
     setPixelMode(null)
-    setPointCoordinates(false)
     setZoomX(1)
     setPanX(0)
   }
@@ -190,14 +190,13 @@ export function useSpectrumViewport({
     const index = x - data[0].x
     const lo=data[Math.max(0,Math.min(data.length-1,Math.floor(index)))]
     const hi=data[Math.max(0,Math.min(data.length-1,Math.ceil(index)))]
-    const value=(item: typeof lo) => Number(item.point.wavelength_nm ?? item.point.step ?? item.point.point_index ?? item.x)+referenceShift
+    const value=(item: typeof lo) => Number(item.point.wavelength_nm ?? item.point.step ?? item.point.point_index ?? item.x)
     return value(lo)+(value(hi)-value(lo))*(index-Math.floor(index))
   }
   const pixelScale = (mode: 1 | 4 | 10) => {
     if (!raw) return
     if (mode === 10 && !physicalSpacing)
       return onToast('十倍 CCD 需要有效的屏幕宽度和 CCD 点宽')
-    setPointCoordinates(true)
     setPixelMode(mode)
     setPanX(0)
     clearCursor()

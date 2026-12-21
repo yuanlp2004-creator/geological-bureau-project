@@ -1,20 +1,31 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { copyFile, readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
 import { assertViewerPlotMenu, openViewerFiles, openViewerPlotMenu, selectViewerFile, setViewerDisplayMode, waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
-export async function checkSpectrumQueue(page, host, recordCount) {
+export async function checkSpectrumQueue(page, host, recordCount, group) {
   const pointTable=host.getByRole('region',{name:'多样品同点强度'})
   const rightRows=pointTable.locator('tbody tr'), leftRows=host.locator('.spectrum-record-list tbody tr')
   assert.equal(await rightRows.count(),recordCount)
   assert.equal(await leftRows.count(),recordCount)
   await waitForSpectrumInk(host, { lines: 1 })
-  const values=nodes=>nodes.map(row=>[...row.cells].map(cell=>cell.textContent))
-  assert.deepEqual((await rightRows.evaluateAll(values)).map(row=>row.slice(0,3)),
-    (await leftRows.evaluateAll(values)).map(row=>row.slice(1)))
+  // The left list ends in a concentration toggle. Sample sequence numbers
+  // belong to the point table and must match each record's saved numbering.
+  const { records } = await call(page, '/api/v1/spectra/sample-numbers?group=' + encodeURIComponent(group))
+  const numbers = new Map(records.map(record => [record.record_id, record.sample_no]))
+  assert.equal(numbers.size, recordCount)
+  const left = await leftRows.evaluateAll(nodes => nodes.map(row => [row.cells[1].textContent, row.cells[2].textContent]))
+  const right = await rightRows.evaluateAll(nodes => nodes.map(row => ({
+    id: row.cells[3].dataset.recordId, values: [...row.cells].slice(0, 3).map(cell => cell.textContent),
+  })))
+  assert.equal(new Set(right.map(row => row.id)).size, recordCount)
+  for (const [i, row] of right.entries()) {
+    assert.ok(numbers.has(row.id))
+    assert.deepEqual(row.values, [...left[i], String(numbers.get(row.id) || '')], row.id)
+  }
   const rowHeight=await rightRows.first().evaluate(row=>row.offsetHeight)
   const headerHeight=await pointTable.locator('thead').evaluate(header=>header.offsetHeight)
   const visibleRows=await pointTable.evaluate((node,height)=>(node.clientHeight-node.querySelector('thead').offsetHeight)/height,rowHeight)
@@ -36,9 +47,20 @@ export async function checkSpectrumQueue(page, host, recordCount) {
   await page.mouse.wheel(0,120)
   await waitForRow(1)
   await alignedRows(1)
-  const headerBackgrounds=await pointTable.locator('thead th').evaluateAll(cells=>cells.map(cell=>getComputedStyle(cell).backgroundColor))
-  assert.equal(headerBackgrounds.length,4)
-  for(const color of headerBackgrounds) assert.match(color,/^rgb\(/,'sticky heading must cover the scrolled row')
+  const headerOpacity = await pointTable.locator('thead th').evaluateAll(cells => {
+    // Browsers serialize an opaque color-mix as color(srgb ...) or rgb(...).
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    return cells.map(cell => {
+      ctx.clearRect(0, 0, 1, 1)
+      ctx.fillStyle = 'transparent'
+      ctx.fillStyle = getComputedStyle(cell).backgroundColor
+      ctx.fillRect(0, 0, 1, 1)
+      return ctx.getImageData(0, 0, 1, 1).data[3]
+    })
+  })
+  assert.deepEqual(headerOpacity, [255, 255, 255, 255], 'sticky heading must cover the scrolled row')
   await page.mouse.wheel(0,120)
   await waitForRow(2)
   await page.mouse.wheel(0,-120)
@@ -66,7 +88,45 @@ export async function checkSpectrumQueue(page, host, recordCount) {
   await alignedRows(0)
 }
 
-export async function checkLegacyViewing(page,result,output,resizeWindow) {
+// Exercise the actual browser open, including the interval before the terminal
+// event. A successful API import alone cannot detect a buffered or blank plot.
+async function checkFirstCmtPlot(page, source, digest, result) {
+  await page.reload()
+  await page.getByTestId('workspace').waitFor()
+  await navigate(page, 'analysis-tests', '谱图查看', '[data-testid="spectrum-viewer-page"]')
+  const viewer = page.getByTestId('spectrum-viewer-page')
+  await page.getByRole('button', { name: '打开谱文件', exact: true }).click()
+  await page.getByRole('textbox', { name: '打开谱文件路径' }).fill(source)
+  const pending = page.waitForResponse(r => r.url().endsWith('/legacy-migration/open-file'))
+  const start = performance.now()
+  await page.getByRole('button', { name: '打开并保存', exact: true }).click()
+  const response = await pending
+  assert.ok(response.ok())
+  assert.match(response.headers()['content-type'], /^application\/x-ndjson/)
+  const box = viewer.getByTestId('cmt-preview')
+  await waitForSpectrumInk(box, { id: 'preview', lines: 1 })
+  const previewMs = Math.round(performance.now() - start)
+  assert.match(await box.getByRole('status').innerText(), /正在校验并保存/)
+  assert.equal(await viewer.getAttribute('data-source-sha'), '')
+  assert.ok(await page.getByRole('button', { name: '导出', exact: true }).isDisabled())
+  const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(events.map(event => event.type), ['preview', 'opened'])
+  const [preview, saved] = events.map(event => event.data)
+  assert.equal(preview.source_sha256, digest)
+  assert.equal(saved.source_sha256, digest)
+  assert.equal(saved.record_ids.length, 960)
+  const id = saved.record_ids[0]
+  await box.waitFor({ state: 'detached' })
+  await waitForSpectrumInk(viewer, { id: `raw:${id}` })
+  assert.equal(await viewer.locator('.spectrum-record-row').count(), 960)
+  result.cmt_open_ms = { preview: previewMs, ready: Math.round(performance.now() - start) }
+  const detail = await call(page, `/api/v1/spectra/raw%3A${id}?ccd=0&detail=summary&intensity_mode=legacy_2_0_2&exposure_start=1&exposure_end=18`)
+  assert.equal(preview.values.length, 2048)
+  assert.deepEqual(preview.values, detail.ccd.points.map(point => point.value))
+  result.checks.push('大型 CMT 保存前绘出只读首图，禁用导出，2048 点与正式谱图一致')
+}
+
+export async function checkLegacyViewing(page,result,output,resizeWindow,staging) {
   const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')
   const check=text=>result.checks.push(text)
   const sources=[['wdt','20141029_测试.wdt','dispersion'],['cmt','测试15-5_20170509_[1-18].cmt','spectra'],['edt','20141029_测试.edt','evaporation']]
@@ -74,13 +134,25 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
   for(const [format,name,purpose] of sources) {
     const file=path.join(root,'Spec Source/Bin/DATA',name)
     const digest=createHash('sha256').update(await readFile(file)).digest('hex')
-    imported[format]=await call(page,'/api/v1/legacy-migration/open-file',{path:file,purpose})
+    const source = staging ? path.join(staging, name) : file
+    if (staging) await copyFile(file, source)
+    // The native desktop uses a system file dialog, not the browser path input.
+    const preview = format === 'cmt' && staging && !resizeWindow && !process.env.QA_CDP
+    if (preview) await checkFirstCmtPlot(page, source, digest, result)
+    imported[format]=await call(page,'/api/v1/legacy-migration/open-file',{path:source,purpose})
     assert.equal(imported[format].source_sha256,digest)
+    if (preview) assert.equal(imported[format].reused, true)
     console.log(`Imported isolated ${format}: ${imported[format].record_ids.length} records`)
     imported[format].file=file;imported[format].digest=digest
   }
-  const method=(await call(page,'/api/v1/methods')).find(item=>item.status==='active')
+  const method=(await call(page,'/api/v1/methods')).find(item=>item.status==='active' && item.current_version != null)
+  assert.ok(method, '旧谱图回看需要已发布的方法')
   await call(page,'/api/v1/methods/current',{method_id:method.id})
+  const notice = page.getByRole('dialog', { name: '谱文件与当前方法不符', exact: true })
+  await page.addLocatorHandler(notice, async dialog => {
+    assert.match(await dialog.textContent(), /旧方法编号/)
+    await dialog.getByRole('button', { name: '继续查看' }).click()
+  })
   const entries=(await call(page,'/api/v1/capabilities')).capabilities.flatMap(item=>item.navigation_entries)
   const go=async name=>{
     const entry=entries.find(item=>item.page===name&&(name!=='dispersion'||item.view==='curve'))
@@ -95,6 +167,7 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     else await page.setViewportSize({width,height})
   }
   const layout=async(host,name)=>{
+    assert.equal(await page.locator('.app-shell').getAttribute('data-theme'), name.split('-').at(-1))
     await host.evaluate(node=>{for(let current=node.parentElement;current;current=current.parentElement)current.scrollTop=0})
     await page.waitForTimeout(150)
     const boxes=await host.evaluate(node=>[...node.querySelectorAll('.legacy-view-desk,.legacy-view-rail,.legacy-view-center,svg.spectrum-plot')].map(el=>{const r=el.getBoundingClientRect();return{type:el.className.baseVal??el.className,x:r.left,y:r.top,w:r.width,h:r.height,right:r.right}}))
@@ -107,6 +180,24 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     assert.ok(plotBox.height>=100,`${name}: peak is too short to inspect (${plotBox.height}px)`)
     const ticks=await host.locator('svg.spectrum-plot .plot-tick-label').evaluateAll(nodes=>nodes.filter(node=>node.getAttribute('text-anchor')==='end').map(node=>{const r=node.getBoundingClientRect();return{top:r.top,bottom:r.bottom}}).sort((a,b)=>a.top-b.top))
     assert.ok(ticks.every((tick,index)=>!index||tick.top>=ticks[index-1].bottom+2),`${name}: vertical tick labels overlap`)
+    const edges = await host.locator('.legacy-grayscale text').evaluateAll(nodes => nodes.map(node => {
+      const rect = node.getBoundingClientRect(), strip = node.ownerSVGElement.getBoundingClientRect()
+      return rect.height >= 10 && rect.top >= strip.top && rect.bottom <= strip.bottom
+    }))
+    if (!name.startsWith('cmt-')) assert.deepEqual(edges, [true, true], `${name}: edge readings must fit without vertical compression`)
+    if (name.startsWith('edt-')) {
+      const contrast = await host.locator('.spectrum-point-panel:visible > header').evaluate(header => {
+        const luminance = color => {
+          const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(value => Number(value) / 255)
+            .map(value => value < 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        const bg = luminance(getComputedStyle(header).backgroundColor)
+        const fg = luminance(getComputedStyle(header.querySelector('strong')).color)
+        return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+      })
+      assert.ok(contrast >= 4.5, `${name}: insufficient contrast in the time series heading (${contrast})`)
+    }
     await page.screenshot({path:path.join(output,`${name}.png`),fullPage:true});result.layouts.push({name,boxes})
   }
   let writes=0
@@ -116,6 +207,7 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     await resize(width,height)
     await call(page,'/api/v1/settings',{display:{theme,density:'compact'}},'PATCH')
     await page.reload();await page.locator('.sidebar').waitFor()
+    await setWorkspaceTheme(page, theme)
     let host=await go('dispersion')
     await selectViewerFile(host, imported.wdt.source_sha256, true)
     const band=host.locator('.dispersion-task-list').getByRole('button',{name:'D13-9',exact:true})
@@ -139,11 +231,15 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     const zoom = host.getByRole('button',{name:'横向放大',exact:true})
     for (let step = 0; step < 3; step++) await zoom.click()
     assert.notEqual(await gray.getAttribute('data-x-min'),before)
-    const stripIndex = Math.floor((Number(await gray.getAttribute('data-x-min')) + Number(await gray.getAttribute('data-x-max'))) / 2) - 1
-    const cell = await gray.locator(`rect[data-point-index="${stripIndex}"]`).boundingBox()
+    const stripIndex = Math.floor((Number(await gray.getAttribute('data-x-min')) + Number(await gray.getAttribute('data-x-max'))) / 2)
+    const stripPoint = gray.locator(`rect[data-point-index="${stripIndex}"]`)
+    const cell = await stripPoint.boundingBox()
+    const rawPoint = Number(await stripPoint.getAttribute('data-intensity'))
     const pointX = cell.x + cell.width / 2
     await page.mouse.click(pointX, stripBox.y + stripBox.height / 2)
-    await host.getByLabel('谱图同步读数').filter({ hasText: new RegExp(`坐标：${stripIndex + 1} .*已锁定`) }).waitFor()
+    await host.getByLabel('谱图同步读数').filter({
+      hasText: `坐标：${stripIndex + 1} · CCD 1 · 波长 — · 积分强度 ${rawPoint.toLocaleString('zh-CN', {maximumFractionDigits: 1})} · 已锁定`
+    }).waitFor()
     const cursor = await plot.locator('.plot-cursor').boundingBox()
     assert.ok(Math.abs(cursor.x + cursor.width / 2 - pointX) <= 1)
     await page.mouse.click(pointX, stripBox.y + stripBox.height / 2)
@@ -153,7 +249,9 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     assert.equal(writes,count)
     await host.getByLabel('定位谱线',{exact:true}).fill('1,1')
     await host.getByLabel('定位谱线',{exact:true}).press('Enter')
-    await host.getByLabel('谱图同步读数').filter({hasText:/坐标：1 .*已锁定/}).waitFor()
+    await host.getByLabel('谱图同步读数').filter({hasText:/坐标：1 · CCD 1 .*已锁定/}).waitFor()
+    assert.equal(await gray.getAttribute('data-x-min'), '1')
+    assert.deepEqual(await gray.locator('text').allTextContents(), ['1', '2048'])
     assert.equal(await host.getByRole('button',{name:/^(处理设置|输入点位|曲线管理)$/}).count(),0)
     assert.equal(writes,count)
     await layout(host,`wdt-${theme}`)
@@ -171,7 +269,7 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     assert.equal(await host.getByLabel('谱图同步读数').count(),0)
     assert.equal(await host.locator('.legacy-view-desk input[type="checkbox"]').count(),0)
     const rows=host.locator('.spectrum-record-list tbody tr'),second=rows.nth(1)
-    await checkSpectrumQueue(page,host,imported.cmt.record_ids.length)
+    await checkSpectrumQueue(page,host,imported.cmt.record_ids.length,`raw:${imported.cmt.source_sha256}`)
     check(`${theme}: CMT 同点表只显示完整行，滚轮每次移动一行，选中末条后保留滚动位置`)
     await second.locator('td').nth(1).click();await settle(host)
     await waitForSpectrumInk(host, { lines: 1 })
@@ -185,10 +283,15 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
     await host.getByLabel('曝光区间',{exact:true}).fill('1-15');await host.getByLabel('曝光区间',{exact:true}).blur();await settle(host)
     const count2=writes
     await hover(host,.25)
-    const cells=await body.locator('td[data-record-id]').evaluateAll(nodes=>nodes.filter(node=>node.textContent!=='').map(node=>({id:node.dataset.recordId,value:node.textContent})))
+    const cells=await body.locator('td[data-record-id]').evaluateAll(nodes=>nodes.filter(node=>node.textContent!=='').map(node=>({id:node.dataset.recordId,value:node.textContent,raw:node.title})))
     assert.equal(cells.length,2)
     const readout=await host.getByLabel('谱图同步读数').textContent(),index=Number(readout.match(/坐标：(\d+)/)[1])-1
-    for(const cell of cells){const record=await call(page,`/api/v1/spectra/${encodeURIComponent(cell.id)}?ccd=0&exposure_start=1&exposure_end=15&intensity_mode=legacy_2_0_2`);assert.ok(Math.abs(Number(cell.value)-record.ccd.points[index].value)<.000001)}
+    for (const cell of cells) {
+      const record = await call(page,`/api/v1/spectra/${encodeURIComponent(cell.id)}?ccd=0&exposure_start=1&exposure_end=15&intensity_mode=legacy_2_0_2`)
+      const actual = record.ccd.points[index].value
+      assert.equal(cell.raw, String(actual))
+      assert.equal(cell.value, actual.toLocaleString('zh-CN', {maximumFractionDigits: 1}))
+    }
     assert.equal(writes,count2)
     assert.equal(await host.locator('.legacy-viewing-settings,.spectrum-query-panel').count(),0)
     let dialog=await openViewerFiles(host)
@@ -295,6 +398,7 @@ export async function checkLegacyViewing(page,result,output,resizeWindow) {
   await page.unroute(failure);await host.getByRole('button',{name:'重试读取',exact:true}).click();await settle(host)
   check('切CCD遇503立即清空旧灰度和峰形，重试恢复，避免旧数据冒充新CCD')
   page.removeListener('request',observe)
+  await page.removeLocatorHandler(notice)
   for(const source of Object.values(imported))assert.equal(createHash('sha256').update(await readFile(source.file)).digest('hex'),source.digest)
   result.source_integrity=Object.fromEntries(Object.entries(imported).map(([format,source])=>[format,{path:source.file,sha256:source.digest,records:source.record_ids.length}]))
   check('三份旧文件原件SHA-256保持；全部导入和观察操作仅在隔离库内')

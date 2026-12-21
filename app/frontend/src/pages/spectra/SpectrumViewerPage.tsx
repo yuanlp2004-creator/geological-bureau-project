@@ -1,7 +1,12 @@
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { CompensationNotice } from '../../components/SampleCompensation'
+import { sampleNumberLabel } from '../../components/sampleNumberLabel'
+import type { CmtPreview } from '../../api/cmtOpening'
+import { CmtOpeningPreview } from './CmtOpeningPreview'
 import { PageFileActions } from '../../components/PageFileActions'
-import { Activity, Download, RefreshCw } from 'lucide-react'
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { Download, RefreshCw } from 'lucide-react'
+import { SpectrumPlaceholder } from '../../components/SpectrumPlaceholder'
+import { memo, type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { api, type SpectrumRecord, type SpectrumRecordSummary } from '../../api'
 import { ExposureIntervalInput } from '../../components/ExposureIntervalInput'
@@ -20,6 +25,7 @@ import type { SpectralLine } from '../../api/methods'
 import { parseCcdCoordinate } from '../../components/legacyObservation'
 import { ViewerDialog } from './ViewerDialog'
 import { limitSpectrumRange } from '../../components/spectrumZoom'
+import { validWave } from '../../components/spectrumCoordinates'
 import { buildWorkbenchScopeKey } from '../../stores/workbenchStore'
 import { groupKey } from './spectrumCatalog'
 import { useSpectrumCatalog } from './useSpectrumCatalog'
@@ -37,6 +43,11 @@ type ViewerProps = {
 }
 
 type ViewerOperation = 'files' | 'print' | 'numbering' | 'clear-numbering'
+
+// Keep the complete previous frame, including its original caption, inert until
+// the next set of curves is available. No old data enters the new selection.
+const SpectrumFrame = memo(({ children }: { switching: boolean; children: ReactNode }) => children,
+  (_, next) => next.switching)
 
 export function SpectrumViewerPage(props: ViewerProps) {
   const scopeKey = props.userId === undefined ? null : buildWorkbenchScopeKey({
@@ -69,7 +80,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const [cursor, setCursor] = useState<SpectrumPlotCursor | null>(null)
   const [locked, setLocked] = useState(false)
   const [locateValue, setLocateValue] = useState('')
-  const pendingCoordinate = useRef<{ recordId: string; ccd: number; point: number } | null>(null)
+  const pendingCoordinate = useRef<{ recordId: string; ccd: number; point: number; lineId?: string } | null>(null)
   const pendingLine = useRef<{ recordId: string; lineId: string } | null>(null)
   const [followPoint, setFollowPoint] = useState(viewing === 'evaporation')
   const [fixedView, setFixedView] = useState(true)
@@ -77,13 +88,14 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const menu = useContextMenu<{ owner: string; point: SpectrumPlotCursor | null; marker?: string }>()
   const fileMenu = useContextMenu<null>()
   const [openingFile, setOpeningFile] = useState(false)
+  const [preview, setPreview] = useState<CmtPreview | null>(null)
   const multiTableScroll = useRef(0)
   const referencedMethod = currentMethodVersionId ?? loadedMethodVersionId
   const rawReference = Object.values(calibrations[`${selectedId}:`]?.positions ?? {}).find(position => position.reference)
   const methodVersionId = selected?.kind === 'raw' && selected.format !== 'wdt' ? referencedMethod : undefined
   const referencePointDelta = methodVersionId ? -(rawReference?.offset_points ?? 0) : 0
   const { query: detailQuery, ready: hasSettledDetail, busy: detailBusy, error: detailError, reload: loadDetails,
-    active, details, displayIds, selectedBand, raw, storageMode, exposureEnabled,
+    active, details, displayIds, selectedBand, raw, storageMode, exposureEnabled, switching,
   } = useSpectrumDetails(token, catalog, methodVersionId, referencePointDelta, onToast)
   const { begin: beginCalibration, invalidate: invalidateCalibration } = useSpectrumRequest(detailQuery, isSessionCurrent)
   useLayoutEffect(() => {
@@ -110,6 +122,10 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const outputKey = JSON.stringify([detailQuery, canExport, mode])
   const { busy: outputBusy, save: saveOutput } = useSpectrumOutput(outputKey, isSessionCurrent, onToast)
   const busy = listBusy || detailBusy || openingFile || outputBusy
+  // Keep the first curve through the catalog/detail handoff. It never enters
+  // the selection, method, numbering, export or workspace restoration state.
+  useLayoutEffect(() => { if (!busy) setPreview(null) }, [busy])
+  useLayoutEffect(() => { setPreview(null) }, [token])
   const sampleNumberingEnabled = Boolean(canNumberSamples && currentGroup && active && !busy && (
     selected?.format === 'cdt' || selected?.format === 'cmt' || selected?.task_kind === 'sample'
   ))
@@ -125,11 +141,11 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const calibrationKey = `${selectedId}:${turnIndices?.[ccd] ?? ''}`
   const calibration = calibrations[calibrationKey]
   const referenceShift = methodVersionId ? 0 : calibration?.shift ?? 0
-  const noticeKey = JSON.stringify([currentGroup, methodVersionId])
+  const noticeKey = JSON.stringify([currentGroup, methodVersionId, active?.method_notice])
 
   useLayoutEffect(() => {
     setCalibrations({})
-  }, [selectedId, token])
+  }, [selectedId, token, methodVersionId])
   useLayoutEffect(() => { setCalibrating(false) }, [detailQuery])
 
   const clearCursor = () => {
@@ -151,12 +167,13 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   useEffect(() => {
     const previous = previousView.current
     previousView.current = { id: selectedId, group: selectedGroup, ccd, line, mode }
-    const preserveX = fixedView && previous && raw && previous.id !== selectedId
-      && previous.group === selectedGroup && previous.ccd === ccd && previous.line === line && previous.mode === mode
+    const targetingLine = previous?.id === selectedId && pendingCoordinate.current?.lineId
+    const preserveX = targetingLine || (fixedView && previous && raw && previous.id !== selectedId
+      && previous.group === selectedGroup && previous.ccd === ccd && previous.line === line && previous.mode === mode)
     if (!preserveX) resetX()
     resetY()
     clearCursor()
-    setLocateValue('')
+    if (!targetingLine) setLocateValue('')
   }, [selectedId, selectedGroup, ccd, line, mode])
 
   useLayoutEffect(() => {
@@ -241,25 +258,30 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     }
     dispatch({ type: 'loadMulti' })
     setTool('crosshair')
-    if (!rangeSelection.length) loadDetails()
   }
-  const locateDatum = (curve: SpectrumPlotCurve, datum: SpectrumPlotCurve['data'][number]) => {
-    const half = fullXSpan / Math.max(4, zoomX) / 2
-    setAxisRange('x', limitSpectrumRange({ ...view, xMin: datum.x - half, xMax: datum.x + half }, fullRange))
+  const locateDatum = (curve: SpectrumPlotCurve, datum: SpectrumPlotCurve['data'][number], followLine = false) => {
+    if (!followLine) {
+      const half = fullXSpan / Math.max(4, zoomX) / 2
+      setAxisRange('x', limitSpectrumRange({ ...view, xMin: datum.x - half, xMax: datum.x + half }, fullRange))
+      setTool('crosshair')
+    } else if ((datum.x < xStart || datum.x > xEnd) && fullXSpan > xSpan) {
+      // Keep the selected scale (including pixel modes) until a marker leaves the view.
+      pan(((xStart + xEnd) / 2 - datum.x) / (fullXSpan - xSpan), 0)
+    }
     setCursor({ curveId: curve.id, curveLabel: curve.label, x: 54 + ((datum.x - xStart) / (xEnd - xStart || 1)) * 872,
       y: 330 - ((datum.y - yStart) / (yEnd - yStart || 1)) * 288, datum })
     setLocked(true)
-    setTool('crosshair')
   }
   useEffect(() => {
     const pending = pendingCoordinate.current
     if (!pending || pending.recordId !== selectedId || pending.ccd !== ccd || !hasSettledDetail || busy || calibrating
       || !selectedId || details[selectedId]?.ccd?.position !== pending.ccd) return
     const curve = curves.find((item) => item.id === selectedId)
-    const datum = curve?.data.find((item) => item.point.point_index === pending.point)
+    const target = pending.lineId ? calibration?.positions[pending.lineId]?.point ?? pending.point : pending.point
+    const datum = curve?.data.find((item) => item.point.point_index === target)
     if (!curve || !datum) return
     pendingCoordinate.current = null
-    locateDatum(curve, datum)
+    locateDatum(curve, datum, !!pending.lineId)
   }, [curves, selectedId, ccd, hasSettledDetail, busy, calibrating, calibration])
   const locate = () => {
     if (locateValue.includes(',')) {
@@ -284,20 +306,21 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     const target = Number(locateValue)
     const curve = curves.find((item) => item.priority) ?? curves[0]
     if (!curve?.data.length || !Number.isFinite(target)) return false
-    const datum = curve.data.reduce((best, item) =>
-      Math.abs(Number(pointCoordinates ? item.point.wavelength_nm ?? item.point.point_index ?? item.x : item.x) - target)
-        < Math.abs(Number(pointCoordinates ? best.point.wavelength_nm ?? best.point.point_index ?? best.x : best.x) - target) ? item : best
-    )
+    const waves = pointCoordinates ? curve.data.filter(item => validWave(item.point.wavelength_nm)) : []
+    const distance = (item: typeof curve.data[number]) =>
+      Math.abs((waves.length ? Number(item.point.wavelength_nm) : item.x) - target)
+    const datum = (waves.length ? waves : curve.data).reduce((best, item) => distance(item) < distance(best) ? item : best)
     locateDatum(curve, datum)
     return true
   }
+  const left = nativeX(xStart), right = nativeX(xEnd)
   const exportVisible = () => canExport && active && !busy && saveOutput(active, 'csv', record => api.exportSpectrum(token, record.id, {
     ccd,
     line,
     exposureStart: exposureEnabled ? exposureStart : undefined,
     exposureEnd: exposureEnabled ? exposureEnd : undefined,
-    xMin: nativeX(xStart),
-    xMax: nativeX(xEnd),
+    xMin: Math.min(left, right),
+    xMax: Math.max(left, right),
     referenceShift, referenceOffsetPoints: record.reference_offset_points, intensityMode: record.intensity_mode
   }), path => `当前可见范围已保存：${path}`)
   const printVisible = ({ printScope, printLayers, printScale, printPaper }: SpectrumPrintSettings) => canExport && active && !busy && saveOutput(active, 'pdf', record => api.printSpectrumPdf(token, record.id, {
@@ -306,8 +329,8 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     print_layers: raw ? printLayers : ['curve'],
     print_scale: raw ? printScale : 'fit_long',
     paper: printPaper,
-    visible_x_min: nativeX(xStart),
-    visible_x_max: nativeX(xEnd),
+    visible_x_min: Math.min(left, right),
+    visible_x_max: Math.max(left, right),
     visible_y_min: yStart,
     visible_y_max: yEnd,
     ccd,
@@ -328,7 +351,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       wavelength_nm: item.actual_wavelength_nm ?? item.wavelength_nm, ccd_index: null, point_index: null,
       exposure_start_frame: item.exposure_start_frame, exposure_end_frame: item.exposure_end_frame,
     }))
-  const canCalibrate = raw && active && !busy && !calibrating
+  const canCalibrate = raw && active && active.method_compatible !== false && !busy && !calibrating
   const correct = async (scope: 'reference' | 'all') => {
     if (!canCalibrate || !selectedId) return
     const isCurrent = beginCalibration()
@@ -338,23 +361,29 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       const priorPositions = Object.fromEntries(Object.values(calibration?.positions ?? {})
         .flatMap(item => item.point === null ? [] : [[item.id, item.point]]))
       const result = await api.calibrateSpectrum(token, active.id, ccd, scope,
-        exposureEnabled ? [exposureStart, exposureEnd] : undefined, priorPositions)
+        exposureEnabled ? [exposureStart, exposureEnd] : undefined, priorPositions, methodVersionId)
       if (!isCurrent()) return
       const found = result.positions.filter(item => item.found === true)
       const failed = result.positions.filter(item => item.found === false)
       const reference = found.find(item => item.reference)
       if (found.length) {
+        const positions = { ...calibration?.positions }
+        for (const item of result.positions) {
+          // A failed search may still carry a valid reference-adjusted position.
+          if (item.point != null || !positions[item.id]) positions[item.id] = item
+        }
         setCalibrations(prior => ({
           ...prior,
           [calibrationKey]: {
             shift: reference?.reference_shift ?? prior[calibrationKey]?.shift,
-            positions: Object.fromEntries(result.positions.map(item => [item.id, item]))
+            positions,
           }
         }))
-        const target = found.find(item => item.id === viewLine) ??
+        const selectedPosition = scope === 'all' && viewLine ? positions[viewLine] : undefined
+        const target = selectedPosition ??
           (scope === 'all' ? found.find(item => !item.reference) : reference) ?? found[0]
         if (target.ccd !== null && target.point !== null) {
-          pendingCoordinate.current = { recordId: selectedId, ccd: target.ccd, point: target.point }
+          pendingCoordinate.current = { recordId: selectedId, ccd: target.ccd, point: target.point, lineId: target.id }
           if (observationLines.some(item => item.id === target.id)) setViewLine(target.id)
           setCcd(target.ccd)
         }
@@ -372,7 +401,8 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     }
   }
   const shortcuts = useRef<HTMLDivElement>(null)
-  useButtonShortcuts(shortcuts)
+  const lineSelector = useRef<HTMLSelectElement>(null)
+  useButtonShortcuts(shortcuts, true, lineSelector)
   type ObservationLine = typeof observationLines[number]
   const linePosition = (item: ObservationLine, ignoreCorrection = false) => {
     const corrected = ignoreCorrection ? undefined : calibration?.positions[item.id]
@@ -412,34 +442,35 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
   const moveLine = (item: ObservationLine, delta: number) => {
     const location = linePosition(item)
     if (!selectedId || !location || !canMoveLine(item, delta)) return
-    const isReference = item.line_type === 'baseline'
-    const positions = { ...calibration?.positions }
-    for (const line of isReference ? observationLines : [item]) {
-      const original = linePosition(line, true)
-      const current = linePosition(line)
-      if (!original || !current) continue
-      const shifted = current.target + delta
-      if (shifted < 0 || shifted >= detectorPointCount) continue
-      const wavelength = current.position === ccd ? active?.ccd?.points[shifted]?.wavelength_nm ?? null : null
-      const reference = line.line_type === 'baseline'
-      positions[line.id] = {
-        id: line.id, element: line.element, reference, ccd: current.position, point: shifted,
-        expected_point: original.target, offset_points: shifted - original.target, found: null, wavelength_nm: wavelength,
-        reference_shift: reference && wavelength !== null
-          ? (line.theoretical_wavelength_nm ?? line.wavelength_nm) - wavelength : null,
-      }
-    }
-    pendingCoordinate.current = { recordId: selectedId, ccd: location.position, point: location.target + delta }
+    pendingCoordinate.current = { recordId: selectedId, ccd: location.position, point: location.target + delta, lineId: item.id }
     setViewLine(item.id)
-    setCalibrations(prior => ({
-      ...prior,
-      [calibrationKey]: { shift: positions[item.id]?.reference_shift ?? calibration?.shift, positions },
-    }))
+    setCalibrations(prior => {
+      const previous = prior[calibrationKey]
+      const positions = { ...previous?.positions }
+      const next = (positions[item.id]?.point ?? location.target) + delta
+      if (next < 0 || next >= detectorPointCount) return prior
+      for (const line of item.line_type === 'baseline' ? observationLines : [item]) {
+        const original = linePosition(line, true)
+        if (!original) continue
+        const shifted = (positions[line.id]?.point ?? original.target) + delta
+        if (shifted < 0 || shifted >= detectorPointCount) continue
+        const wavelength = original.position === ccd ? active?.ccd?.points[shifted]?.wavelength_nm ?? null : null
+        const reference = line.line_type === 'baseline'
+        positions[line.id] = {
+          id: line.id, element: line.element, reference, ccd: original.position, point: shifted,
+          expected_point: original.target, offset_points: shifted - original.target, found: null, wavelength_nm: wavelength,
+          reference_shift: reference && wavelength !== null
+            ? (line.theoretical_wavelength_nm ?? line.wavelength_nm) - wavelength : null,
+        }
+      }
+      return { ...prior, [calibrationKey]: { shift: positions[item.id]?.reference_shift ?? previous?.shift, positions } }
+    })
   }
   const moveSelectedLine = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
       (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
-    if ((event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="menu"]')) ||
+    if ((event.target !== lineSelector.current && event.target instanceof Element &&
+      event.target.closest('input, textarea, select, [contenteditable], [role="menu"]')) ||
       document.querySelector('dialog[open]')) return
     const item = observationLines.find(line => line.id === viewLine)
     if (!item) return
@@ -462,14 +493,15 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     const location = restoredLocation ?? linePosition(item, restore)
     if (!location) return onToast('当前谱图没有可用于该谱线的有效 CCD 点位')
     const { position, target } = location
-    pendingCoordinate.current = { recordId: selectedId, ccd: position, point: target }
-    if (position === ccd) {
+    pendingCoordinate.current = { recordId: selectedId, ccd: position, point: target, lineId: id }
+    if (position !== ccd) setCcd(position)
+    if (item.exposure_start_frame && item.exposure_end_frame && exposureEnabled &&
+      (item.exposure_start_frame !== exposureStart || item.exposure_end_frame !== exposureEnd)) {
+      dispatch({ type: 'exposure', start: item.exposure_start_frame, end: item.exposure_end_frame })
+    } else if (position === ccd && !(restore && calibration)) {
       const curve = curves.find(curve => curve.id === selectedId)
       const datum = curve?.data.find(item => item.point.point_index === target)
-      if (curve && datum) { pendingCoordinate.current = null; locateDatum(curve, datum) }
-    } else setCcd(position)
-    if (item.exposure_start_frame && item.exposure_end_frame && exposureEnabled) {
-      dispatch({ type: 'exposure', start: item.exposure_start_frame, end: item.exposure_end_frame })
+      if (curve && datum) { pendingCoordinate.current = null; locateDatum(curve, datum, true) }
     }
   }
   useEffect(() => {
@@ -514,6 +546,10 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     }
     const restoredPoint = item?.expected_point == null ? null
       : bounded(item.expected_point, restoredReference ? 0 : referenceOffset)
+    const restore = (line: SpectrumCalibrationPosition, point: number): SpectrumCalibrationPosition => ({
+      ...line, point, found: null, offset_points: line.expected_point == null ? null : point - line.expected_point,
+      wavelength_nm: null, reference_shift: null,
+    })
     setCalibrations(prior => {
       const next = { ...prior }
       if (all) delete next[calibrationKey]
@@ -522,11 +558,11 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         if (restoredReference && referenceOffset) {
           for (const [key, line] of Object.entries(positions)) {
             if (key !== id && line.point != null) {
-              positions[key] = { ...line, point: bounded(line.point, -referenceOffset), found: null }
+              positions[key] = restore(line, bounded(line.point, -referenceOffset))
             }
           }
         }
-        if (item && restoredPoint != null) positions[id] = { ...item, point: restoredPoint, found: null }
+        if (item && restoredPoint != null) positions[id] = restore(item, restoredPoint)
         next[calibrationKey] = { shift: restoredReference ? undefined : calibration.shift, positions }
       }
       return next
@@ -565,9 +601,15 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       setLocked(false)
     } else setLocked(value => !value)
   }
-  return <div className="page-content spectrum-viewer-page legacy-viewing-page" data-viewing={viewing} data-source-sha={active?.source_sha256??''} data-file-group={currentGroup} data-testid={viewing==='evaporation'?'evaporation-spectrum-page':'spectrum-viewer-page'}>
-    {active?.method_notice && !openedByOperator && <p role="status" className="spectral-notice">{active.method_notice}</p>}
-    {active?.method_notice && openedByOperator && acknowledgedNotice !== noticeKey && <ViewerDialog width={480} title="谱文件与当前方法不符" onClose={() => setAcknowledgedNotice(noticeKey)}>
+  return <div className="page-content spectrum-viewer-page legacy-viewing-page" data-viewing={viewing}
+    data-source-sha={preview ? '' : active?.source_sha256 ?? ''} data-file-group={preview ? '' : currentGroup}
+    data-testid={viewing==='evaporation'?'evaporation-spectrum-page':'spectrum-viewer-page'}>
+    <SpectrumFrame switching={switching}>
+    {!preview && <CompensationNotice notice={selected?.compensation_notice} />}
+    {!preview && active?.method_notice && (!openedByOperator || active.method_compatible === false && acknowledgedNotice === noticeKey) &&
+      <p role="status" className="spectral-notice">{active.method_notice}</p>}
+    </SpectrumFrame>
+    {!preview && active?.method_notice && openedByOperator && acknowledgedNotice !== noticeKey && <ViewerDialog width={480} title="谱文件与当前方法不符" onClose={() => setAcknowledgedNotice(noticeKey)}>
       <p>{active.method_notice}</p><div className="viewer-dialog-actions"><button className="primary-button" onClick={() => setAcknowledgedNotice(noticeKey)}>继续查看</button></div>
     </ViewerDialog>}
     {currentMenu && active && <ContextMenu target={currentMenu} close={menu.close}
@@ -578,21 +620,25 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       ...(!showRecords ? [{ label: '显示样品列表', run: () => dispatch({ type: 'list', visible: true }) }] : [])
     ]]} />}
     <PageFileActions target={actionsTarget}>
-      <OpenLegacyFile onBusyChange={setOpeningFile} token={token} purpose={viewing==='evaporation'?'evaporation':'spectra'} label={viewing==='evaporation'?'打开蒸发文件':'打开谱文件'} disabled={busy||recordLocked} onOpened={(result,path)=>{
+      <OpenLegacyFile onBusyChange={setOpeningFile} onCmtPreview={setPreview} token={token} purpose={viewing==='evaporation'?'evaporation':'spectra'} label={viewing==='evaporation'?'打开蒸发文件':'打开谱文件'} disabled={busy||recordLocked} onOpened={(result,path)=>{
+        setPreview(current => current?.source_sha256 === result.source_sha256 ? current : null)
         changeFile(`raw:${result.source_sha256}`, { sha: result.source_sha256, path })
       }}/><button className="secondary-button" disabled={!canExport||!active||busy} onClick={()=>void exportVisible()}><Download size={14}/>导出</button>
       <button className="secondary-button" disabled={busy} onClick={catalog.refresh}><RefreshCw size={14}/>刷新</button>
     </PageFileActions>
     <LegacyViewingDesk>
-      <div ref={shortcuts} className="legacy-view-top" role="toolbar" aria-label="谱线与曝光操作" tabIndex={showRecords ? undefined : 0}
+      {preview && <CmtOpeningPreview data={preview} saving={openingFile} />}
+      <div ref={shortcuts} inert={!!preview} className="legacy-view-top" role="toolbar" aria-label="谱线与曝光操作" tabIndex={showRecords ? undefined : 0}
         onContextMenu={showRecords ? undefined : event => {
           if (!(event.target as Element).closest('input,select')) openFileMenu(event)
         }}>
-        <label>选择谱线:<select aria-label="选择谱线" value={viewLine} disabled={!observationLines.length||busy} onChange={event=>chooseLine(event.target.value)}><option value=""/>{observationLines.map(item=><option value={item.id} key={item.id}>{item.element} {item.wavelength_nm}</option>)}</select></label>
+        <label>选择谱线:<select ref={lineSelector} aria-label="选择谱线" value={viewLine} disabled={!observationLines.length||busy||calibrating}
+          title={raw && !isDispersion ? 'Ctrl + 左右方向键移线，即时生效。移动参考基线时其余谱线同步移动。F6 会重新寻峰。' : undefined}
+          onChange={event=>chooseLine(event.target.value)}><option value=""/>{observationLines.map(item=><option value={item.id} key={item.id}>{item.element} {item.wavelength_nm}</option>)}</select></label>
         <label>定位谱线:<input aria-label="定位谱线" value={locateValue} disabled={!active||busy||calibrating}
           title="输入波长、点位或 CCD,点位，按回车定位" onChange={event=>setLocateValue(event.target.value)}
           onKeyDown={event=>{if(event.key==='Enter'&&locateValue.trim()){event.preventDefault();locate()}}}/></label>
-        {showExposure&&<label>曝光区间:<ExposureIntervalInput key={selectedId} start={exposureStart} end={exposureEnd}
+        {showExposure&&<label>曝光区间:<ExposureIntervalInput recordId={selectedId} start={exposureStart} end={exposureEnd}
           max={maxExposure} restoreInvalidOnEnter={viewing === 'evaporation'} disabled={busy||!exposureEnabled} onCommit={(start, end) => dispatch({ type: 'exposure', start, end })}/></label>}
         <span className="legacy-toolbar-separator" aria-hidden="true"/>
         {raw && <>
@@ -607,7 +653,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         <SpectroscopyToolButton icon="close" label="关闭谱图查看" disabled={!onClose || (!multiView && calibrating)} onClick={onClose}/>
         {!raw&&active?.matrix_kind==='peak_back'&&<label>显示<select aria-label="结果数据显示" value={mode} onChange={event=>dispatch({ type: 'mode', mode: event.target.value as typeof mode })}><option value="peak">峰值</option><option value="back">背景</option></select></label>}
       </div>
-      <div className={`legacy-view-body spectrum-viewer-layout${showRecords?'':' left-hidden'}`}>
+      <div inert={!!preview} className={`legacy-view-body spectrum-viewer-layout${showRecords?'':' left-hidden'}`}>
         {showRecords&&<SpectrumRecordList key={currentGroup} token={token} listRevision={listRevision} currentMethodVersionId={currentMethodVersionId} visibleRecords={visibleRecords} selectedId={selectedId} displayIds={rangeSelection.length ? rangeSelection : displayIds} selectRecord={selectRecord} recordLocked={recordLocked}
           bandStorageMode={selectedBand?.storage_mode}
           evaporation={viewing==='evaporation'} loadMulti={multiView ? loadMulti : undefined}
@@ -616,8 +662,12 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
           onEditSampleNumbers={sampleNumberingEnabled ? () => setOperation('numbering') : undefined}
           onClearSampleNumbers={sampleNumberingEnabled ? () => setOperation('clear-numbering') : undefined}
           onHide={()=>dispatch({ type: 'list', visible: false })} onContextMenu={openFileMenu}/>}
-        <section className="legacy-view-center spectrum-workbench">
-          {detailError?<div className="auth-error" role="alert">{detailError}<button onClick={()=>void loadDetails()}>重试读取</button></div>:!active?<div className="method-empty"><Activity size={24}/><p>{busy?'正在读取谱图…':'选择一条谱图记录'}</p></div>:<>
+        <section className="legacy-view-center spectrum-workbench" inert={switching} aria-busy={switching}>
+          <SpectrumFrame switching={switching}>
+          {detailError?<div className="auth-error" role="alert">{detailError}<button onClick={()=>void loadDetails()}>重试读取</button></div>:!active?
+            <SpectrumPlaceholder heading={busy ? '正在读取谱图…' : viewing === 'evaporation' ? '暂无蒸发曲线' : '暂无谱图'}>
+              {!busy && (viewing === 'evaporation' ? '打开蒸发文件，或从左侧选择一条谱图记录。' : '打开谱文件，或从左侧选择一条谱图记录。')}
+            </SpectrumPlaceholder>:<>
               <SpectrumViewToolbar
                 moveRecord={moveRecord}
                 visibleRecords={visibleRecords}
@@ -639,8 +689,8 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
 
           <div className="spectrum-point-layout">
             <div className="spectrum-point-plot" ref={plotRef}>
-          <LegacySpectrumSurface title={`${multiView?'':`记录号：[${selected?.band_id??active.record_index}] ${active.band_name?'谱带名称':'样品编号'}：[${active.band_name||active.sample_name||''}] `}${(selectedBand || selected?.task_kind === 'evaporation') && active.angle_deg != null ? `转角 [${active.angle_deg}°] ` : ''}CCD序号：[${Number(active.ccd?.index??ccd)+1}]${showExposure?` 曝光区间：[${active.exposure_segment?.start??1}-${active.exposure_segment?.end??maxExposure}]`:''}`}
-            curves={curves} xMin={xStart} xMax={xEnd} yMin={yStart} yMax={yEnd} cursor={cursor} locked={locked} tool={tool} onCursor={setCursor} onToggleLock={pickPlotPoint}
+          <LegacySpectrumSurface title={`${multiView?'':`记录号：[${selected?.band_id??active.record_index}] ${active.band_name?'谱带名称':'样品编号'}：[${active.band_name||sampleNumberLabel(active.sample_name, active)}] `}${(selectedBand || selected?.task_kind === 'evaporation') && active.angle_deg != null ? `转角 [${active.angle_deg}°] ` : ''}CCD序号：[${Number(active.ccd?.index??ccd)+1}]${showExposure?` 曝光区间：[${active.exposure_segment?.start??1}-${active.exposure_segment?.end??maxExposure}]`:''}`}
+            ccdIndex={active.ccd?.index ?? ccd} curves={curves} xMin={xStart} xMax={xEnd} yMin={yStart} yMax={yEnd} cursor={cursor} locked={locked} tool={tool} onCursor={setCursor} onToggleLock={pickPlotPoint}
             onPointerPresence={follow.plotPresence}
             onPan={pan} onBox={boxSelect}
             onSpectrumContext={openSpectrumMenu} showGrayscale={raw} upperTable={raw && multiView ?
@@ -648,7 +698,8 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
                 overlay={displayIds.length > 1} curves={curves} cursor={cursor} priorityId={priorityId ?? selectedId}
                 setPriorityId={id => dispatch({ type: 'priority', id })} selectRecord={selectRecord}
                 multiTableScroll={multiTableScroll} /> : undefined}>
-                <SpectrumPlot fitContainer stretch fractionalX={!pointCoordinates && xSpan < 5}
+                <SpectrumPlot frameIdentity={JSON.stringify([displayIds, ccd, line, exposureStart, exposureEnd, mode])}
+                  fitContainer stretch wavelengthAxis={raw && !isDispersion} fractionalX={!raw && !pointCoordinates && xSpan < 5}
                   curves={curves}
                   xStart={xStart}
                   xEnd={xEnd}
@@ -681,6 +732,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
               follow={follow} onClose={() => setFollowPoint(false)} />}
           </div>
           </>}
+          </SpectrumFrame>
         </section>
       </div>
     </LegacyViewingDesk>

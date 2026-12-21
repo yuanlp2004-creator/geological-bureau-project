@@ -3,7 +3,7 @@ import json
 import math
 from typing import Any
 from .errors import AnalysisError
-from .algorithms import _float32, _legacy_floor, legacy_gaussian, _bounded_range, _search_peak, MIN_SIGNAL
+from .algorithms import _float32, _legacy_floor, legacy_gaussian, _bounded_range, _search_peak, meets_peak_threshold, MIN_SIGNAL
 
 
 def validate_internal_standard(line: dict, internal: dict | None, profile: str) -> None:
@@ -27,7 +27,10 @@ def validate_internal_standard(line: dict, internal: dict | None, profile: str) 
     if not internal:
         raise AnalysisError("analysis_internal_standard_missing", "普通内标线尚未产生有效结果")
     details = internal.get("intermediates") or json.loads(internal.get("intermediates_json") or "{}")
-    if not internal.get("intervention_id") and not details.get("search", {}).get("found"):
+    accepted = (internal.get('intervention_id') and internal.get('intervention_action') == 'accept'
+                and details.get('position_source') == 'manual_review')
+    search = details.get("search", {})
+    if search.get("selected_valid") is False or (not accepted and not search.get("found")):
         raise AnalysisError("analysis_frame_internal_peak_missing", "内标线未找到满足方法阈值的峰")
     if internal.get("calculation_error"):
         raise AnalysisError("analysis_internal_standard_missing", "内标线计算失败，无法计算浓度")
@@ -54,14 +57,17 @@ def calculate_candidate(
     prior_results: dict[str, dict[str, Any]],
     calculation_profile: str,
     forced_position: int | None,
+    *,
+    fixed_position: int | None = None,
 ) -> dict[str, Any]:
     """Calculate one candidate from validated input values and prior line results."""
     count = len(values)
     reference = next((item for item in lines if item.get("line_type") == "baseline"), None)
-    correction = offsets.get(str(reference.get("id")), 0) if reference else 0
+    correction = offsets.get(str(reference.get("id")), 0) if reference and fixed_position is None else 0
     alignment_id = line.get("alignment_line_id")
-    alignment = offsets.get(str(alignment_id), 0)
-    center = int(round(expected_float))
+    alignment = offsets.get(str(alignment_id), 0) if fixed_position is None else 0
+    source_position = expected_float if fixed_position is None else fixed_position
+    center = int(round(source_position))
     if calculation_profile == "legacy_2_0_2":
         if not 0 <= center + correction < count:
             correction = 0
@@ -69,18 +75,19 @@ def calculate_candidate(
             alignment = 0
     correction += alignment
     expected = center + correction
-    maximum = line.get("line_type") == "baseline"
     checked = line.get("line_type") not in {"baseline", "positioning"}
+    lower_peak = float(line.get("lower_peak", 300))
+    minimum_ratio = float(line.get("minimum_peak_ratio", 1.5))
     search = _search_peak(
         values,
         expected,
         int(line.get("scan_width_points", 9)),
         checked=checked,
-        lower_peak=float(line.get("lower_peak", 300)),
-        minimum_ratio=float(line.get("minimum_peak_ratio", 1.5)),
-        maximum=maximum,
+        lower_peak=lower_peak,
+        minimum_ratio=minimum_ratio,
     )
-    peak_position = int(forced_position if forced_position is not None else search["position"])
+    peak_position = int(forced_position if forced_position is not None
+                        else fixed_position if fixed_position is not None else search["position"])
     if not 0 <= peak_position < count:
         raise AnalysisError(
             "analysis_adjustment_outside_ccd",
@@ -96,6 +103,11 @@ def calculate_candidate(
                 details={"position": peak_position, "window_start": allowed_left, "window_end": allowed_right},
             )
     peak_height = float(values[peak_position])
+    if checked and (forced_position is not None or fixed_position is not None):
+        # 人工选中的肩点允许偏离峰顶，但实际采点本身须过阈值。保留自动搜索证据。
+        valid = meets_peak_threshold(peak_height, search["minimum"], lower_peak, minimum_ratio)
+        search.update(automatic_found=search["found"], selected_peak=peak_height, selected_valid=valid,
+                      found=search["found"] and valid)
     gaussian: dict[str, Any] | None = None
     if line.get("peak_mode") == "gaussian":
         left, right, gaussian_adjusted = _bounded_range(peak_position, int(line.get("peak_width_points", 3)), count)
@@ -138,6 +150,7 @@ def calculate_candidate(
         net = stored_peak_height
     net = _legacy_floor(net) if legacy_profile else max(MIN_SIGNAL, net)
     quantitative = net
+    denominator = None
     if line.get("line_type") == "analysis" and line.get("internal_standard_mode") == "line":
         internal_id = str(line.get("internal_standard_line_id"))
         internal = prior_results.get(internal_id)
@@ -167,7 +180,8 @@ def calculate_candidate(
                     "普通内标线尚未产生有效面积结果",
                     details={"line_id": line.get("id"), "internal_standard_line_id": internal_id},
                 )
-            quantitative = max(MIN_SIGNAL, quantitative / float(internal["quantitative_signal"]))
+            denominator = float(internal["quantitative_signal"])
+            quantitative = max(MIN_SIGNAL, quantitative / denominator)
     window_left, window_right, _ = _bounded_range(peak_position, min(31, count), count)
     return {
         "sample_position": sample_position,
@@ -177,7 +191,7 @@ def calculate_candidate(
         "element": line.get("element", ""),
         "wavelength_nm": float(line.get("wavelength_nm")),
         "ccd_index": ccd_index,
-        "expected_position": float(expected_float),
+        "expected_position": float(source_position),
         "corrected_expected_position": expected,
         "peak_position": peak_position,
         "peak_height": stored_peak_height,
@@ -191,6 +205,7 @@ def calculate_candidate(
         "calculation_profile": calculation_profile,
         "intermediates": {
             "search": search,
+            **({"internal_standard_denominator": denominator} if denominator is not None else {}),
             "reference_correction_points": correction,
             "corrected_expected_position": expected,
             "background_boundary_adjusted": background_adjusted,

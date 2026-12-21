@@ -43,7 +43,7 @@
 :root .app-shell .legacy-spectrum-visual { --legacy-blue:#a8c9eb; display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; margin:6px; padding:8px 10px 4px; background:var(--legacy-blue); border:1px solid var(--line); overflow:hidden; }
 :root .app-shell .legacy-spectrum-banner { flex:0 0 auto; margin:0 5.625% 6px; min-height:22px; line-height:22px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:#70e3e8; color:#be2424; font-size:12px; font-weight:600; }
 :root .app-shell .legacy-grayscale { flex:0 0 106px; width:100%; height:106px; touch-action:none; user-select:none; }
-:root .app-shell .legacy-grayscale text { font-size:10px; fill:#213857; }
+:root .app-shell .legacy-grayscale text { font-size:11px; fill:#213857; }
 :root .app-shell .legacy-peak-plot { position:relative; min-height:0; flex:1; display:flex; }
 :root .app-shell .legacy-plot-readout { position:absolute; inset:0 5.625% auto auto; max-width:88%; padding:2px 5px; border:1px solid var(--line); border-radius:3px; background:var(--surface); color:var(--ink); font-size:12px; pointer-events:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 :root .app-shell .legacy-peak-plot > .spectrum-plot-stage { width:100%; height:100%; min-height:140px; border:0; border-radius:0; background:transparent; }
@@ -125,7 +125,11 @@
 :root .app-shell .legacy-viewing-page .legacy-view-desk .legacy-view-table .spectrum-concentration-toggle button {
   display:flex; justify-content:center; align-items:center; color:var(--blue);
 }
-.spectrum-concentration-toggle button[aria-expanded='true'] svg { transform:rotate(180deg); }
+.spectrum-concentration-toggle button::after {
+  content:""; width:7px; height:7px; border:solid currentColor; border-width:0 1.5px 1.5px 0;
+  transform:translateY(-1px) rotate(45deg);
+}
+.spectrum-concentration-toggle button[aria-expanded='true']::after { transform:translateY(1px) rotate(225deg); }
 :root .app-shell .legacy-viewing-page .legacy-view-desk .legacy-view-table .spectrum-concentration-cell {
   padding:0; white-space:normal; line-height:1.4;
 }
@@ -205,12 +209,13 @@
  position:relative; display:inline-flex; align-items:center; gap:4px;
  width:36px; min-width:36px; height:24px; flex:0 0 36px; padding:3px 4px; border:1px solid transparent;
 }
-:root .app-shell .legacy-view-desk .legacy-ccd-picker:not(:has(select:disabled)):hover { background:var(--surface); border-color:var(--line); }
+/* Avoid invalidating the entire workbench when any toolbar button changes state. */
+:root .app-shell .legacy-view-desk .legacy-ccd-picker:not([data-disabled], fieldset:disabled *):hover { background:var(--surface); border-color:var(--line); }
 :root .app-shell .legacy-view-desk .legacy-ccd-arrow { width:0; height:0; border-inline:3px solid transparent; border-top:4px solid var(--ink); }
 :root .app-shell .legacy-view-desk .legacy-ccd-picker select {
  position:absolute; inset:0; opacity:0; width:100%; height:100%; min-width:0; min-height:0; max-width:none; padding:0; cursor:pointer;
 }
-:root .app-shell .legacy-view-desk .legacy-ccd-picker:has(select:disabled) { opacity:.4; }
+:root .app-shell .legacy-view-desk .legacy-ccd-picker:is([data-disabled], fieldset:disabled *) { opacity:.4; }
 :root .app-shell .legacy-record-toolbar { display:flex; align-items:center; gap:0; padding:0 4px; min-height:26px; border-bottom:1px solid var(--line); background:var(--surface-soft); }
 :root .app-shell .legacy-view-top { gap:0; padding:2px 4px; }
 :root .app-shell .legacy-view-top :is(label,.spectroscopy-line-bar) { gap:3px; }

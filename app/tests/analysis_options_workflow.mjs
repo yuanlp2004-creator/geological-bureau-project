@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
 import { calibrateOperatorDesk, call, navigate } from './contract_browser_support.mjs'
 import { waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
-export async function checkAnalysisOptions(page, checks, fixture) {
+export async function checkAnalysisOptions(page, checks, fixture, output) {
   const optionsPath = '/api/v1/analyses/options'
   await call(page, '/api/v1/methods/current', { method_id: fixture.method_id })
   await page.reload()
@@ -37,6 +38,8 @@ export async function checkAnalysisOptions(page, checks, fixture) {
   const plot = host.locator('.analysis-desk-spectrum')
   const setup = page.getByRole('dialog', { name: '选择谱图', exact: true })
   const form = setup.locator('form.analysis-spectrum-picker')
+  const showResults = host.getByRole('button', { name: '显示结果', exact: true })
+  const closeReview = () => host.locator('.analysis-inline-review-header').getByRole('button', { name: '关闭', exact: true }).click()
   async function action(name) {
     await waitForSpectrumInk(plot)
     await plot.locator('svg.spectrum-plot > .plot-background').click({ button: 'right', position: { x: 10, y: 35 } })
@@ -106,8 +109,104 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     assert.equal(model.runs[0].qc_snapshot_id, merged.quality.latest_snapshot.id)
     assert.equal((await detail()).curves.merges.length, merged.curves.merges.length)
     checks.push('合并失败保留曲线，完成直达打印报告，取消不写报告，合并历史可查，确认保存 PDF 引用同一质控与合并版本')
+
+    for (let index = 0; index < 50; index++) {
+      await call(page, '/api/v1/reports', { analysis_run_ids: [runId], report_number: '其他预览' })
+    }
+    assert.ok(!(await call(page, '/api/v1/reports')).some(row => row.id === report.id))
+    await action('打印报告')
+    await print.getByLabel('报告编号').fill(number)
+    const reopened = page.waitForResponse(r => r.url().endsWith('/reports/' + report.id + '/preview'))
+    await print.getByRole('button', { name: '确定', exact: true }).click()
+    assert.equal((await reopened).status(), 200)
+    await preview.getByRole('button', { name: '关闭', exact: true }).click()
+    assert.deepEqual((await call(page, '/api/v1/reports?report_number=' + number)).map(row => row.id), [report.id])
+    checks.push('同批合并记录被 50 份草稿挤出首屏后，可复用已确认报告且不新增版本')
   }
 
+  async function checkNeighbor() {
+    const { run_id: id, copper } = fixture.neighbor
+    const base = '/api/v1/analyses/runs/' + id
+    await goAnalysis()
+    await host.getByLabel('选择分析批次').selectOption(String(id))
+    const select = host.getByLabel('选择分析谱线', { exact: true })
+    const marker = plot.locator(`[data-marker-key="${copper}"]`)
+    await select.selectOption(copper)
+    await marker.waitFor()
+    const start = host.getByRole('button', { name: '开始测量', exact: true })
+    const dialog = page.getByRole('dialog', { name: '校正谱线', exact: true })
+    const calibrate = async key => {
+      const reply = page.waitForResponse(r => new URL(r.url()).pathname === base + '/spectra/0/calibration/preview')
+      await select.press(key)
+      const response = await reply
+      assert.ok(response.ok(), await response.text())
+      await host.getByRole('button', { name: '校正谱线', exact: true }).waitFor()
+      return response.json()
+    }
+    const move = async () => {
+      await calibrate('F5')
+      await page.waitForFunction(() => document.querySelector('[aria-keyshortcuts="F6"]:not(:disabled)') !== null)
+      for (let i = 0; i < 20; i++) await select.press('Control+ArrowRight')
+      assert.equal(Number(await marker.getAttribute('data-marker-position')), 921)
+    }
+    const confirm = async () => {
+      const result = await calibrate('F6')
+      const row = result.positions.find(item => item.line_id === copper)
+      assert.ok(row.confirmation_required && !result.measurement_ready && row.measured_point === 920)
+      await action('校线结果')
+      assert.ok(await start.isDisabled())
+      await dialog.getByRole('button', { name: '确认第 921 点' }).click()
+      await dialog.getByText(/已确认/).waitFor()
+      await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+      assert.ok(await start.isEnabled())
+    }
+    const restore = async () => {
+      await marker.locator('circle').first().click({ button: 'right' })
+      await page.getByRole('menuitem', { name: '还原全部位置', exact: true }).click()
+      await waitForSpectrumInk(plot)
+      assert.ok(await start.isDisabled())
+      assert.equal(Math.round(Number(await marker.getAttribute('data-marker-position'))), 901)
+    }
+    await move()
+    await confirm()
+    await confirm()
+    await restore()
+    await calibrateOperatorDesk(page, host)
+    await action('校线结果')
+    const copperRow = dialog.locator('tbody tr').filter({ hasText: 'Cu' })
+    await copperRow.getByText('校线点 903', { exact: true }).waitFor()
+    const save = page.waitForResponse(r => new URL(r.url()).pathname === base + '/spectra/0/calibration'
+      && r.request().method() === 'POST')
+    await dialog.getByRole('button', { name: '保存位置为方法草稿' }).click()
+    const saved = await save
+    assert.ok(saved.ok(), await saved.text())
+    assert.equal(saved.request().postDataJSON().manual_points[copper], 902)
+    const draft = await saved.json()
+    const readback = await call(page, '/api/v1/methods/' + draft.id + '/lines')
+    const wave = readback.lines.find(line => line.id === copper).actual_wavelength_nm
+    assert.equal(await copperRow.locator('td').nth(-4).textContent(), wave.toFixed(5))
+    assert.equal(draft.published_version.id, fixture.neighbor.version_id)
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    checks.push('还原全部后重新校线，显示与提交均为第 903 点，回读方法草稿的波长一致，发布版本未变')
+    await restore()
+    await move()
+    await confirm()
+    if (output) await page.screenshot({ path: path.join(output, 'analysis-confirmed-neighbor.png') })
+    const request = page.waitForResponse(r => new URL(r.url()).pathname === base + '/start')
+    await start.click()
+    const response = await request
+    assert.ok(response.ok(), await response.text())
+    const receipt = (await response.json()).measurement_calibration
+    assert.equal(receipt.manual_points[copper], 920)
+    assert.equal(receipt.positions[copper].measured_point, 920)
+    await page.getByRole('dialog', { name: '分析计算', exact: true }).waitFor()
+    const final = await call(page, base)
+    assert.equal(final.line_results.find(row => row.line_id === copper).peak_position, 920)
+    checks.push('真实校线接口与双峰谱，手调 Cu 跨 Mn 到第 921 点，重复 F6 及还原均撤销确认，再确认后 F9 和积分同点')
+    await page.reload()
+    await page.getByTestId('workspace').waitFor()
+  }
+  await checkNeighbor()
   await page.route(optionsUrl, routeOptions)
   try {
     await goAnalysis()
@@ -126,6 +225,16 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await page.getByRole('menuitem', { name: '校线结果' }).waitFor()
     assert.equal(await page.getByRole('menuitem', { name: '曲线与分析结果' }).count(), 0)
     await page.keyboard.press('Escape')
+    await calibrateOperatorDesk(page, host)
+    await action('校线结果')
+    const groupedCalibration = page.getByRole('dialog', { name: '校正谱线', exact: true })
+    const lookup = groupedCalibration.getByLabel('测量点位核对')
+    await groupedCalibration.getByText('校线点 903', { exact: true }).waitFor()
+    await lookup.selectOption('1')
+    await groupedCalibration.getByText('摄谱保存点 902', { exact: true }).waitFor()
+    assert.ok(await groupedCalibration.getByRole('button', { name: '保存位置为方法草稿' }).isDisabled())
+    await groupedCalibration.getByRole('button', { name: '关闭', exact: true }).click()
+    checks.push('同批第一条显示校线点 903，第二条显示其摄谱保存点 902，核对他样时不可写入方法')
     await batch.selectOption(String(fixture.run_id))
     await waitForSpectrumInk(plot)
     assert.equal(await host.getByLabel('选择分析批次').inputValue(), String(fixture.run_id))
@@ -142,7 +251,7 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await details.locator('tbody tr').first().waitFor()
     await details.getByRole('button', { name: '关闭谱图点位明细', exact: true }).click()
     checks.push('点位明细直接读取，首次请求失败后重试加载分时数据')
-    await action('曲线与分析结果')
+    await showResults.click()
     await host.getByRole('heading', { name: '标准曲线', exact: true }).waitFor()
     await host.getByRole('tab', { name: '标准点修正' }).click()
     await host.getByText('暂无管理样', { exact: true }).waitFor()
@@ -212,7 +321,8 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     }
     await sample.locator('input').check()
     await form.getByLabel('计算模式').selectOption('legacy_2_0_2')
-    await form.getByRole('checkbox', { name: /逐谱线慢进/ }).uncheck()
+    assert.equal(await form.getByRole('checkbox', { name: /逐谱线慢进/ }).count(), 0)
+    assert.equal(await form.getByLabel('慢进超时（秒）').count(), 0)
     assert.equal(requests, 2)
 
     await setup.getByRole('button', { name: '关闭选择谱图' }).click()
@@ -238,6 +348,28 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await host.getByRole('button', { name: '开始测量', exact: true }).waitFor()
     if (await batch.inputValue() !== String(created.id)) await batch.selectOption(String(created.id))
     assert.equal(requests, 3, 'opening a previously created draft does not load options')
+    await host.getByText('请先校参考线（F5）', { exact: true }).waitFor()
+    assert.equal(await showResults.count(), 0)
+    const runPath = '/api/v1/analyses/runs/' + created.id
+    const lineSelect = host.getByLabel('选择分析谱线', { exact: true })
+    const marker = id => plot.locator(`[data-marker-key="${id}"]`)
+    const position = async id => Number(await marker(id).getAttribute('data-marker-position'))
+    const correct = async (scope, key) => {
+      const reply = page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return url.pathname === runPath + '/spectra/0/calibration/preview' && url.searchParams.get('scope') === scope
+      })
+      await lineSelect.press(key)
+      const result = await reply
+      assert.ok(result.ok(), await result.text())
+      return { centers: result.request().postDataJSON().search_points, preview: await result.json() }
+    }
+    await lineSelect.selectOption(fixture.line_id)
+    const initialCopper = Math.round(await position(fixture.line_id) - 1)
+    await lineSelect.press('Control+ArrowRight')
+    const beforeF5 = await correct('all', 'F6')
+    assert.equal(beforeF5.centers[fixture.line_id], initialCopper + 1)
+    assert.ok(await host.getByRole('button', { name: '开始测量', exact: true }).isDisabled())
     await calibrateOperatorDesk(page, host)
     await action('校线结果')
     const calibration = page.getByRole('dialog', { name: '校正谱线', exact: true })
@@ -275,20 +407,160 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     await calibration.getByRole('button', { name: '保存位置为方法草稿', exact: true }).waitFor()
     await calibration.getByRole('button', { name: '关闭', exact: true }).click()
     checks.push('校线结果扩至 300 行时仅表格滚动，表头、位置来源和底部按钮不移动，末行完整可见')
+    await marker(fixture.line_id).locator('circle').first().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '还原全部位置', exact: true }).click()
+    await waitForSpectrumInk(plot)
+    assert.equal(Math.round(await position(fixture.line_id) - 1), initialCopper)
+    assert.ok(await host.getByRole('button', { name: '开始测量', exact: true }).isDisabled())
+    await plot.locator('svg.spectrum-plot > .plot-background').click({ button: 'right', position: { x: 10, y: 35 } })
+    await page.getByRole('menuitem', { name: '分析操作', exact: true }).click()
+    assert.ok(await page.getByRole('menuitem', { name: '校线结果', exact: true }).isDisabled())
+    await page.keyboard.press('Escape')
+    await calibrateOperatorDesk(page, host)
+    checks.push('还原全部位置同步移除校线结果和测量就绪状态，重新校正后恢复操作')
+    const spectrum = await call(page, runPath + '/spectra/0')
+    const referenceLineId = spectrum.lines.find(line => line.line_type === 'baseline').id
+    const versionsPath = `/api/v1/methods/${fixture.method_id}/versions`
+    const versions = await call(page, versionsPath)
+    await lineSelect.selectOption(referenceLineId)
+    const oldReference = await position(referenceLineId)
+    const oldCopper = await position(fixture.line_id)
+    await lineSelect.press('Control+ArrowRight')
+    assert.equal(await position(referenceLineId), oldReference + 1)
+    assert.equal(await position(fixture.line_id), oldCopper + 1)
+    const f5 = await correct('reference', 'F5')
+    assert.deepEqual(f5.centers, { [referenceLineId]: oldReference })
+    assert.equal(await position(referenceLineId), oldReference)
+    assert.equal(await position(fixture.line_id), oldCopper)
+
+    await lineSelect.selectOption(fixture.line_id)
+    const oldPeak = await position(fixture.line_id)
+    await lineSelect.press('Control+ArrowRight')
+    assert.equal(await position(fixture.line_id), oldPeak + 1)
+    assert.equal(await position(referenceLineId), oldReference)
+    const firstF6 = await correct('all', 'F6')
+    assert.equal(firstF6.centers[fixture.line_id], oldPeak)
+    assert.equal(firstF6.preview.positions.find(row => row.line_id === fixture.line_id).offset_points, -1)
+    assert.equal(await position(fixture.line_id), oldPeak)
+    const secondF6 = await correct('all', 'F6')
+    assert.equal(secondF6.centers[fixture.line_id], oldPeak - 1)
+    assert.ok(secondF6.preview.measurement_ready)
+    assert.deepEqual(await call(page, versionsPath), versions)
+
+    const settings = await call(page, '/api/v1/settings')
+    await call(page, '/api/v1/settings', { analysis: { ...settings.analysis, look_band: true, wait_time_ms: 800 } }, 'PATCH')
+    const start = page.waitForResponse(response => new URL(response.url()).pathname === runPath + '/start')
     await host.getByRole('button', { name: '开始测量', exact: true }).click()
+    const started = await start
+    assert.ok(started.ok(), await started.text())
+    const receipt = (await started.json()).measurement_calibration
+    assert.deepEqual(receipt.reference_search_points, f5.centers)
+    assert.deepEqual(receipt.lines_search_points, secondF6.centers)
+    assert.equal(receipt.positions[fixture.line_id].measured_point, oldPeak - 1)
+    checks.push('手调后可在 F5 前直接按 F6 预览，F9 仍要求完整校线；测量接用当前校正结果且方法版本未改变')
+    const waitLine = id => page.waitForFunction(id => document.querySelector('[aria-label="选择分析谱线"]')?.value === id, id)
+    await waitLine(referenceLineId)
+    await page.keyboard.press('Space')
+    const waitPaused = () => page.waitForFunction(() => document.querySelector('[aria-label="继续测量"]:enabled'))
+    await waitPaused()
+    const paused = await call(page, runPath)
+    assert.equal(paused.checkpoint.line_id, referenceLineId)
+    assert.equal(await position(referenceLineId), paused.checkpoint.automatic_position + 1)
+    assert.equal(await host.locator('.analysis-inline-review,.analysis-desk-adjustment,.analysis-measurement-status').count(), 0)
+    assert.equal(await host.getByLabel('调整后峰位').count(), 0)
+    await page.waitForTimeout(950)
+    assert.equal((await call(page, runPath)).checkpoint.id, paused.checkpoint.id)
+    await page.keyboard.press('Space')
+    await waitLine(fixture.line_id)
+    await host.getByRole('button', { name: '暂停测量', exact: true }).click()
+    await waitPaused()
+    assert.equal(await position(fixture.line_id), oldPeak)
+    const dot = marker(fixture.line_id).locator('circle').first()
+    await dot.click({ trial: true })
+    assert.equal(await plot.locator('[data-marker-key]').last().getAttribute('data-marker-key'), fixture.line_id,
+      '重叠谱线中当前峰的绿点应绘制在最上层')
+    await page.keyboard.press('Control+ArrowRight')
+    assert.equal(await position(fixture.line_id), oldPeak + 1)
+    const box = await dot.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x - 60, box.y, { steps: 5 })
+    await page.mouse.up()
+    const current = (await call(page, runPath)).checkpoint
+    assert.equal(await position(fixture.line_id), current.candidate.intermediates.search.window_start + 1)
+    await page.keyboard.press('Control+ArrowLeft')
+    assert.equal(await position(fixture.line_id), current.candidate.intermediates.search.window_start + 1)
+    await page.keyboard.press('Escape')
+    assert.equal(await position(fixture.line_id), oldPeak)
+    await dot.click({button: 'right'})
+    await page.getByRole('menuitem', { name: '移向长波', exact: true }).click()
+    assert.equal(await position(fixture.line_id), oldPeak + 1)
+    await page.keyboard.press('Escape')
+    assert.equal(await position(fixture.line_id), oldPeak)
+    if (output) await page.screenshot({ path: path.join(output, 'analysis-desk-paused.png') })
+    await page.keyboard.press('Space')
     const calculation = page.getByRole('dialog', { name: '分析计算', exact: true })
     await calculation.waitFor()
+    const measured = await call(page, runPath)
+    assert.deepEqual(measured.interventions.map(item => item.action), ['discard'])
+    assert.equal(measured.line_results.find(item => item.line_id === fixture.line_id).peak_position, oldPeak - 1)
+    await call(page, '/api/v1/settings', { analysis: settings.analysis }, 'PATCH')
+    checks.push('暂停没有额外操作栏，键盘、拖动绿点和右键移线均在原图生效，移线不越界，Esc 还原后空格继续并自动完成')
+    if (output) await page.screenshot({ path: path.join(output, 'analysis-output-options.png') })
     assert.equal(requests, 4, 'measurement loads the preferences and output defaults when needed')
     assert.equal(await calculation.getByRole('checkbox', { name: '保存强度', exact: true }).isChecked(), false)
     const printToText = calculation.getByRole('checkbox', { name: '打印到文本', exact: true })
     assert.equal(await printToText.isChecked(), true)
     await printToText.uncheck()
+    const isInitialFit = request => new URL(request.url()).pathname.startsWith(runPath + '/curves/')
+      && request.method() === 'POST' && request.postDataJSON()?.initial_only === true
+    let automaticFits = 0
+    const countFit = request => { if (isInitialFit(request)) automaticFits++ }
+    page.on('request', countFit)
+    const fitResponse = page.waitForResponse(response => isInitialFit(response.request()))
     await calculation.getByRole('button', { name: '确定', exact: true }).click()
     await host.getByRole('heading', { name: '标准曲线', exact: true }).waitFor()
-    assert.equal((await call(page, `/api/v1/analyses/runs/${created.id}`)).status, 'completed')
-    checks.push('已有草稿独立打开，测量按需读取设置，分析计算显示保存的默认值并确认进入标准曲线')
+    const fitted = await fitResponse
+    assert.ok(fitted.ok(), await fitted.text())
+    const afterFit = await fitted.json()
+    const fittedLine = afterFit.curves.lines.find(line => line.line_id === fixture.line_id)
+    assert.equal(afterFit.status, 'completed')
+    assert.equal(fittedLine.snapshots.length, 1)
+    assert.equal(fittedLine.active_curve_snapshot_id, null)
+    const published = (await call(page, '/api/v1/analyses/runs/' + fixture.run_id)).curves.lines[0]
+      .snapshots.find(snapshot => snapshot.id === fixture.curve_id)
+    assert.deepEqual(fittedLine.snapshots[0].fit, published.fit)
+    await closeReview()
+    await showResults.click()
+    await host.getByRole('heading', { name: '标准曲线', exact: true }).waitFor()
+    assert.equal(automaticFits, 1)
+    page.off('request', countFit)
+    const reopened = await call(page, runPath)
+    assert.deepEqual(reopened.curves.lines.find(line => line.line_id === fixture.line_id).snapshots, fittedLine.snapshots)
+    if (output) await page.screenshot({ path: path.join(output, 'analysis-initial-curve.png') })
+    checks.push('草稿显示校线步骤，测量保留强度输出，确认后沿用上次有效曲线，重复显示结果不生成新快照')
 
-    await host.locator('.analysis-inline-review-header').getByRole('button', { name: '关闭', exact: true }).click()
+    await host.getByRole('tab', { name: '标准点修正' }).click()
+    const input = host.getByLabel('修正强度').first()
+    const value = Number(await input.inputValue()) + 0.1
+    await input.fill(String(value))
+    await input.blur()
+    const adjustmentSaved = page.waitForResponse(reply => new URL(reply.url()).pathname
+      === `${runPath}/curves/${fixture.line_id}/actions`)
+    await host.getByRole('button', { name: '保存修正', exact: true }).first().click()
+    const manual = await adjustmentSaved
+    assert.ok(manual.ok(), await manual.text())
+    const manualLine = (await manual.json()).curves.lines.find(line => line.line_id === fixture.line_id)
+    assert.equal(manualLine.workspace.points[0].adjusted_intensity, value)
+    assert.equal(manualLine.snapshots.length, 1)
+    await closeReview()
+    await showResults.click()
+    await host.getByRole('button', { name: '重新拟合', exact: true }).waitFor()
+    assert.ok(await host.getByRole('button', { name: '下一谱线', exact: true }).isDisabled())
+    assert.deepEqual((await call(page, runPath)).curves.lines.find(line => line.line_id === fixture.line_id), manualLine)
+    checks.push('标准强度人工修正后重开仍待手动重拟，初拟流程不改写修正值和已有曲线')
+
+    await closeReview()
     const leavingRequest = holdOptions()
     await openPicker()
     await leavingRequest
@@ -316,7 +588,7 @@ export async function checkAnalysisOptions(page, checks, fixture) {
     checks.push('离开再返回可恢复选谱内容，前次访问迟到的候选失败不覆盖当前状态')
 
     const capabilitiesUrl = '**/api/v1/capabilities'
-    const runsUrl = '**/api/v1/analyses/runs'
+    const runsUrl = '**/api/v1/analyses/run-summaries'
     const capabilities = await call(page, '/api/v1/capabilities')
     const analysisEntry = capabilities.capabilities.flatMap(item => item.navigation_entries).find(item => item.page === 'analysis')
     analysisEntry.view = 'curve'

@@ -1,69 +1,101 @@
-# 光谱查看模块导读（`spectrum-viewer`）
+# 09 · 光谱查看（`spectrum-viewer`）
 
-## 1. 模块定位
+> **TL;DR**：`spectrum-viewer` 为四类来源（迁入旧谱 `raw:`、结果矩阵 `result:`、本机采集 `sample:` 与色散采集 `dispersion:`）提供统一的只读目录、单记录/叠加读取、点位积分明细、只读校线/含量预览、可见范围 CSV 导出与 PDF/CCD 比例打印；**不负责**改写原始 BLOB 或持久化分析结果（仅在 `samples.write` 授权下保存视图样号覆盖）。
 
-本模块为两类历史数据提供统一只读视图：从旧 Access 光谱迁入的 `spectrum_bands`，以及从 DAT/PDT 迁入的 `result_matrices`。它负责列表、局部读取、坐标转换、CSV 导出和可见区域 PDF，不负责修改原始数据。
+| 清单键 | 对应步骤 | 后端入口 | 前端入口 | 核心数据表 | 核心验证测试 |
+| --- | --- | --- | --- | --- | --- |
+| `spectrum-viewer` | 统一只读查看、输出与样号编号 | [`modules/spectrum_viewer.py`](../../app/backend/modules/spectrum_viewer.py)、[`api/spectrum_viewer.py`](../../app/backend/api/spectrum_viewer.py) | [`SpectrumViewerPage.tsx`](../../app/frontend/src/pages/spectra/SpectrumViewerPage.tsx) | `spectrum_bands`、`result_matrices`、`spectrum_viewer_sample_numbers`（只读联查采集/色散任务表） | [`tests/test_s10_spectrum_viewer.py`](../../app/tests/test_s10_spectrum_viewer.py) |
 
-## 2. 代码入口
+## 1. 模块定位与边界
 
-- 服务：[`modules/spectrum_viewer.py`](../../app/backend/modules/spectrum_viewer.py)
-- [目录与样号](../../app/backend/modules/spectra/catalog.py)、[记录读取](../../app/backend/modules/spectra/records.py)、[二进制解码](../../app/backend/modules/spectra/decoding.py)和[校线与浓度预览](../../app/backend/modules/spectra/interpretation.py)分别维护。采集页与谱图查看使用同一个 [IntegrationTrace](../../app/backend/modules/integrations.py) 解释单点的原始帧。
-- 前端的 [spectrumSelection](../../app/frontend/src/pages/spectra/spectrumSelection.ts) 维护选择状态。[useSpectrumDetails](../../app/frontend/src/pages/spectra/useSpectrumDetails.ts) 读取详情，[useSpectrumOutput](../../app/frontend/src/pages/spectra/useSpectrumOutput.ts) 处理输出。
-- API：[`api/spectrum_viewer.py`](../../app/backend/api/spectrum_viewer.py)；`/api/v1/spectra`
-- 请求模型：[`schemas/spectrum_viewer.py`](../../app/backend/schemas/spectrum_viewer.py)。
-- 前端：`pages/spectra/SpectrumViewerPage.tsx`（相对于 frontend/src/）。
-- 测试：[`tests/test_s10_spectrum_viewer.py`](../../app/tests/test_s10_spectrum_viewer.py)
+- **模块负责**：
+  - 跨源目录索引与逻辑文件分组（`/api/v1/spectra/records`、`/api/v1/spectra/files`），支持关键词、来源类型、转角与 `scope=evaporation` 筛选。
+  - 统一的只读谱图读取与 `raw:` 2–8 条多曲线叠加（`overlay()`，列式 `ccd_columns` 返回）。
+  - 曝光区间重算、旧版 2.0.2 单精度积分强度口径（`intensity_mode=legacy_2_0_2`）、单点/全 CCD 原始燃烧与空白积分明细（`point_details()`）。
+  - 只读峰值校线（`calibrate()`）、只读参考含量估算（`concentrations()`）与打开 CMT 大文件时的首条预览（`first_band_preview()`）。
+  - 严格对齐“当前可见范围”的 CSV 导出、可见区域 PDF 与 CCD 物理比例（`fit_long` / `fit_short` / `ccd_10x`）及灰度/峰形图层打印。
+  - 逻辑文件维度的样号录入（带 `revision` 乐观并发校验）。
+- **模块不负责**：
+  - 不修改任何已提交的原始 BLOB、平均曲线或历史分析结果矩阵。
+  - 不执行设备控制或采集状态机推进；摄谱与色散采集分别由 `acquisition`、`dispersion` 拥有。
+- **权限与路由**：前缀 `/api/v1/spectra`，权限 `spectra.read`、`spectra.export`（保存样号额外要求 `samples.write`，打印临时采集曝光区间额外要求 `acquisition.read`）。审计动作：`spectrum.view`、`spectrum.export`、`spectrum.print`、`spectrum.sample_numbers.save`。
 
-## 3. 统一记录标识
+## 2. 代码入口总览
 
-`_record_id(kind, identifier)` 把来源类型和数据库 ID 编入一个外部标识。调用者必须把它当作不透明字符串，不应自行拆接数字 ID。
+| 层级 | 文件 | 核心职责 |
+| --- | --- | --- |
+| 模块清单 | [`modules/manifest.py`](../../app/backend/modules/manifest.py) | 定义 `SPECTRUM_VIEWER_MANIFEST`、权限、审计动作与 `/spectra` 导航项 |
+| API 路由 | [`api/spectrum_viewer.py`](../../app/backend/api/spectrum_viewer.py) | 暴露目录、详情、叠加、校线、含量预览、明细复制/打印、CSV 与 PDF 端点，执行权限校验、列式打包 `_pack_columns` 与审计写入 |
+| 输出响应 | [`api/spectrum_output.py`](../../app/backend/api/spectrum_output.py) | `spectrum_print_response()` 将 `pdf` / `queued` / `cancelled` / `printer_not_found` 映射为统一 HTTP 状态码 |
+| 请求契约 | [`schemas/spectrum_viewer.py`](../../app/backend/schemas/spectrum_viewer.py) | 校线、打印、样号保存请求模型 |
+| 应用入口 | [`modules/spectrum_viewer.py`](../../app/backend/modules/spectrum_viewer.py) | `SpectrumViewerService` 门面：协调目录、记录、解释、CSV 导出与 PDF/CCD 打印参数校验 |
+| 目录与样号 | [`modules/spectra/catalog.py`](../../app/backend/modules/spectra/catalog.py) | `SpectrumCatalog` 跨源 `UNION ALL` 分页、逻辑文件聚合 `files()` 及带修订哈希的 `sample_numbers()` / `save_sample_numbers()` |
+| 记录读取 | [`modules/spectra/records.py`](../../app/backend/modules/spectra/records.py) | `SpectrumRecords` 分发 `raw:` / `result:` / `sample:` / `dispersion:` 读取，执行布局相容检查 `checked_legacy_locator()` 与原始积分溯源 `point_details()` |
+| 二进制解码 | [`modules/spectra/decoding.py`](../../app/backend/modules/spectra/decoding.py) | 无 DB 依赖的 `decode_raw()` 与 `decode_result_matrix()`，校验字节序、形状、SHA-256 与坏帧 |
+| 校线与含量 | [`modules/spectra/interpretation.py`](../../app/backend/modules/spectra/interpretation.py) | `SpectrumInterpretation` 实现只读峰值校线 `calibrate()` 与参考含量预览 `concentrations()` |
+| 标识与错误 | [`modules/spectra/values.py`](../../app/backend/modules/spectra/values.py) | `SpectrumViewerError`、`parse_record_id()` 与剪贴板格式化 `point_details_text()` |
+| 峰位算法 | [`modules/spectrum_calibration.py`](../../app/backend/modules/spectrum_calibration.py) | `LegacyLineLocator`、`find_peak()`、`locate_peaks()`、`correct_workbench_positions()` 等共享只读定位逻辑 |
+| 旧版观察口径 | [`modules/spectrum_observation.py`](../../app/backend/modules/spectrum_observation.py) | `ExposureFrames` 与 `legacy_exposure_source()` 按 Delphi `Single` 精度与单 `ErrIndex` 相邻修复规则计算均值与积分强度 |
+| PDF 渲染 | [`modules/spectrum_pdf.py`](../../app/backend/modules/spectrum_pdf.py) | `render_spectrum_pdf()`、`render_point_details_pdf()` 负责中文字体加载、峰形/灰度图层绘制与物理宽度越界检查 |
+| 前端主页面 | [`SpectrumViewerPage.tsx`](../../app/frontend/src/pages/spectra/SpectrumViewerPage.tsx) | 持有工作区作用域、打开流程、光标/锁定点、校线结果、对话框与快捷键状态 |
+| 前端状态与请求 | [`spectrumSelection.ts`](../../app/frontend/src/pages/spectra/spectrumSelection.ts)、[`useSpectrumDetails.ts`](../../app/frontend/src/pages/spectra/useSpectrumDetails.ts)、[`useSpectrumOutput.ts`](../../app/frontend/src/pages/spectra/useSpectrumOutput.ts) | 分别维护选择/叠加 reducer、带缓存与口径投射的详情加载、CSV/PDF 导出防重入 |
+| 前端列表与工具栏 | [`SpectrumRecordList.tsx`](../../app/frontend/src/pages/spectra/SpectrumRecordList.tsx)、[`SpectrumViewToolbar.tsx`](../../app/frontend/src/pages/spectra/SpectrumViewToolbar.tsx) | 渲染来源记录列表、选择/叠加操作与视图工具栏 |
+| CMT 首条预览 | [`cmtOpening.ts`](../../app/frontend/src/api/cmtOpening.ts)、[`CmtOpeningPreview.tsx`](../../app/frontend/src/pages/spectra/CmtOpeningPreview.tsx) | 解析 `application/x-ndjson` 流式事件（`header` / `preview` / `opened` / `error`），在完整文件落库前仅展示首条只读预览 |
 
-`list()` 根据 `kind`、数量上限和可选角度筛选两类来源，返回统一摘要；`get()` 再根据记录标识进入正确来源分支。
+## 3. 核心对象与数据表
 
-## 4. 曲线读取
+- **不透明记录标识 `record_id`**：由 `parse_record_id()` 严格解析为 `kind:id`，`kind` 仅允许 `raw`、`result`、`sample`、`dispersion`（`id > 0`），前端与调用方不得自行拼接或推断数字主键。
+- **跨源目录排序与来源表**：
+  - `raw:<id>`（rank 0）：`spectrum_bands`（迁入 `cdt` / `cmt` / `edt` / `wdt`），`details_json` 携带 `angle_deg`、`ignition_json`、`bad_frame_indices_json`。
+  - `result:<id>`（rank 1）：`result_matrices`（迁入 `pdt` / `dat`），按 `line` 解码单条分析谱线结果。
+  - `sample:<id>`（rank 2）：本机 `acquisition` 样品记录索引（`AcquisitionService.spectrum_index_sql()`），支持多转角 `turn_bands` 与 `full_interval` / `averaged` 存储模式。
+  - `dispersion:<id>`（rank 3）：本机 `dispersion` 已完成任务索引（`DispersionService.spectrum_index_sql()`），多转角按 `capture_turn.group` 聚合。
+- **样号覆盖表**：`spectrum_viewer_sample_numbers`（以及 `acquisition` 侧采集样号）。`sample_numbers(group)` 返回基于当前列表计算的 SHA-256 `revision`；`save_sample_numbers()` 在 `BEGIN IMMEDIATE` 事务内校验 `revision` 一致性，仅允许 `raw:`（`cdt`/`cmt`）、`task:`、`prepared:`、`session:` 分组，单批上限 1000 条。
+- **异常对象**：`SpectrumViewerError(code, message, status_code, details)`，通过 `translate_errors` 原样透传稳定错误码（如 `spectrum_ccd_invalid`、`spectrum_exposure_invalid`、`spectrum_frame_integrity_failed`、`spectrum_overlay_incompatible`、`spectrum_print_physical_size_exceeds_page`）。
 
-`_raw()` 是核心：
+## 4. 主流程与关键机制
 
-1. 读取波段布局、CCD 索引和点数。
-2. 校验请求的 CCD 与横坐标窗口。
-3. 从平均点或原始帧产生曲线。
-4. 根据步长和波长系数生成像素坐标或波长坐标。
-5. 返回多曲线、元数据和可见范围。
+```text
+前端请求 (/api/v1/spectra/*)
+   │
+   ├─ 目录列表 ──► SpectrumCatalog._catalog_rows() [page_ids 窄查询 + 4 源 UNION ALL]
+   │
+   ├─ 单条/叠加 ──► SpectrumRecords.get() / overlay()
+   │                   ├─ raw:       SpectrumSources.trace() ─► decode_raw() (+ legacy_exposure_source)
+   │                   ├─ result:    ResultSources.get()     ─► decode_result_matrix()
+   │                   ├─ sample:    AcquisitionService.spectrum_snapshot()
+   │                   └─ dispersion: DispersionService.spectrum_snapshot()
+   │
+   ├─ 校线/含量 ──► SpectrumInterpretation.calibrate() / concentrations()
+   │                   └─ checked_legacy_locator() + LegacyLineLocator (严格校验 CCD/色散相容性)
+   │
+   └─ 导出/打印 ──► export_csv() / render_visible_pdf() ─► render_curves_pdf()
+                       └─ spectrum_pdf.render_spectrum_pdf() ─► spectrum_print_response()
+```
 
-调用方可以只请求视窗内的数据，避免前端每次都搬运全部原始帧。坐标系切换时，筛选和导出必须使用同一组已解析坐标，不能在前后端各算一遍不同结果。
+1. **窄分页与大记录保护**：`SpectrumCatalog._catalog_rows()` 在分页查询时先仅取 `sort_id / kind / rank` 组成 `WITH page_ids AS (...)`，避免扫过全时谱带的大体积 `details_json` 溢出页；当按 `raw:` 文件组拉取超过 200 条记录时，仅在只读连接上临时开启 `PRAGMA mmap_size`。
+2. **列式传输与坐标一致**：`/overlay` 与带 `point_columns=true` 的 `raw:` 摘要通过 `_pack_columns()` 打包为 `ccd_columns`（`steps` / `wavelengths_nm` / `values`），保留原始 `null` 波长不伪造插值。前端 `projectReference()` 仅在手动偏移参考线时基于服务端原始响应重新投影波长，不改强度值。
+3. **旧版积分口径与坏帧修复**：当 `intensity_mode=legacy_2_0_2` 时，`legacy_exposure_source()` 校验小端字节序、BLOB 长度与 SHA-256，对旧版单 `ErrIndex` 坏帧按相邻积分插值修复，暗电流扣除后按 Delphi `Single` 截断并应用 `LOW_AVERAGE` 下限。
+4. **CMT 打开流式预览**：打开旧 CMT 文件时，[`readCmtOpen()`](../../app/frontend/src/api/cmtOpening.ts) 逐行读取 `application/x-ndjson`；`preview` 事件仅驱动 [`CmtOpeningPreview`](../../app/frontend/src/pages/spectra/CmtOpeningPreview.tsx) 显示首条探测器曲线，绝不替代 `opened` 事件（含 `run_id`、`source_sha256`、`record_ids`）确认落库完成。
+5. **导出与打印同源模型**：`export_csv()` 与 `render_visible_pdf()` 均以 `verify_source=True` 重新读取服务端数据并按当前可见 X/Y 范围过滤。CCD 物理十倍比例（`ccd_10x`）校验所有叠加曲线拥有一致的 `point_width_um > 0`，按 `(visible_x_max - visible_x_min + 1) * point_width_um * 10 / 1000` 计算纸面毫米宽度，超纸宽直接返回 422。
 
-## 5. 导出与打印
+## 5. 关键约束与避坑点
 
-`export_csv()` 导出当前可见范围，而非数据库中的完整隐藏数据。`render_visible_pdf()` 使用同一可见模型绘制 PDF，并通过 `_spectrum_pdf_font()` 选择可显示中文的字体。
+- **不能跳过 BLOB 校验**：即使迁移阶段已校验过，查看、导出 CSV、打印 PDF 和 `point_details()` 仍会重新校验长度、字节序、SHA-256 和坏帧标记；不要为了“提速”删掉 `verify_source=True`。
+- **叠加来源必须坐标可比**：`overlay()` 仅接受 2–8 条 `raw:` 记录；`render_visible_pdf()` 发现叠加曲线 `coordinate_system` 不一致会直接抛 `spectrum_overlay_incompatible`，禁止把 `result:` 索引与 `raw:` 波长混画。
+- **灰度与物理比例仅支持原始谱**：`grayscale` 图层、`print_scope=ccd` 与 `print_scale=ccd_10x` 对 `result:` 记录一律拒绝（`spectrum_raw_required`）。
+- **预览不等于已保存**：`first_band_preview()` 不带持久化 ID，也不做方法校正；前端 `readCmtOpen()` 遇到流中断或超时（300 s）必须提示刷新核对，不得假定导入成功。
+- **方法切换与样号并发**：校线传入 `method_version_id` 与当前方法不一致时会返回 409 `spectrum_calibration_method_changed`；保存样号时 `revision` 过期返回 409 `spectrum_numbering_changed`。
 
-因此，修复图表范围问题时应同时检查页面显示、CSV 和 PDF；三者应共享“当前选择、当前曲线、当前坐标窗口”的语义。
+## 6. 推荐阅读顺序与修改自检
 
-## 6. 错误边界
+- **阅读顺序**：[`parse_record_id()`](../../app/backend/modules/spectra/values.py) → [`SpectrumCatalog._catalog_rows()`](../../app/backend/modules/spectra/catalog.py) → [`SpectrumRecords.get()`](../../app/backend/modules/spectra/records.py) → [`decode_raw()`](../../app/backend/modules/spectra/decoding.py) → [`legacy_exposure_source()`](../../app/backend/modules/spectrum_observation.py) → [`SpectrumInterpretation.calibrate()`](../../app/backend/modules/spectra/interpretation.py) → [`render_visible_pdf()`](../../app/backend/modules/spectrum_viewer.py) → [`render_spectrum_pdf()`](../../app/backend/modules/spectrum_pdf.py) → [`SpectrumViewerPage.tsx`](../../app/frontend/src/pages/spectra/SpectrumViewerPage.tsx)。
+- **修改自检**：
+  - [ ] 四类来源（`raw:` / `result:` / `sample:` / `dispersion:`）的摘要、详情与错误码语义是否保持一致？
+  - [ ] 可见范围筛选、CSV 导出、PDF 打印是否共享同一坐标轴与 `reference_shift` 语义？
+  - [ ] 叠加记录是否校验 `coordinate_system` 一致性且上限为 8 条？
+  - [ ] 原始帧损坏、哈希不符或 `point_width_um` 缺失时是否明确返回 409/422？
+  - [ ] `sample_numbers` 保存是否维持 `revision` 校验与审计记录？
+- **最小验证命令**：`pytest app/tests/test_s10_spectrum_viewer.py`（在 `E:\地质局` 根目录执行；涉及前端交互时补跑前端构建与类型检查）。
 
-`SpectrumViewerError` 携带稳定错误码、状态码和明细。常见失败包括记录不存在、CCD 不存在、范围非法、BLOB 点数不匹配和请求格式不支持。
-
-本模块读取迁移数据时仍会做结构检查，不能因为迁移阶段已经校验过就直接信任数据库 BLOB。
-
-## 7. 推荐阅读顺序
-
-`_record_id()` → `list()` → `get()` → `_raw()` → `_wave()` → `export_csv()` → `render_visible_pdf()` → 前端 `SpectrumPlot`。
-
-## 8. 修改检查
-
-- 两类来源是否保持同一响应语义而不丢失各自元数据。
-- CCD、角度、像素/波长范围筛选是否一致。
-- 平均曲线与原始帧是否清楚区分。
-- CSV、PDF 是否只包含当前可见范围。
-- 损坏 BLOB 和无效系数是否产生明确错误。
-- 运行 S10 后端测试和前端构建。
-
-
-## 实现分工
-
-谱图服务继续负责来源选择、坐标兼容、区间和可见范围验证。`spectrum_pdf.py::render_spectrum_pdf` 接收选好的曲线、坐标范围和显示信息，只负责字体、绘制、分页及字节输出。前端 `SpectrumViewerPage` 统一持有选择、加载代次和视图状态；`SpectrumQueryToolbar.tsx`、`SpectrumRecordList.tsx`、`SpectrumViewToolbar.tsx` 分别呈现查询、来源列表和视图操作，继续使用现有 `SpectrumPlot`。
-
-## 当前观察和输出操作（2026-10-16）
-
-`SpectrumViewToolbar.tsx`、`SpectrumPlot.tsx` 与 `SpectrumPointDetails.tsx` 提供以下入口：多样叠加的同点强度表、任意点全部燃烧/空白原始积分明细及复制/PDF、输入 `CCD,点号` 跨CCD定位、左右逐点和上下缩放。界面点号从1开始。
-
-CCD打印可选灰度/峰形图层及宽边、窄边、十倍CCD比例；至少选择一个图层，十倍比例需校验纸张可容纳。可见区域PDF与CCD比例打印分别使用各自模型，不能混用范围和比例。明细复制/输出执行权限及审计，损坏帧拒绝读取；观察不回写历史分析结果。证据与实体打印边界见 [十项实施清单第3、4、8、9项](../acceptance-reports/S24/artifacts/2026-10-16-legacy-ten-completion/实施清单.md)。
+← 上一篇：[08 旧结果迁移](08_旧结果迁移_result-migration.md) | [返回代码导读索引](README.md) | [项目阅读指南](项目阅读指南.md) | 下一篇：[10 设备配置与模拟器](10_设备配置与模拟器_devices.md) →

@@ -1,81 +1,118 @@
 # 身份与审计模块导读（`auth`）
 
-## 1. 模块定位
+> `auth` 负责首次管理员初始化、本地账户与角色管理、Argon2id 密码校验、进程内 Bearer 会话以及不可编辑的审计事件查询。它不提供联网身份、第三方登录或持久化刷新令牌。
 
-`auth` 负责首次管理员、本地账户、Argon2id 密码、进程内会话、角色权限和不可编辑审计查询。它不提供联网身份、第三方登录或持久化刷新令牌。
+| 维度 | 内容 |
+| --- | --- |
+| **清单键** | `auth`（定义于 [`AUTH_MANIFEST`](../../app/backend/modules/manifest.py#L133-L159)） |
+| **对应步骤** | 首次初始化、本地登录、用户与角色授权（`system.users`）、审计查询（`system.audit`） |
+| **后端入口** | [`auth.py`](../../app/backend/auth.py)、[`audit.py`](../../app/backend/audit.py)、[`api/dependencies.py`](../../app/backend/api/dependencies.py)、[`api/auth.py`](../../app/backend/api/auth.py) |
+| **前端入口** | [`AuthForm.tsx`](../../app/frontend/src/pages/auth/AuthForm.tsx)、[`UsersPage.tsx`](../../app/frontend/src/pages/auth/UsersPage.tsx)、[`AuditPage.tsx`](../../app/frontend/src/pages/auth/AuditPage.tsx) |
+| **核心数据表** | `users`、`roles`、`permissions`、`user_roles`、`role_permissions`、`audit_events`、`app_metadata` |
+| **核心验证测试** | [`test_auth.py`](../../app/tests/test_auth.py)、[`test_api.py`](../../app/tests/test_api.py)、[`test_architecture.py`](../../app/tests/test_architecture.py) |
 
-清单为 `AUTH_MANIFEST`，主要权限包括 `users.read/write`、`roles.write`、`audit.read`。
+---
 
-## 2. 代码入口
+## 1. 模块定位与边界
 
-- 核心服务：[`backend/auth.py`](../../app/backend/auth.py)
-- 请求认证和权限依赖：[`backend/api/dependencies.py`](../../app/backend/api/dependencies.py)，从当前 `app.state.runtime` 获取认证服务，不再导入 main 的全局对象。
-- API：[`api/auth.py`](../../app/backend/api/auth.py) 中的 `/api/v1/auth/*`、`/api/v1/users`、`/api/v1/roles`、`/api/v1/audit`
-- 数据模型：[`schemas/auth.py`](../../app/backend/schemas/auth.py) 中的登录、用户和角色模型
-- 用户/角色事务与审计：`AuthService.create_user/update_user/create_role/update_role`；HTTP 状态转换只在 API 层执行。
-- 前端：`pages/auth/AuthForm.tsx、UsersPage.tsx、AuditPage.tsx`（相对于 frontend/src/）。
-- 测试：[`tests/test_auth.py`](../../app/tests/test_auth.py)
+- **主要职责**：
+  - 首次启动在无用户时创建首个 `system_administrator` 账户（无默认密码）。
+  - 使用 Argon2id 保存密码哈希，并通过内存字典管理 8 小时有效期的会话令牌。
+  - 维护四个内置角色与自定义角色的权限矩阵，在启动或升级后同步内置角色权限。
+  - 提供只读审计查询接口 `/api/v1/audit` 与公共事务内审计写入辅助函数 `audit.record_event()`。
+- **权限与审计动作**（见 [`AUTH_MANIFEST`](../../app/backend/modules/manifest.py#L142-L150)）：
+  - 权限：`users.read`、`users.write`、`roles.write`、`audit.read`。
+  - 审计动作：`bootstrap`、`login`、`user.create`、`user.permission.change`、`role.permission.change`、`role.permission.migrate`。
+- **明确边界**：
+  - 桌面进程密钥（`x-geospectrum-process-key`）是进程通信边界，不是用户会话。
+  - 审计表没有编辑或删除 API；业务模块必须在自己的写事务内调用审计写入。
 
-## 3. 密码与会话
+## 2. 代码入口总览
 
-`PASSWORD_HASHER` 固定使用 Argon2id。`hash_password()` 拒绝少于 8 个字符的密码；`verify_password()` 对无效哈希和类型错误统一返回失败，避免把解析异常暴露给登录端。
+| 层级 | 文件 | 核心职责 |
+| --- | --- | --- |
+| 核心服务 | [`app/backend/auth.py`](../../app/backend/auth.py) | `PASSWORD_HASHER`、`BUILTIN_ROLES`、`Session`、`AuthError`、`AuthService`（bootstrap/login/sync/users/roles/audit） |
+| 审计辅助 | [`app/backend/audit.py`](../../app/backend/audit.py) | `existing_actor_id()`、`record_event()` 供业务模块在既有写事务中写入 `audit_events` |
+| 权限依赖 | [`app/backend/api/dependencies.py`](../../app/backend/api/dependencies.py) | `get_runtime()`、`require_session()`、`require_permission()` |
+| API 路由 | [`app/backend/api/auth.py`](../../app/backend/api/auth.py) | `/api/v1/auth/*`、`/api/v1/users`、`/api/v1/roles`、`/api/v1/audit`，并将 `AuthError` 转为 HTTP 状态码 |
+| 请求模型 | [`app/backend/schemas/auth.py`](../../app/backend/schemas/auth.py) | `BootstrapRequest`、`LoginRequest`、`UserCreate`、`UserUpdate`、`RoleCreate`、`RoleUpdate` |
+| 模块清单 | [`app/backend/modules/manifest.py`](../../app/backend/modules/manifest.py) | `AUTH_MANIFEST` 声明权限、审计动作与 `system.users`/`system.audit` 导航 |
+| 前端登录/初始化 | [`app/frontend/src/pages/auth/AuthForm.tsx`](../../app/frontend/src/pages/auth/AuthForm.tsx) | 处理首次管理员初始化与本机账户登录表单 |
+| 前端用户与角色 | [`app/frontend/src/pages/auth/UsersPage.tsx`](../../app/frontend/src/pages/auth/UsersPage.tsx) | 账户列表、创建/启停用户、查看内置/自定义角色权限明细及基于模板创建自定义角色 |
+| 前端审计页 | [`app/frontend/src/pages/auth/AuditPage.tsx`](../../app/frontend/src/pages/auth/AuditPage.tsx) | 只读展示最近审计变更记录（时间、操作者、中文动作名与目标） |
+| 自动化测试 | [`app/tests/test_auth.py`](../../app/tests/test_auth.py) / [`app/tests/test_api.py`](../../app/tests/test_api.py) / [`app/tests/test_architecture.py`](../../app/tests/test_architecture.py) | 覆盖初始化、登录、会话吊销、内置角色同步、管理员保留约束与审计权限 |
 
-`AuthService.sessions` 是进程内字典：
+## 3. 核心对象与数据表
 
-- 登录成功生成随机令牌。
-- `Session` 保存用户 ID、用户名、角色、权限和过期时间。
-- 服务重启后所有会话失效。
-- Tauri 不需要把长期令牌写入磁盘。
+### 密码、会话与内置角色
 
-进程密钥是桌面进程边界，不是用户会话；二者不要混淆。
+- **`PASSWORD_HASHER`**：Argon2id（`time_cost=3`、`memory_cost=65536`、`parallelism=2`、`hash_len=32`、`salt_len=16`）。`hash_password()` 拒绝少于 8 个字符的密码；`verify_password()` 捕获解析异常统一返回 `False`。
+- **`Session`**：不可变 dataclass，包含 `user_id`、`username`、`roles`、`permissions`（`frozenset`）、`expires_at`（登录后 +8 小时）。存储在 `AuthService.sessions` 内存字典中，服务重启后全部失效。
+- **`BUILTIN_ROLES`**：
+  - `system_administrator`：全部一方模块权限（含账户、角色、设置、维护、激活与远程支持）。
+  - `method_administrator`：方法、谱线、旧方法迁移、色散校准及只读查看。
+  - `analyst`：样品、谱图、摄谱、分析、质控、后处理与报告。
+  - `read_only_auditor`：审计读取、结果/谱图/报告/维护只读及导出权限（不含 `maintenance.write`）。
 
-## 4. 首次管理员
+### 核心数据表
 
-`is_bootstrapped()` 以是否存在用户判断初始化状态。`bootstrap()` 必须在尚无用户时执行，并在一个事务内：
+- `users`：用户名、Argon2id 哈希、启用状态 `enabled`、时间戳。
+- `roles`、`permissions`：角色与权限字典。
+- `user_roles`、`role_permissions`：多对多关联表。
+- `audit_events`：`actor_user_id`、`action`、`target_type`、`target_id`、`details_json`、`created_at`。
+- `app_metadata`：保存 `builtin_roles_sha256` 指纹以加速启动期角色同步检查。
 
-1. 建立内置角色和权限。
-2. 创建首个管理员。
-3. 分配系统管理员角色。
-4. 写入 bootstrap 审计。
+## 4. 主流程与关键机制
 
-项目没有默认管理员密码。
+```text
+首次启动 -> GET /api/v1/auth/status (bootstrapped=false)
+         -> POST /api/v1/auth/bootstrap -> 单事务创建首个用户 + 全部内置角色/权限 + user_roles + audit('bootstrap') + 指纹
 
-## 5. 内置角色同步
+日常运行 -> POST /api/v1/auth/login -> 校验 enabled 与 Argon2id -> 生成 token_urlsafe(32) 写入内存 sessions -> audit('login')
+         -> 业务请求 Header: Authorization: Bearer <token>
+         -> api/dependencies.py: require_session() -> require_permission(key) -> 401 / 403 / 放行
 
-`BUILTIN_ROLES` 定义四个系统角色：
+权限变更 -> PATCH /api/v1/users/{id} 或 PATCH /api/v1/roles/{id}
+         -> 事务内 _require_manager() 确保至少保留 1 个启用且同时拥有 users.write 与 roles.write 的账户
+         -> 提交后 _revoke_users() 立即移除受影响用户的内存会话
+         -> API 层调用 runtime.support_diagnostics.active_session() 触发远程诊断联动失效
+```
 
-- `system_administrator`
-- `method_administrator`
-- `analyst`
-- `read_only_auditor`
+### 关键机制说明
 
-`synchronize_builtin_permissions()` 使持久化的内置角色与代码矩阵完全一致，并记录权限增删。测试构建扩展权限只自动加入系统管理员。
+1. **内置角色同步（`synchronize_builtin_permissions()`）**：对比 `app_metadata.builtin_roles_sha256` 指纹和实际 `role_permissions` 集合；仅当存在差异时才在 `BEGIN IMMEDIATE` 事务内增删内置角色授权并记录 `role.permission.migrate` 审计，自定义角色授权不受影响。
+2. **管理员保护（`_require_manager()`）**：停用用户或修改用户/角色权限时，若变更后系统中不再存在启用且同时具备 `users.write` 与 `roles.write` 的账户，直接抛出 `AuthError(409)` 并回滚事务。
+3. **会话即时吊销**：`update_user()` 与 `update_role()` 在事务提交后立即调用 `_revoke_users()` 清除受影响用户的会话；`logout()`、`update_user()`、`update_role()` 在 API 层还会检查并关闭已失权的远程诊断会话。
+4. **禁止修改内置角色**：`update_role()` 拒绝修改四个内置角色的描述或权限集合（返回 `422`）。
 
-内置角色的权限变化是兼容与安全变更，不能只改前端入口。
+## 5. 关键约束与避坑点
 
-## 6. 权限依赖
+- **前端布尔值不是安全边界**：`UsersPage.tsx` 中的 `canWriteUsers` / `canWriteRoles` 仅控制按钮显隐；所有强制授权必须通过路由上的 `require_permission()` 完成。
+- **HTTP 错误只在 API 层转换**：`AuthService` 抛出 `AuthError`（含 `status_code` 和 `detail`），不要在服务层直接导入或抛出 `HTTPException`。
+- **禁止禁用自己**：`update_user()` 拒绝 `payload.enabled is False` 且 `user_id == actor_user_id`（返回 `422`）。
+- **无默认密码与无磁盘令牌**：不要在代码、测试固件说明或初始化文档中假设存在默认管理员口令；Tauri 客户端不得把 Bearer 会话令牌写入磁盘。
+- **业务审计事务一致性**：其他模块写审计时应复用 [`audit.py`](../../app/backend/audit.py) 的 `record_event(db, ...)`，确保审计与业务状态同提交、同回滚。
 
-`require_session()` 解析 Bearer 令牌并检查过期时间。`require_permission(key)` 在此基础上检查权限；路由用依赖注入声明安全边界。
+## 6. 推荐阅读顺序与修改自检
 
-前端的 `canWrite` 等布尔值只决定控件是否显示或禁用，后端权限依赖才是强制边界。
+### 推荐阅读顺序
 
-## 7. 数据表
+`BUILTIN_ROLES` → `Session` → `synchronize_builtin_permissions()` → `bootstrap()` → `login()` → `get_session()` → `_require_manager()` / `_revoke_users()` → `api/dependencies.py` → `api/auth.py` → `audit.py` → `AuthForm.tsx` / `UsersPage.tsx` / `AuditPage.tsx`。
 
-- `users`：用户名、密码哈希和启用状态。
-- `roles`、`permissions`：角色及权限字典。
-- `user_roles`、`role_permissions`：多对多关联。
-- `audit_events`：操作者、动作、目标、详情和时间。
+### 修改自检清单
 
-审计事件没有编辑和删除 API。业务模块应在写事务中同时记录业务变更和审计。
+- [ ] 密码、令牌及 `Authorization` 头是否绝不进入日志或 `audit_events`。
+- [ ] 新增权限键是否同步注册到所属模块的 `ModuleManifest.permissions` 与必要的 `BUILTIN_ROLES`。
+- [ ] 修改 `BUILTIN_ROLES` 后是否验证 `synchronize_builtin_permissions()` 能平滑迁移并记录审计。
+- [ ] 禁用用户或修改角色后，旧会话与关联的远程诊断会话是否均立即失效。
+- [ ] 新增审计动作是否同步补充 `AuditPage.tsx` 的中文 `actions` 映射。
 
-## 8. 推荐阅读顺序
+最小验证命令（在 `app/` 目录下执行）：
 
-`BUILTIN_ROLES` → `Session` → `synchronize_builtin_permissions()` → `bootstrap()` → `login()` → `get_session()` → `api/dependencies.py` 的 `require_session()/require_permission()` → `api/auth.py` 路由 → `AuthService` 用户/角色事务。
+```powershell
+pytest tests/test_auth.py tests/test_api.py tests/test_architecture.py
+```
 
-## 9. 修改检查
+---
 
-- 密码和令牌不能进入日志或审计详情。
-- 禁用用户后旧会话是否立即失效，应以当前实现和测试为准核对。
-- 新写权限是否加入正确模块清单和角色。
-- 自定义角色不能覆盖内置角色的锁定含义。
-- 运行 `test_auth.py`、`test_api.py`、`test_architecture.py`。
+← 上一篇：[02 关于与诊断](02_关于与诊断_about-diagnostics.md) | [返回代码导读索引](README.md) | [项目阅读指南](项目阅读指南.md) | 下一篇：[04 方法谱线与打印](04_方法谱线与打印_methods.md) →

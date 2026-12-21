@@ -6,7 +6,7 @@ from ...db import utc_now
 from ..wavelength import ccd_left_step, wavelength_or_none
 from .codec import _pack_uint16, _unpack_uint16, _unpack_float32, average_points
 from .monitoring_repository import attempt_key, get_monitoring_state, monitoring_config
-from .values import AcquisitionError, _json
+from .values import COMPENSATED, AcquisitionError, _json
 
 
 def context(db, task_id):
@@ -21,14 +21,67 @@ def runtime(db, task_id, **changes):
         db.execute('UPDATE acquisition_turn_tasks SET runtime_json=? WHERE task_id=?', (_json(state), task_id))
 
 
+def _read_plan(db, sample_id, task_id):
+    """D05 stores one band per CCD and the confirmed angles in the task evidence."""
+    config, _ = context(db, task_id)
+    if config:
+        return config
+    task = db.execute(
+        "SELECT method_version_id, simulator_json FROM acquisition_tasks WHERE id=? "
+        "AND json_extract(simulator_json, '$.source_kind')='confirmed_hardware_turn'", (task_id,),
+    ).fetchone()
+    if task is None:
+        return None
+    from ..methods import MethodDomainError, MethodService
+
+    try:
+        plan = MethodService.sample_plan(db, task['method_version_id'])
+    except MethodDomainError as exc:
+        raise AcquisitionError(exc.code, exc.message, details=exc.details) from exc
+    source = json.loads(task['simulator_json'])
+    confirmed = source.get('confirmed_exposures') or []
+    hashes = {band['ccd_index']: band['mean_sha256'] for band in db.execute(
+        'SELECT ccd_index,mean_sha256 FROM acquisition_sample_bands WHERE sample_id=?', (sample_id,)
+    )}
+    error = AcquisitionError('analysis_sample_turn_incomplete', '已确认转角的角度、方法或谱带证据不一致',
+                             details={'sample_id': sample_id})
+    if (source.get('method_content_sha256') != plan['method_content_sha256']
+            or not isinstance(confirmed, list) or not hashes or len(confirmed) != len(hashes)):
+        raise error
+    assignments = {}
+    for exposure in confirmed:
+        if not isinstance(exposure, dict):
+            raise error
+        ccd = exposure.get('ccd_index')
+        if (not isinstance(ccd, int) or ccd in assignments or ccd not in hashes
+                or exposure.get('mean_sha256') != hashes[ccd]
+                or exposure.get('method_content_sha256') != plan['method_content_sha256']):
+            raise error
+        matches = [turn for turn in plan['plan'] if ccd in turn['ccd_indices']
+                   and turn['angle_deg'] == exposure.get('angle_deg')]
+        if len(matches) != 1:
+            raise error
+        assignments[ccd] = matches[0]
+    return {**plan, 'confirmed_by_ccd': assignments}
+
+
 def line_location(db, sample_id, line_id):
-    row = db.execute('SELECT task_id FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone()
-    config, _ = context(db, row['task_id']) if row else (None, None)
+    row = db.execute("""SELECT s.task_id, json_extract(t.excitation_condition_json, '$.capture_turn.multiple') AS single_of_multiple
+                        FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id WHERE s.id=?""",
+                     (sample_id,)).fetchone()
+    if row and row['single_of_multiple']:
+        # Independent evaporation tasks never contain the other physical angles.
+        # Their single-angle workbench uses CaptureObservation, not an analysis plan.
+        raise AcquisitionError('sample_line_turn_missing', '单角记录缺少完整转角谱带，请选择完整的样品摄谱记录')
+    config = _read_plan(db, sample_id, row['task_id']) if row else None
     if config:
         for turn in config['plan']:
             line = next((line for line in turn['lines'] if line['id'] == str(line_id)), None)
             if line:
-                return {**line, 'turn_index': turn['turn_index'], 'angle_deg': turn['angle_deg']}
+                if 'confirmed_by_ccd' in config and config['confirmed_by_ccd'].get(line['ccd_index']) != turn:
+                    raise AcquisitionError('sample_line_turn_missing', '谱线所在转角没有对应的已确认谱带')
+                return {**line, 'turn_index': turn['turn_index'], 'angle_deg': turn['angle_deg'],
+                        'dispersion_calibration_id': turn['dispersion_calibration_id']}
         raise AcquisitionError('sample_line_turn_missing', '任务方法中没有该谱线的有效转角关联')
     return None
 
@@ -46,8 +99,12 @@ def band_rows(db, sample_id, *, band_position=None):
         return [dict(row) for row in turns]
     rows = [dict(row) for row in db.execute(f'SELECT {native_columns} FROM acquisition_sample_bands WHERE sample_id=? ORDER BY ccd_index', params)]
     task = db.execute('SELECT task_id FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone()
-    config, _ = context(db, task['task_id']) if task else (None, None)
-    if config and not config['multiple']:
+    config = _read_plan(db, sample_id, task['task_id']) if task else None
+    if config and 'confirmed_by_ccd' in config:
+        for row in rows:
+            turn = config['confirmed_by_ccd'][row['ccd_index']]
+            row.update(turn_index=turn['turn_index'], angle_deg=turn['angle_deg'])
+    elif config and not config['multiple']:
         for row in rows:
             row.update(turn_index=0, angle_deg=config['plan'][0]['angle_deg'])
     return rows
@@ -68,7 +125,7 @@ def decoded_bands(db, sample_id, include_points=False, *, band_position=None):
                 row['mean_points'] = _unpack_float32(blob, row['points_count'])
         result.append(row)
     sample = db.execute('SELECT task_id FROM acquisition_samples WHERE id=?', (sample_id,)).fetchone()
-    config, _ = context(db, sample['task_id']) if sample else (None, None)
+    config = _read_plan(db, sample_id, sample['task_id']) if sample and include_points else None
     if config and include_points:
         for band in (band for band in result if 'mean_points' in band):
             turn = config['plan'][band['turn_index']]
@@ -175,6 +232,8 @@ def frames(db, task_id, repeat_index=None, phase=None, ccd_index=None, include_p
             row['points'] = _unpack_uint16(blob, row['points_count'])
         event = json.loads(row.pop('event_json'))
         row.update(json.loads(row.pop('metrics_json')))
+        if event.get('event_type') == 'frame_compensated':
+            row.update(damage_code=COMPENSATED, damage_message=event['message'])
         row.update(angle_deg=config['plan'][row['turn_index']]['angle_deg'], headers_json='[]', dtype='uint16',
                    endianness='little', raw_transfer_sha256=event.get('details', {}).get('sha256'),
                    raw_byte_length=event.get('details', {}).get('byte_length', 0))

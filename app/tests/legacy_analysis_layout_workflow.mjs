@@ -142,8 +142,8 @@ export async function checkLegacyAnalysisLayout(page,result,output){
  await checkAnalysisStripPan(plot)
  const versionsBefore=await call(page,`/api/v1/methods/${method.id}/versions`)
  for(const [label,count,key,scope] of [['校参考线',1,'F5','reference'],['校正谱线',before.lines.length,'F6','all']]){
-  const pending=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/spectra/0/calibration') &&
-   new URL(r.url()).searchParams.get('scope')===scope && r.request().method()==='GET')
+  const pending=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/spectra/0/calibration/preview') &&
+   new URL(r.url()).searchParams.get('scope')===scope && r.request().method()==='POST')
   await top.getByRole('button',{name:label,exact:true}).focus();await page.keyboard.press(key);assert.equal((await pending).status(),200)
   await page.waitForFunction(()=>!document.querySelector('[aria-label="校正谱线"]').disabled)
   await menu('校线结果');const dialog=page.getByRole('dialog',{name:label,exact:true});assert.equal(await dialog.locator('tbody tr').count(),count);await dialog.getByRole('button',{name:'关闭',exact:true}).click()

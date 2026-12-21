@@ -19,22 +19,62 @@
   color: var(--ui-muted);
   font-size: 12px;
 }
+:root .app-shell .workspace-page .status-surface .surface-heading {
+  flex-wrap: wrap;
+}
 :root .app-shell .workspace-page .status-surface h2 {
-  font-size: 22px;
+  font-size: clamp(22px, 1.8vw, 26px);
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
-:root .app-shell .workspace-page .ready-badge {
+:root .app-shell .workspace-page .workspace-status-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root .app-shell .workspace-page .protocol-neutral {
+  color: var(--ui-muted);
+  background: var(--ui-soft);
+  font-size: 12px;
+  font-weight: 600;
+  justify-self: end;
+  padding: 4px 7px;
+}
+:root .app-shell .workspace-page .workspace-status-badges > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
+  padding: 5px 10px;
+  border-radius: 20px;
+  font-variant-numeric: tabular-nums;
 }
 :root .app-shell .workspace-page .readiness-grid {
   margin-top: 20px;
-  gap: 12px;
+  gap: 1px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ui-border) 65%, var(--ui-soft));
 }
 :root .app-shell .workspace-page .readiness-item {
-  min-height: 70px;
+  min-height: 72px;
   border: 0;
+  border-radius: 0;
   background: var(--ui-soft);
-  padding: 12px;
+  padding: 12px 16px;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+:root .app-shell .workspace-page .readiness-icon {
+  width: 18px;
+  background: transparent;
+  color: var(--ui-muted);
+}
+:root .app-shell .workspace-page .check {
+  color: var(--ui-success);
+}
+:root .app-shell .workspace-page .pending-icon {
+  color: var(--ui-warning);
 }
 :root .app-shell .workspace-page .readiness-item strong {
   font-size: 13px;
@@ -45,10 +85,17 @@
   color: var(--ui-muted);
 }
 :root .app-shell .workspace-page .surface-note {
-  margin-top: 16px;
+  margin-top: 18px;
+  border: 0;
+  padding-top: 0;
+  align-items: flex-start;
   color: var(--ui-muted);
   font-size: 12px;
   line-height: 1.6;
+}
+:root .app-shell .workspace-page .surface-note svg {
+  margin-top: 2px;
+  color: var(--ui-accent);
 }
 :root .app-shell .workspace-page .workspace-diagnostics {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -57,24 +104,29 @@
 }
 :root .app-shell .workspace-page .stat-card {
   min-width: 0;
-  min-height: 100px;
-  gap: 8px;
-  padding: 14px 12px;
+  min-height: 96px;
+  padding: 12px 14px;
   border-color: var(--ui-border);
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
   box-shadow: none;
 }
-:root .app-shell .workspace-page .stat-icon {
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
+:root .app-shell .workspace-page .stat-card span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 :root .app-shell .workspace-page .stat-card strong {
-  font-size: 20px;
+  margin-top: 5px;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
   color: var(--ui-text);
 }
 :root .app-shell .workspace-page .stat-card :is(span, small) {
   font-size: 12px;
   color: var(--ui-muted);
+}
+:root .app-shell .workspace-page .stat-card span svg {
+  color: color-mix(in srgb, var(--ui-muted) 65%, var(--ui-accent));
 }
 :root .app-shell .workspace-page .quick-action {
   min-height: 74px;
@@ -100,41 +152,14 @@
   background: #1d3247;
   border: 1px solid #35506c;
 }
-:root[data-theme='dark'] .app-shell .workspace-page .quick-action:hover strong {
+:root .app-shell .workspace-page .quick-action:hover strong {
   color: var(--ui-accent);
 }
-:root[data-theme='dark'] .app-shell .workspace-page .readiness-item {
-  border: 1px solid #2b3e52;
+:root .app-shell .workspace-page .protocol-row > span:first-child {
+  color: var(--ui-text);
 }
-:root[data-theme='dark'] .app-shell .workspace-page :is(.readiness-icon.done, .stat-card.green .stat-icon) {
-  color: #75d2ae;
-  background: rgba(49, 130, 98, 0.18);
-  border: 1px solid rgba(117, 210, 174, 0.24);
-}
-:root[data-theme='dark'] .app-shell .workspace-page .readiness-icon.pending {
-  color: #9bb0c6;
-  background: rgba(130, 155, 180, 0.14);
-  border: 1px solid rgba(130, 155, 180, 0.22);
-}
-:root[data-theme='dark'] .app-shell .workspace-page .stat-card.blue .stat-icon {
-  color: #84b6ff;
-  background: rgba(59, 130, 246, 0.18);
-  border: 1px solid rgba(132, 182, 255, 0.24);
-}
-:root[data-theme='dark'] .app-shell .workspace-page .stat-card.amber .stat-icon {
-  color: #f0cc91;
-  background: rgba(217, 155, 67, 0.18);
-  border: 1px solid rgba(240, 204, 145, 0.24);
-}
-:root[data-theme='dark'] .app-shell .workspace-page .stat-card.violet .stat-icon {
-  color: #c2b3ff;
-  background: rgba(139, 118, 224, 0.18);
-  border: 1px solid rgba(194, 179, 255, 0.24);
-}
-:root[data-theme='dark'] .app-shell .workspace-page .stat-card.red .stat-icon {
-  color: #ffb4b0;
-  background: rgba(217, 104, 97, 0.18);
-  border: 1px solid rgba(255, 180, 176, 0.24);
+:root .app-shell .workspace-page .protocol-row > span:last-child {
+  border-radius: 5px;
 }
 :root .app-shell .workspace-page .protocol-row {
   min-height: 44px;
@@ -144,6 +169,12 @@
 :root .app-shell .workspace-page .protocol-row code {
   color: var(--ui-muted);
   font-size: 12px;
+}
+:root .app-shell .workspace-page .message-heading .count-badge {
+  border-radius: 5px;
+  background: var(--ui-selected);
+  color: var(--ui-accent);
+  font-variant-numeric: tabular-nums;
 }
 :root .app-shell .workspace-page .message-heading {
   flex-wrap: wrap;
@@ -155,6 +186,8 @@
   font-size: 12px;
 }
 :root .app-shell .workspace-page .message-toolbar {
+  border: 0;
+  border-radius: 5px;
   color: var(--ui-muted);
   background: var(--ui-soft);
   font-size: 12px;
@@ -214,6 +247,12 @@
   width: 66px;
   color: var(--ui-muted);
   font-variant-numeric: tabular-nums;
+}
+:root .app-shell .workspace-page .severity-label {
+  text-align: center;
+  padding: 3px 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
 }
 :root .app-shell .workspace-page .severity-label.success {
   color: var(--ui-success);

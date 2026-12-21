@@ -1,4 +1,4 @@
-import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useReducer, useState } from 'react'
+import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { api } from '../../api'
 import type { SpectrumSampleNumbers } from '../../api/spectrumViewer'
 import type { SpectrumViewerSnapshot } from '../../stores/workbenchStore'
@@ -31,6 +31,7 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
   const [busy, setBusy] = useState(false)
   const [fileNames, setFileNames] = useState<Record<string, string>>({})
   const [sampleNumbers, setSampleNumbers] = useState<SampleNumberMap>({})
+  const reopening = useRef<string | null>(null)
   const [selection, dispatch] = useReducer(spectrumSelection, initialSelection)
 
   const restoreFilters = useCallback(({ fileGroup, sourceKind, search, angleFilter }: SpectrumViewerSnapshot) => {
@@ -55,8 +56,14 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
       if (restoring?.missing) notify(restoring.record
         ? '原选中谱图记录已不存在，已切换至首条记录'
         : '原选中谱图记录已不存在，当前没有可查看的记录')
-      setResult({ ...catalog, query, isCurrent })
-      setSampleNumbers({})
+      setResult(previous => {
+        const unchanged = previous?.group === catalog.group
+          && JSON.stringify(previous.records) === JSON.stringify(records)
+        return { ...catalog, records: unchanged ? previous.records : records, query, isCurrent }
+      })
+      setSampleNumbers(current => Object.keys(current).length ? {} : current)
+      if (reopening.current === catalog.group) dispatch({ type: 'open' })
+      reopening.current = null
       dispatch({ type: 'catalog', records, angle, requestedId, restore: restoring?.snapshot })
     }).catch(error => {
       if (isCurrent()) notify(error instanceof Error ? error.message : '无法读取谱图记录')
@@ -67,15 +74,17 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
 
   const ready = result?.query === query && result.isCurrent()
   const records = useMemo(() => (result?.records ?? []).map(record => displaySampleNumber(record, sampleNumbers)),
-    [result, sampleNumbers])
+    [result?.records, sampleNumbers])
   const selected = result?.records.find(item => item.id === selection.selectedId) ?? null
 
   const changeFilters = (changes: Partial<SpectrumFilters>) => {
     cancelRestore()
+    reopening.current = null
     setFilters(current => ({ ...current, ...changes }))
   }
   const refresh = () => {
     invalidate()
+    setBusy(true)
     setRevision(value => value + 1)
   }
   const openFile = (fileGroup: string, opened?: { sha: string; path: string }) => {
@@ -83,8 +92,14 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
     if (opened) setFileNames(current => ({ ...current, [opened.sha]: opened.path.split(/[\\/]/).pop() || opened.path }))
     changeFilters({ fileGroup, ...(opened && { sourceKind: 'raw', search: opened.sha, angleFilter: 'all' }) })
     refresh()
-    setResult(null)
-    dispatch({ type: 'open' })
+    if (result?.group === fileGroup) {
+      // Keep the last confirmed plot while the same file is rechecked.
+      // Reset selection in the same render as the new catalog.
+      reopening.current = fileGroup
+    } else {
+      setResult(null)
+      dispatch({ type: 'open' })
+    }
   }
   const applyNumbers = (snapshot: SpectrumSampleNumbers) => {
     if (!ready || !result.isCurrent()) return

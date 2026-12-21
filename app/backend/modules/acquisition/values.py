@@ -26,6 +26,9 @@ class AcquisitionError(DomainError):
     pass
 
 
+COMPENSATED = "sample_frame_compensated"
+
+
 _SAMPLE_KINDS = {"evaporation", "blank", "normal", "standard", "test", "preheat"}
 
 

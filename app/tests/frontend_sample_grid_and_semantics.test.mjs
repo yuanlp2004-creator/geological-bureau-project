@@ -117,13 +117,24 @@ test('only valid method entries and independently sourced standards are marked a
   const methodStandardNames = extractMethodStandardNames([
     { standard_points: [{ name: ' S1 ', value: 0, active: true }, { name: 'S2', value: 2, active: false }] },
     { standard_points: [{ name: 'S1', value: 3, active: true }, { name: 'S3', value: NaN, active: true }, { name: ' ', value: 1, active: true }] },
+    { enabled: false, standard_points: [{ name: 'DISABLED', value: 4, active: true }] },
+    { line_type: 'analysis', enabled: true, standard_points: [{ name: 'Rm1', value: 2, active: false }] },
     {},
   ])
-  assert.deepEqual([...methodStandardNames], ['S1'])
+  assert.deepEqual([...methodStandardNames], ['S1', 'S2', 'RM1'])
+  assert.equal(resolveSampleSemanticRole({ name: ' rm1 ', methodStandardNames, sampleNumbering: true }), 'standard')
+  assert.equal(resolveSampleSemanticRole({ name: 's9', preRecorded: true }), 'standard')
+  assert.equal(resolveSampleSemanticRole({ name: 's9', sampleNumbering: true, methodStandardNames }), 'neutral')
+  for (const name of ['SAMPLE', 'S-03', 'S99']) {
+    assert.equal(resolveSampleSemanticRole({ name, preRecorded: true, methodStandardNames }), 'neutral')
+  }
   assert.equal(resolveSampleSemanticRole({ name: ' S1 ', methodStandardNames, sampleNumbering: true }), 'standard')
   assert.equal(resolveSampleSemanticRole({ name: 'S99', methodStandardNames }), 'neutral')
   assert.equal(resolveSampleSemanticRole({ name: 'S99', methodStandardNames,
     sourceKind: acquisitionSourceKind({ sample_kind: 'standard', sample_name: 'S99' }) }), 'neutral')
+  const confirmed = acquisitionSourceKind({ sample_kind: 'standard', sample_name: 'S99' }, 'standard')
+  assert.equal(resolveSampleSemanticRole({ name: 'S99', methodStandardNames, sourceKind: confirmed }), 'standard')
+  assert.equal(resolveSampleSemanticRole({ name: 'S99', methodStandardNames, sourceKind: confirmed, sampleNumbering: true }), 'neutral')
   assert.equal(resolveSampleSemanticRole({ name: 'CRM-4',
     sourceKind: acquisitionSourceKind({ sample_kind: 'standard', sample_name: 'CRM-4' }) }), 'standard')
   assert.equal(resolveSampleSemanticRole({ name: 'S1', methodStandardNames, explicitManagementTask: true }), 'control')

@@ -1,8 +1,9 @@
 import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { LegacyDeskDock } from './legacyDesk'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
+import { SampleNumber } from '../../components/SampleCompensation'
 
-type RecordRow = { id: number; name: string; detail?: string; sequence?: number }
+type RecordRow = { id: number; name: string; detail?: string; sequence?: number; notice?: string }
 export function CaptureBandList({ title, rows, selected, disabled, onChoose, actions, variant = 'sample', emptyText, showReturn = true }:
   { title: string; rows: RecordRow[]; selected: number | null; disabled: boolean;
     onChoose: (id: number | null) => void; actions?: ReactNode; variant?: 'sample' | 'band'; emptyText?: string; showReturn?: boolean }) {
@@ -28,7 +29,8 @@ export function CaptureBandList({ title, rows, selected, disabled, onChoose, act
         onClick={event => { if (!disabled && !(event.target as Element).closest('button')) onChoose(row.id) }}>
         <td className="record-indicator">{selected === row.id && <RowSelectionArrow />}</td>{variant === 'sample' && <td>{index + 1}</td>}<td><button type="button" title={row.detail ? `${row.name} · ${row.detail}` : row.name}
           aria-pressed={selected === row.id} disabled={disabled} onClick={() => onChoose(row.id)}>
-          <strong>{row.name}</strong>{variant === 'band' && row.detail && <small>{row.detail}</small>}</button></td>{variant === 'sample' && <td title={row.detail}>{row.sequence ?? index + 1}</td>}
+          <SampleNumber notice={row.notice}><strong>{row.name}</strong></SampleNumber>
+          {variant === 'band' && row.detail && <small>{row.detail}</small>}</button></td>{variant === 'sample' && <td title={row.detail}>{row.sequence ?? index + 1}</td>}
       </tr>)}{!rows.length && <tr className="legacy-empty-record"><td className="record-indicator"/>{emptyText
         ? <td className="capture-empty-message" colSpan={variant === 'sample' ? 3 : 1}>{emptyText}</td>
         : <><td/>{variant === 'sample' && <><td/><td/></>}</>}</tr>}</tbody></table></div>

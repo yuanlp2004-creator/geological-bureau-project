@@ -1,10 +1,12 @@
 """分析模块共享查询、结果装配与事务内写入辅助；不创建独立写事务。"""
 
 from __future__ import annotations
-from .rules import _operational_lines, _analysis_lines, _base_curve_points, _qc_group_publishable
+from .rules import _operational_lines, _analysis_lines, _base_curve_points, _qc_group_publishable, method_baseline
+from .rules import _measurement_flags, _measurement_warnings
 
 import json
 import sqlite3
+from collections import Counter
 from typing import Any
 from ...audit import existing_actor_id, record_event
 from ...db import Database, utc_now
@@ -12,6 +14,9 @@ from ..methods import MethodService
 from .errors import AnalysisError
 from .serialization import _json
 from .curve_range import annotate_merged_results, curve_range_status
+from .curve_sources import CurveSources
+from .algorithms import evaluate_curve, repeat_statistics
+from .reference_correction import eligible_reference, reference_memory, sample_key
 
 
 def _complete_early_band_summaries(db: sqlite3.Connection, snapshot: dict[str, Any]) -> None:
@@ -84,6 +89,24 @@ class AnalysisRepository:
     @staticmethod
     def _current_qc(db, row) -> dict:
         groups = json.loads(row['groups_json'])
+        # 老版本把未寻到峰时的观察值计入均值。仅重建当前视图，保留原快照与报告。
+        invalid = {item["id"]: _measurement_flags(json.loads(item["intermediates_json"])) for item in db.execute(
+            "SELECT id, intermediates_json FROM analysis_line_results WHERE run_id=? AND line_type='analysis' "
+            "AND (json_extract(intermediates_json,'$.search.found')=0 "
+            "OR json_extract(intermediates_json,'$.invalid_internal_standard') IS NOT NULL)", (row["run_id"],),
+        )}
+        for group in groups if invalid else ():
+            changed = False
+            for member in group["members"]:
+                flags = invalid.get(member["line_result_id"])
+                if flags and not flags.items() <= member.items():
+                    member.update(flags)
+                    changed |= member["included"]
+            if changed:
+                group["statistics"] = repeat_statistics([m["value"] for m in group["members"]
+                                                        if m["included"] and not invalid.get(m["line_result_id"])])
+                group["warnings"] = _measurement_warnings(group["members"])
+                group["warning_accepted"] = False
         # 旧快照可能沿用了剔除或恢复前的确认。当前视图依据不可变决定重新识别该状态。
         if any(group['warning_accepted'] for group in groups):
             last_accept = {(item['acquisition_task_id'], item['sample_group_position'], item['line_id']): item['id']
@@ -105,17 +128,76 @@ class AnalysisRepository:
     def _line_qc_groups(qc, line_id: str) -> list[dict]:
         return [group for group in json.loads(qc['groups_json']) if group['line_id'] == line_id]
 
+    @staticmethod
+    def _ambiguous_standards(groups: list[dict]) -> set[str]:
+        counts = Counter(group["sample_name"].strip().casefold() for group in groups if group["sample_kind"] == "standard")
+        return {name for name, count in counts.items() if count > 1}
+
+    @staticmethod
+    def _uses_ambiguous_standard(points: list[dict], ambiguous: set[str]) -> bool:
+        return any(point.get("source") != "stored_standard" and point.get("qc_group")
+                   and point["name"].strip().casefold() in ambiguous for point in points)
+
     @classmethod
     def _current_line_qc_ids(cls, db, run_id: int, line_id: str, latest_qc) -> list[int]:
         # 其他谱线的质控决定不使本线已确认的拟合过期。
         groups = cls._line_qc_groups(latest_qc, line_id)
+        # 旧修正集可能取了同名组中的最后一组。保留历史，不能将其当作已明确来源的当前拟合。
+        rejected = set()
+        if ambiguous := cls._ambiguous_standards(groups):
+            rejected = {row["qc_snapshot_id"] for row in db.execute(
+                "SELECT qc_snapshot_id,points_json FROM analysis_curve_adjustment_sets WHERE run_id=? AND line_id=?",
+                (run_id, line_id),
+            ) if cls._uses_ambiguous_standard(json.loads(row["points_json"]), ambiguous)}
         return [row['id'] for row in db.execute(
             'SELECT id, groups_json FROM analysis_qc_snapshots WHERE run_id=? ORDER BY sequence DESC', (run_id,)
-        ) if row['id'] == latest_qc['id'] or cls._line_qc_groups(row, line_id) == groups]
+        ) if row["id"] not in rejected and (row['id'] == latest_qc['id'] or cls._line_qc_groups(row, line_id) == groups)]
+
+    def check_recalculation_source(self, db, curve, cache=None) -> None:
+        """按曲线绑定的质控版本检查旧测量，不用最新批次覆盖历史重算选择。"""
+        key = curve["qc_snapshot_id"]
+        if cache is None:
+            cache = {}
+        if key not in cache:
+            qc = db.execute("SELECT * FROM analysis_qc_snapshots WHERE id=?", (key,)).fetchone()
+            cache[key] = self._current_qc(db, qc)
+        groups = self._line_qc_groups(cache[key], curve["line_id"])
+        if any(_measurement_warnings(group["members"]) for group in groups):
+            raise AnalysisError("analysis_curve_not_publishable", "所选曲线使用了缺峰或内标无效的重复，请重新拟合")
+        if self._uses_ambiguous_standard(json.loads(curve["points_json"]), self._ambiguous_standards(groups)):
+            raise AnalysisError("analysis_standard_number_duplicate", "所选曲线的同名标样来源不明确，请重新选择并拟合")
+        method_key = (curve["method_version_id"], curve["calculation_profile"])
+        if method_key not in cache:
+            method = self.methods.bind_snapshots(db).by_id(curve["method_version_id"])
+            cache[method_key] = CurveSources(db, curve, method.payload) if method else None
+        if not cache[method_key] or not cache[method_key].accepts(curve):
+            raise AnalysisError("analysis_curve_profile_mismatch", "无法核实标准强度与计算档案一致，请按当前档案重新拟合")
+
+    @classmethod
+    def _previous_curve(cls, db, run_id: int, line_id: str, sources: CurveSources):
+        # 只在建批次前已保存的同版本、同计算档案内查找。新批次不能反向改变旧批次。
+        candidates = db.execute(
+            "SELECT cs.id,cs.run_id,cs.line_id,cs.qc_snapshot_id,cs.fit_mode,cs.coordinate_type,cs.points_json,"
+            "cs.diagnostics_json FROM analysis_runs current JOIN analysis_runs ar "
+            "ON ar.method_version_id=current.method_version_id AND ar.calculation_profile=current.calculation_profile "
+            "JOIN analysis_curve_snapshots cs ON cs.run_id=ar.id "
+            "LEFT JOIN analysis_active_curves ac ON ac.curve_snapshot_id=cs.id "
+            "WHERE current.id=? AND ar.id<current.id AND cs.created_at<=current.created_at "
+            "AND cs.line_id=? AND cs.publishable=1 "
+            "AND (ac.curve_snapshot_id IS NOT NULL OR json_extract(cs.diagnostics_json,'$.saved_for_reuse')=1) "
+            "ORDER BY cs.id DESC", (run_id, line_id),
+        )
+        for row in candidates:
+            qc = cls._latest_qc(db, row["run_id"])
+            groups = cls._line_qc_groups(qc, line_id)
+            if (groups and all(_qc_group_publishable(group) for group in groups) and sources.accepts(row)
+                    and row["qc_snapshot_id"] in cls._current_line_qc_ids(db, row["run_id"], line_id, qc)):
+                return row
+        return None
 
     def _curve_workspace(
         self, db: sqlite3.Connection, run_id: int, line: dict[str, Any], qc: sqlite3.Row,
-        current_qc_ids: list[int] | None = None,
+        sources: CurveSources, current_qc_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         line_id = str(line['id'])
         if current_qc_ids is None:
@@ -123,31 +205,25 @@ class AnalysisRepository:
         latest = next((item for item in db.execute(
             'SELECT * FROM analysis_curve_adjustment_sets WHERE run_id=? AND line_id=? ORDER BY sequence DESC',
             (run_id, line_id),
-        ) if item['qc_snapshot_id'] in current_qc_ids), None)
+        ) if item['qc_snapshot_id'] in current_qc_ids and sources.accepts(item, adjustment=True)), None)
         if latest is None:
-            run = db.execute('SELECT method_version_id,calculation_profile FROM analysis_runs WHERE id=?', (run_id,)).fetchone()
-            stored = None
-            if run['calculation_profile'] == 'legacy_2_0_2':
-                previous = db.execute(
-                    'SELECT cs.points_json FROM analysis_active_curves ac JOIN analysis_curve_snapshots cs '
-                    'ON cs.id=ac.curve_snapshot_id JOIN analysis_runs ar ON ar.id=ac.run_id '
-                    'WHERE ar.method_version_id=? AND ar.calculation_profile=? AND cs.line_id=? AND ar.id<>? AND cs.publishable=1 '
-                    'AND cs.qc_snapshot_id=(SELECT id FROM analysis_qc_snapshots WHERE run_id=ar.id ORDER BY sequence DESC LIMIT 1) '
-                    'ORDER BY cs.id DESC LIMIT 1',
-                    (run['method_version_id'], run['calculation_profile'], str(line['id']), run_id),
-                ).fetchone()
-                stored = json.loads(previous[0]) if previous else [point for point in line.get('standard_points', []) if point.get('intensity_valid')]
+            previous = self._previous_curve(db, run_id, line_id, sources)
+            stored = (json.loads(previous["points_json"]) if previous else
+                      [point for point in line.get("standard_points") or []
+                       if sources.method_compatible and point.get("intensity_valid")])
+            points = _base_curve_points(line, json.loads(qc["groups_json"]), stored or None)
             return {
-                "fit_mode": line.get("fit_mode", "linear"),
-                "coordinate_type": line.get("coordinate_type", "normal"),
-                "points": _base_curve_points(line, json.loads(qc["groups_json"]), stored),
+                "fit_mode": previous["fit_mode"] if previous else line.get("fit_mode", "linear"),
+                "coordinate_type": previous["coordinate_type"] if previous else line.get("coordinate_type", "normal"),
+                "points": sources.tag_points(points, previous["id"] if previous else None),
+                "source_snapshot_id": previous["id"] if previous else None,
                 "adjustment_set_id": None,
                 "sequence": 0,
             }
         return {
             "fit_mode": latest["fit_mode"],
             "coordinate_type": latest["coordinate_type"],
-            "points": json.loads(latest["points_json"]),
+            "points": sources.tag_points(json.loads(latest["points_json"])),
             "adjustment_set_id": int(latest["id"]),
             "sequence": int(latest["sequence"]),
         }
@@ -159,6 +235,52 @@ class AnalysisRepository:
             item[field.removesuffix("_json")] = json.loads(item.pop(field))
         item["publishable"] = bool(item["publishable"])
         return item
+
+    @staticmethod
+    def reference_context(db, run_id: int, line_id: str, sequence: int, diagnostics: dict) -> dict:
+        if "group_reference_values" in diagnostics or sequence == 1:
+            return diagnostics
+        # 早期重拟合只保存了样号提示。用原校正证据还原组位，不能改写已签出的快照。
+        values = {"reference_values": diagnostics.get("reference_values", {})}
+        for row in db.execute(
+            "SELECT json_extract(diagnostics_json,'$.correction') FROM analysis_curve_snapshots "
+            "WHERE run_id=? AND line_id=? AND sequence<=? ORDER BY sequence", (run_id, line_id, sequence)
+        ):
+            if row[0]:
+                values = reference_memory(values, True, json.loads(row[0]))
+        return values
+
+    @staticmethod
+    def _reference_samples(groups: list[dict], snapshot: dict, workspace: dict, diagnostics: dict) -> list[dict]:
+        # 本批按任务和组位识别。跨批同名只作为录入建议，不代替本次勾选。
+        fit, coordinate = snapshot["fit"], snapshot["coordinate_type"]
+        remembered = diagnostics.get("reference_values", {})
+        current = {sample_key(r): r["standard_value"] for r in diagnostics.get(
+            "group_reference_values", diagnostics.get("correction", {}).get("references", []))}
+        ambiguous = set(diagnostics.get("ambiguous_reference_names", []))
+        standards = {p["name"].strip().casefold(): p["standard_value"] for p in workspace["points"]}
+        rows = []
+        for group in groups:
+            signal = group["statistics"]["mean"]
+            name = group["sample_name"].strip().casefold()
+            target = standards.get(name) if group["sample_kind"] == "standard" else None
+            calculated = None
+            if signal is not None:
+                try:
+                    calculated = evaluate_curve(fit, signal, coordinate)
+                except (AnalysisError, ArithmeticError):
+                    pass
+            rows.append({
+                "acquisition_task_id": group["acquisition_task_id"],
+                "sample_group_position": group.get("sample_group_position"),
+                "sample_name": group["sample_name"], "sample_kind": group["sample_kind"],
+                "management_sample": group.get("management_sample", False),
+                "eligible": eligible_reference(group) and calculated is not None,
+                "reference_value": current.get(sample_key(group), None if name in ambiguous else remembered.get(name, target)),
+                "intensity": signal, "calculated_value": calculated,
+                **curve_range_status(fit, signal, coordinate, calculated),
+            })
+        return rows
 
     def _run_dict(
         self, db: sqlite3.Connection, run_id: int, *, include_sample_sources: bool = True,
@@ -194,6 +316,10 @@ class AnalysisRepository:
 
             numbering = result["input_snapshot"].get("sample_numbering") or {}
             source_ids = [sample["acquisition_sample_id"] for sample in samples]
+            notices = AcquisitionService.sample_compensations(db, source_ids)
+            for sample in samples:
+                if sample["acquisition_sample_id"] in notices:
+                    sample["compensation_notice"] = notices[sample["acquisition_sample_id"]]
             source_ids.extend(numbering.get("source_sample_ids") or [])
             result["sample_sources"] = AcquisitionService.analysis_sample_sources(db, list(dict.fromkeys(source_ids)))
         result["line_results"] = []
@@ -256,6 +382,7 @@ class AnalysisRepository:
         }
         version = self.methods.bind_snapshots(db).by_id(row["method_version_id"])
         payload = version.payload if version else {}
+        sources = CurveSources(db, row, payload)
         active = {
             str(item["line_id"]): int(item["curve_snapshot_id"])
             for item in db.execute("SELECT * FROM analysis_active_curves WHERE run_id=?", (run_id,)).fetchall()
@@ -267,7 +394,7 @@ class AnalysisRepository:
             line_id = str(line["id"])
             current_qc_ids = self._current_line_qc_ids(db, run_id, line_id, latest_qc_row) if latest_qc_row else []
             snapshots = [
-                self._curve_row(item) | {'qc_current': item['qc_snapshot_id'] in current_qc_ids}
+                self._curve_row(item) | {'qc_current': item['qc_snapshot_id'] in current_qc_ids and sources.accepts(item)}
                 for item in db.execute(
                     "SELECT * FROM analysis_curve_snapshots WHERE run_id=? AND line_id=? ORDER BY sequence",
                     (run_id, line_id),
@@ -281,7 +408,7 @@ class AnalysisRepository:
                         preview.update(curve_range_status(fit, preview.get("intensity"), coordinate,
                                                           preview.get("calculated_value")))
             workspace = (
-                self._curve_workspace(db, run_id, line, latest_qc_row, current_qc_ids)
+                self._curve_workspace(db, run_id, line, latest_qc_row, sources, current_qc_ids)
                 if latest_qc_row is not None
                 else {
                     "fit_mode": line.get("fit_mode", "linear"),
@@ -291,9 +418,22 @@ class AnalysisRepository:
                     "sequence": 0,
                 }
             )
+            current = snapshots[-1] if snapshots else None
+            refs = []
+            if (current and current["qc_current"] and current["adjustment_set_id"] == workspace["adjustment_set_id"]):
+                context = self.reference_context(db, run_id, line_id, current["sequence"], current["diagnostics"])
+                refs = self._reference_samples(self._line_qc_groups(latest_qc_row, line_id), current, workspace, context)
+            baseline = method_baseline(line, workspace, method_compatible=sources.method_compatible)
+            can_restore = (sum(p["active"] and p["adjusted_intensity"] is not None for p in baseline["points"]) >= 4
+                           and (workspace["fit_mode"] != baseline["fit_mode"]
+                                or workspace["coordinate_type"] != baseline["coordinate_type"]
+                                or any(p["active"] != orig["active"] or p["adjusted_intensity"] != orig["adjusted_intensity"]
+                                       for p, orig in zip(workspace["points"], baseline["points"]))))
             curve_lines.append(
                 {
                     "line_id": line_id,
+                    "reference_samples": refs,
+                    "can_restore_method": can_restore,
                     "element": line.get("element", ""),
                     "wavelength_nm": float(line.get("wavelength_nm", 0)),
                     "unit": line.get("unit", ""),

@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 type Props = {
   start: number
   end: number
   max: number
+  recordId?: string | null
   disabled?: boolean
   onCommit: (start: number, end: number) => void
   restoreInvalidOnEnter?: boolean
   onReset?: () => void
 }
 
-export function ExposureIntervalInput({ start, end, max, disabled, onCommit, onReset, restoreInvalidOnEnter }: Props) {
+export function ExposureIntervalInput({ start, end, max, recordId, disabled, onCommit, onReset, restoreInvalidOnEnter }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -20,7 +21,7 @@ export function ExposureIntervalInput({ start, end, max, disabled, onCommit, onR
     setError('')
     input.current?.setCustomValidity('')
   }
-  useEffect(clear, [start, end])
+  useLayoutEffect(clear, [start, end, recordId])
 
   const commit = (showError = false) => {
     if (disabled || draft === null) return

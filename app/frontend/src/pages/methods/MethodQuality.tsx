@@ -26,9 +26,8 @@ export function MethodQuality({
     >
       <div className="surface-heading">
         <div>
-          <h2>重复与误差</h2>
+          <h2><ShieldCheck size={18} aria-hidden="true" />重复与误差</h2>
         </div>
-        <ShieldCheck size={17} />
       </div>
       <div className="method-quality-groups">
       <div className="method-repeat-settings">

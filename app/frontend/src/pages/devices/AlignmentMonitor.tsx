@@ -192,7 +192,7 @@ export function AlignmentMonitor({ indices, frame, profile, active, connection, 
         return <div key={slot} className={`alignment-row ${selected === slot ? 'active' : ''}`} data-testid={`alignment-view-${slot}`} data-ccd={view.ccd ?? ''}
           data-y-min={y.min} data-y-max={y.max} data-x-min={x.min} data-x-max={x.max} data-zoom-y={view.zoomY}>
           <div className="alignment-axis-labels"><span>{points.length ? Math.round(y.max) : '--'}</span>
-            <button className="alignment-select-view" aria-label={`选择视图区 ${slot + 1}`} aria-pressed={selected === slot} onClick={() => setSelected(slot)}>{view.ccd === null ? '未安装' : `CCD${view.ccd + 1}`}</button>
+            <button className="alignment-select-view" aria-label={`选择视图区 ${slot + 1}`} aria-pressed={selected === slot} onClick={() => setSelected(slot)}>{view.ccd === null ? `第 ${slot + 1} 路` : `CCD${view.ccd + 1}`}</button>
             <span>{points.length ? y.min : '--'}</span></div>
           <div className="alignment-plot-column">
             <div className="alignment-plot-surface">

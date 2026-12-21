@@ -160,7 +160,7 @@ def import_sample_queue(
                 raise SampleQueueError('sample_workbook_invalid', 'Excel 导入需要原始工作簿文件')
             return service.import_workbook(
                 raw, session.user_id, payload.queue_name or Path(payload.filename).stem,
-                payload.filename, payload.last_modified_ms,
+                payload.filename, payload.last_modified_ms, replace_revision=payload.replace_revision,
             )
         return service.import_bytes(
             raw,
@@ -169,6 +169,7 @@ def import_sample_queue(
             payload.filename,
             source_mtime_ms=payload.last_modified_ms,
             encoding=payload.encoding if payload.content_base64 is not None else 'utf-8-sig',
+            replace_revision=payload.replace_revision,
         )
 
 

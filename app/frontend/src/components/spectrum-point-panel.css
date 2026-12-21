@@ -29,7 +29,7 @@
   justify-content: space-between;
   flex: none;
   padding-inline-start: 5px;
-  background: var(--surface-soft, #eef3f9);
+  background: var(--ui-soft, var(--surface-soft, var(--surface)));
   border-bottom: 1px solid var(--line, #ccd5df);
 }
 .spectrum-point-panel > header strong { font-weight: 600; }
@@ -44,7 +44,7 @@
   color: inherit;
   font-size: 17px;
 }
-.app-shell .spectrum-point-panel > header button:hover { background: var(--surface-hover, #e1eaf4); }
+.app-shell .spectrum-point-panel > header button:hover { background: var(--ui-selected, var(--line)); }
 .spectrum-point-compact {
   overflow: auto;
   overscroll-behavior: contain;

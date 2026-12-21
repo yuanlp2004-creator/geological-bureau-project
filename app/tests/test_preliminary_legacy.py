@@ -12,6 +12,53 @@ from backend.modules.devices import serial_acq
 from backend.schemas.system import PreliminaryConditions, SettingsPreliminary
 
 
+def test_default_dispersion_uses_three_coefficients_from_six_value_reference(client_state):
+    _, runtime, _, call, method = client_state
+    select_context(call)
+    point = call(f"/methods/{method['id']}/lines/detect", dict(wavelength_nm=254))["point_index"]
+    task = call(endpoint("dispersion"), dict(name="默认参考", frame_count=2, dark_frame_count=0))
+    assert len(task["capture_turn"]["reference_coefficients"]) == 6
+    service = runtime.dispersion_service()
+    assert service.coordinate(task["id"], 254)["point_index"] == round(point)
+    line = service.add_line(task["id"], dict(element="Fe", wavelength_nm=254, ccd_index=0))
+    assert line["expected_position"] == pytest.approx(point, abs=.001)
+
+
+def test_simulator_evaporation_and_preheat_request_the_selected_calibration(client_state, monkeypatch):
+    from backend.modules.acquisition import service as acquisition
+    from backend.modules.wavelength import wavelength_to_step
+    _, runtime, _, call, method = client_state
+    select_context(call)
+    dispersion = runtime.dispersion_service()
+    task = dispersion.create_task(dict(name="第二角", ccd_indices=[0], lines=[
+        dict(element=f"Fe{i}", wavelength_nm=250+i, ccd_index=0, actual_position=100+i*100)
+        for i in range(6)]))
+    fit = dispersion.fit_calibration(task["id"], dict(degree=2, use_legacy_limit=True))
+    cid = dispersion.publish_calibration(fit["id"], name="第二角参考")["calibration_id"]
+    url = f"/methods/{method['id']}"
+    ids = [line["id"] for line in call(url)["version"]["lines"]]
+    turns = [dict(angle_deg=angle, storage_mode="averaged", start_frame=1, end_frame=2, ccd_indices=[0],
+                  dispersion_calibration_id=key, line_ids=[line]) for angle, key, line in zip([4, 17], [1, cid], ids)]
+    call(url + "/save", {"conditions": {"angle_exposures": turns}})
+    replay = acquisition.replay_request
+    observed = []
+    def record(*args):
+        library = replay(*args)
+        observed.append(wavelength_to_step(254, library[1].geometry["ws_cof"]))
+        return library
+    monkeypatch.setattr(acquisition, "replay_request", record)
+    evaporation = call(endpoint("evaporation"), dict(name="分角仿真", frame_count=2, dark_frame_count=0))
+    service = runtime.acquisition_service()
+    for member in evaporation["capture_turns"]:
+        service.start(member["id"])
+        service.stop(member["id"])
+    sample = call("/acquisitions/sample-sessions", dict(name="指定转角预热"))
+    slot = next(turn["turn_index"] for turn in sample["turns"]["plan"] if turn["angle_deg"] == 17)
+    warmup = service.preheat(sample["id"], turn_index=slot)
+    service.stop(warmup["id"])
+    assert observed == pytest.approx([834.024, 500, 500], abs=.001)
+
+
 def test_evaporation_replay_uses_published_turn_even_after_method_changes(client_state):
     from backend.modules.spectrum_viewer import SpectrumViewerService
 

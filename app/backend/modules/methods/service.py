@@ -13,19 +13,22 @@ from ...schemas.methods import MethodCondition, MethodCreate, MethodLineEdit, Me
 from .values import _condition_patch, _json, _normalize_conditions, validate_method_name, DEFAULT_CONDITIONS
 from .errors import MethodDomainError
 from .geometry import MethodGeometry, MethodLineLocator, prepared_layout_geometry
-from .repository import MethodRepository
+from .repository import ArchivedCalibrations, MethodRepository
 from .runtime import MethodRuntime
 from .validation import MethodValidator
 from .snapshots import MethodSnapshotReader
-from .line_editing import MethodLineEditor, apply_line_input, bind_new_line
+from .line_editing import MethodLineEditor, apply_line_input, bind_new_line, invalidate_changed_signals
 from .units import convert_line_unit
 
 
 class MethodService:
-    def __init__(self, database: Database):
+    # 与各业务模块的不可变方法版本引用组合查询，不依赖当前打开的方法。
+    PUBLISHED_VERSION_IDS_SQL = "(SELECT id FROM method_versions WHERE state='published')"
+
+    def __init__(self, database: Database, *, archived_calibrations: ArchivedCalibrations | None = None):
         self.database = database
         self.geometry = MethodGeometry()
-        self.repository = MethodRepository(database, self.geometry)
+        self.repository = MethodRepository(database, self.geometry, archived_calibrations)
         self.validation = MethodValidator(database, self.repository, self.geometry)
         self.runtime = MethodRuntime(database, self.repository)
 
@@ -60,8 +63,12 @@ class MethodService:
                 return self.repository._method_dict(db, db.execute('SELECT * FROM methods WHERE id=?', (source.method.id,)).fetchone())
             if draft.version != source.version and not (draft.state == 'draft' and previous.get('source_version_id') == source.version_id and previous.get('saved_version') == draft.version):
                 raise MethodDomainError('method_calibration_version_changed', '方法已有更新，请使用最新发布版本重新校正；现有草稿已保留', status_code=409)
+            # 连续校线及还原始终与同一已发布版本比较，不让中途的草稿永久抹去建法强度。
+            original = {line["id"]: line for line in source.payload.get("lines") or []}
             positions = {row['line_id']: row for row in preview['positions']}
             for line in draft.payload['lines']:
+                if draft.version != source.version and "standard_points" in original.get(line["id"], {}):
+                    line["standard_points"] = deepcopy(original[line["id"]]["standard_points"])
                 row = positions.get(line['id'])
                 if row is None:
                     continue
@@ -71,6 +78,7 @@ class MethodService:
                 line['actual_wavelength_nm'] = wave
                 if line['line_type'] == 'baseline':
                     draft.payload['conditions']['actual_reference_wavelength_nm'] = wave
+            invalidate_changed_signals(self, db, source.payload, draft.payload)
             draft.payload['daily_calibration'] = {'source_key': preview['source_key'], 'run_id': preview['run_id'],
                                                  'sample_position': preview['sample_position'], 'source_version_id': source.version_id,
                                                  'mode': preview.get('mode', 'measured'), 'scope': preview.get('scope', 'all'),
@@ -127,12 +135,13 @@ class MethodService:
             editor.save(draft, actor, 'method.legacy_semantics.upgrade', None, {'source_sha256': source_hash, 'repair': 'exposure_mode'})
             return method['name']
 
-    def sample_plan(self, connection: sqlite3.Connection, version_id: int) -> dict[str, Any]:
+    @classmethod
+    def sample_plan(cls, connection: sqlite3.Connection, version_id: int) -> dict[str, Any]:
         from .sample_plan import sample_plan
-        snapshot = self.bind_snapshots(connection).by_id(version_id, published_only=True)
+        snapshot = MethodSnapshotReader(connection).by_id(version_id, published_only=True)
         if snapshot is None:
             raise MethodDomainError('method_revision_not_found', '未找到已发布方法修订')
-        return sample_plan(self, connection, snapshot)
+        return sample_plan(cls, connection, snapshot)
 
     def current_working_angles(self) -> list[float]:
         from .sample_plan import configured_angles
@@ -166,15 +175,16 @@ class MethodService:
         return {'layout_id': geometry.layout_id, 'layout': geometry.prepared_layout(),
                 'selected_ccds': selected, 'angles': angles, 'method_content_sha256': snapshot.content_sha256}
 
-    def bind_geometry(self, connection: sqlite3.Connection, conditions: dict[str, Any]) -> MethodLineLocator:
+    @staticmethod
+    def bind_geometry(connection: sqlite3.Connection, conditions: dict[str, Any]) -> MethodLineLocator:
         """使用调用方事务读取方法几何快照，不另开连接或提交。"""
-        layout = self.repository._layout(connection, conditions.get("ccd_layout_id", "default"))
-        dispersion = self.repository._dispersion(connection, conditions.get("dispersion_calibration_id", "default"))
+        layout = MethodRepository._layout(connection, conditions.get("ccd_layout_id", "default"))
+        dispersion = MethodRepository._dispersion(connection, conditions.get("dispersion_calibration_id", "default"))
         if layout is None or dispersion is None:
             raise MethodDomainError("method_geometry_missing", "方法引用的 CCD 布局或色散校准不存在")
         if dispersion['ccd_layout_id'] != layout['id']:
             raise MethodDomainError('method_geometry_mismatch', '色散标定与CCD布局不匹配')
-        return MethodLineLocator(layout, dispersion, self.geometry)
+        return MethodLineLocator(layout, dispersion, MethodGeometry())
 
     def layout_geometry(self, connection: sqlite3.Connection, layout_id: int) -> dict:
         """读取采集引用的谱板几何，不要求它关联某条色散曲线。"""
@@ -200,6 +210,38 @@ class MethodService:
         errors.extend(validate_spectral_lines(self, db, canonical["conditions"], canonical["lines"]))
         return canonical, errors
 
+    def _check_archived_calibrations(self, db: sqlite3.Connection, method_id: int, conditions: dict) -> None:
+        lookup = self.repository.archived_calibrations
+        archived = lookup(db) if lookup else set()
+        if not archived:
+            return
+
+        def references(values):
+            primary = values.get("dispersion_calibration_id", "default")
+            entries = [(None, "dispersion_calibration_id", primary)]
+            turns = values.get("angle_exposures")
+            if (isinstance(turns, list) and len(turns) == 1 and isinstance(turns[0], dict)
+                    and type(turns[0].get("angle_deg")) in (int, float)):
+                # 单转角直接使用全局标定。改动唯一转角也会在新角度使用该标定。
+                entries.append((turns[0]["angle_deg"], "dispersion_calibration_id", primary))
+            elif isinstance(turns, list) and len(turns) > 1:
+                entries.extend((turn.get("angle_deg"), f"angle_exposures.{index}.dispersion_calibration_id",
+                                turn.get("dispersion_calibration_id")) for index, turn in enumerate(turns)
+                               if isinstance(turn, dict) and type(turn.get("angle_deg")) in (int, float))
+            for angle, field, reference in entries:
+                if type(reference) in (str, int):
+                    row = self.repository._dispersion(db, reference)
+                    if row and row["id"] in archived:
+                        yield (angle, row["id"]), field
+
+        previous = self.repository._published_row(db, method_id)
+        prior = dict(references(json.loads(previous["payload_json"])["conditions"])) if previous else {}
+        for key, field in references(conditions):
+            if key not in prior:
+                message = "色散曲线已归档，请先恢复或选择其他曲线"
+                raise MethodDomainError("calibration_archived", message, fields=[field],
+                    details={"validation_errors": [{"field": field, "code": "calibration_archived", "message": message}]})
+
     def _insert_payload_draft(
         self,
         db: sqlite3.Connection,
@@ -210,6 +252,7 @@ class MethodService:
     ) -> tuple[int, list[dict[str, str]]]:
         version = self.repository._next_version(db, method_id)
         canonical, errors = self._validate_payload(payload, db)
+        self._check_archived_calibrations(db, method_id, canonical["conditions"])
         db.execute(
             "INSERT INTO method_versions(method_id, version, state, payload_json, validation_errors_json, created_at, created_by) "
             "VALUES (?, ?, 'draft', ?, ?, ?, ?)",
@@ -264,9 +307,8 @@ class MethodService:
                 "method_version_changed", "方法已有更新，本次未保存；请先保留输入并刷新核对", status_code=409
             )
 
-    @staticmethod
     def _apply_edits(
-        source: dict[str, Any], conditions: MethodCondition | dict[str, Any] | None,
+        self, db: sqlite3.Connection, source: dict[str, Any], conditions: MethodCondition | dict[str, Any] | None,
         line_edit: MethodLineEdit | None, *, explicit_draft: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], tuple[str, str, dict[str, Any]] | None]:
         result = deepcopy(source)
@@ -287,6 +329,7 @@ class MethodService:
                     result["lines"][index] = converted
         if line_edit and line_edit.line_id is None and edit:
             bind_new_line(result['conditions'], edit[1], line_edit.input.new_line_angle_deg)
+        invalidate_changed_signals(self, db, source, result)
         return result, unit_changes, edit
 
     def _update_in_transaction(
@@ -326,7 +369,7 @@ class MethodService:
             editor = self.bind_line_editor(db)
             source = editor.load(method_id).payload
             updated, unit_changes, edit = self._apply_edits(
-                source, payload.conditions, line_edit, explicit_draft=not saving
+                db, source, payload.conditions, line_edit, explicit_draft=not saving
             )
             if not saving or updated != source:
                 version, errors = self._insert_payload_draft(db, method_id, updated, actor_user_id, now)
@@ -359,6 +402,7 @@ class MethodService:
             raise MethodDomainError("method_draft_missing", "没有待发布的方法草稿", status_code=409)
         payload = json.loads(latest["payload_json"])
         payload, errors = self._validate_payload(payload, db)
+        self._check_archived_calibrations(db, method_id, payload["conditions"])
         if errors:
             raise MethodDomainError(
                 "invalid_method_draft",
@@ -430,7 +474,7 @@ class MethodService:
             self._check_version(self.repository._latest_row(db, method_id), expected_latest_version)
             editor = self.bind_line_editor(db)
             source_payload = editor.load(method_id).payload
-            edited, unit_changes, edit = self._apply_edits(source_payload, conditions, line_edit)
+            edited, unit_changes, edit = self._apply_edits(db, source_payload, conditions, line_edit)
             now = utc_now()
             cursor = db.execute(
                 "INSERT INTO methods(name, description, work_type, status, current_version, created_at, updated_at) "

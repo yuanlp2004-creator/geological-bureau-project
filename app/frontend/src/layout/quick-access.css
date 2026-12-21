@@ -20,10 +20,13 @@
 .workspace-method-split {
   display: flex;
   min-width: 0;
-  outline: 1px solid var(--line);
-  outline-offset: -1px;
-  border-radius: 8px;
-  background: var(--surface);
+  align-items: center;
+}
+.workspace-method-split::after {
+  content: '';
+  height: 18px;
+  margin-inline-start: 5px;
+  border-inline-end: 1px solid var(--line);
 }
 .workspace-method-split :is(.workspace-method, .workspace-method-switch) {
   border: 0;
@@ -49,7 +52,7 @@
   white-space: nowrap;
 }
 .workspace-method span {
-  color: var(--ui-muted);
+  color: var(--ui-muted, #61758b);
   font-size: 10px;
   line-height: 1.12;
 }
@@ -63,9 +66,9 @@
   place-items: center;
   flex: 0 0 30px;
   padding: 0;
-  border-left: 1px solid var(--line);
   border-radius: 0 7px 7px 0;
 }
+:root[data-theme='dark'] .workspace-method span { color: #a7bad0; }
 .workspace-method-split button:not(:disabled):hover {
   background: color-mix(in srgb, var(--blue) 10%, var(--surface));
   color: var(--blue);
@@ -95,8 +98,14 @@
   gap: 2px;
 }
 .quick-access-group + .quick-access-group {
-  border-left: 1px solid var(--line);
+  position: relative;
   padding-left: 10px;
+}
+.quick-access-group + .quick-access-group::before {
+  content: '';
+  position: absolute;
+  inset: 7px auto 7px 0;
+  border-inline-start: 1px solid var(--line);
 }
 :root .app-shell .quick-access-button {
   display: inline-flex;
@@ -115,14 +124,19 @@
   white-space: nowrap;
 }
 .quick-access-button img {
-  flex: 0 0 20px;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
   image-rendering: auto;
 }
 :root .app-shell .quick-access-button:not(:disabled):hover,
 :root .app-shell .quick-access-button[aria-current='page'] {
   color: var(--blue);
-  border-color: var(--line);
-  background: color-mix(in srgb, var(--blue) 9%, var(--surface));
+  border-color: transparent;
+  background: color-mix(in srgb, var(--blue) 12%, var(--surface));
+}
+.quick-access-button:enabled:is([aria-current='page'], :hover, :focus-visible) .function-icon {
+  filter: saturate(2.7);
 }
 :root .app-shell .quick-access-button:disabled {
   opacity: .45;

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AnalysisOptions, AnalysisSampleOption } from '../../api'
 import { calculationProfileLabel } from '../../components/calculationProfile'
-import { NumericInput } from '../../components/NumericInput'
+import { sampleNumberLabel } from '../../components/sampleNumberLabel'
+import { repeatNotices, SampleNumber } from '../../components/SampleCompensation'
 import { FormFeedback } from '../../components/FormFeedback'
 import type { useAnalysisSetup } from './AnalysisSetup'
 
@@ -31,7 +32,10 @@ function AcquiredSpectra({ setup, options, busy }: PanelProps) {
       const name = first.acquisition_task_name || `任务 #${id}`
       const method = methods.get(first.method_version_id)
       const version = method ? `${method.name} v${method.version}` : `版本 #${first.method_version_id}`
-      const sampleName = [...new Set(samples.map(item => item.sample_name || '未编号'))].join('、')
+      const sampleName = [...new Set(samples.map(item => {
+        const label = sampleNumberLabel(item.sample_name, item) || '未编号'
+        return item.number_position && item.sample_kind === 'standard' ? `${label} · 标样` : label
+      }))].join('、')
       const search = `#${id} ${name} ${sampleName} ${version}`.toLowerCase()
       return { id, name, samples, version, sampleName, search }
     })
@@ -50,7 +54,7 @@ function AcquiredSpectra({ setup, options, busy }: PanelProps) {
     <section className="analysis-picker-list" aria-label="选择采集记录"
       {...feedback.field('acquisition_sample_ids', 'method_version_id')}>
       <div className="analysis-picker-row analysis-picker-columns">
-        <span>采集任务</span><span>样号</span><span>方法版本</span><span>重复序号</span>
+        <span>采集任务</span><span>确认样号（原号）</span><span>方法版本</span><span>采集重复序号</span>
       </div>
       {visible.map(({ id, name, samples, version, sampleName }) => {
         const count = samples.filter(item => selected.has(item.id)).length
@@ -61,7 +65,7 @@ function AcquiredSpectra({ setup, options, busy }: PanelProps) {
               aria-label={`选择任务 #${id} · ${name}（共 ${samples.length} 条）`} onChange={() => toggleSamples(samples)} />
             <span><small>#{id}</small> {name}</span>
           </label>
-          <span title={sampleName}>{sampleName}</span>
+          <span title={sampleName}><SampleNumber notice={repeatNotices(samples)}>{sampleName}</SampleNumber></span>
           <span title={version}>{version}</span>
           <div className="analysis-picker-repeats">
             {samples.length === 1
@@ -117,8 +121,7 @@ export function AnalysisRunForm(props: PanelProps) {
   return <form className="analysis-spectrum-picker" onSubmit={create} noValidate>
     {draft.legacy ? <LegacySpectra {...props} /> : <AcquiredSpectra {...props} />}
     <FormFeedback feedback={feedback} />
-    <div className="analysis-picker-fields">
-      {!draft.legacy && <>
+    {!draft.legacy && <div className="analysis-picker-fields">
         <label>批次名称
           <input {...feedback.field('name')} value={draft.name} disabled={busy} maxLength={120}
             placeholder={selection.name || '按任务自动命名'} onChange={event => change({ name: event.target.value })} />
@@ -130,17 +133,7 @@ export function AnalysisRunForm(props: PanelProps) {
             <option value="legacy_2_0_2">{calculationProfileLabel('legacy_2_0_2')}</option>
           </select>
         </label>
-      </>}
-      <label className="analysis-picker-slow" title="每条谱线暂停，等待接受或放弃">
-        <input {...feedback.field('slow_mode')} type="checkbox" checked={draft.slowMode} disabled={busy}
-          onChange={event => change({ slowMode: event.target.checked })} />
-        逐谱线慢进
-      </label>
-      {draft.slowMode && <label className="analysis-picker-timeout">慢进超时（秒）
-        <NumericInput {...feedback.field('intervention_timeout_seconds')} min={0.05} max={86_400} step="any"
-          value={draft.timeout} disabled={busy} onValueChange={value => change({ timeout: value })} />
-      </label>}
-    </div>
+    </div>}
     <footer className="analysis-picker-footer">
       <span aria-live="polite">已选 <strong>{count}</strong> 条</span>
       <button type="button" className="secondary-button" disabled={busy || !count}

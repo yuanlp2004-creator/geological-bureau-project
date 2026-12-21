@@ -26,7 +26,7 @@ export async function checkLegacyShortcuts(page, result, output) {
     transparent: img.alt === '', pixelated: getComputedStyle(img).imageRendering
   })))
   assert.ok(icons.every(img => img.loaded && img.transparent && img.pixelated === 'auto'))
-  check('Eight Qwen-redrawn 256px icons load with smooth scaling, icon-only buttons, hover titles and accessible names')
+  check('Eight 256px toolbar icons load with smooth scaling, icon-only buttons, hover titles and accessible names')
 
   const current = await call(page, '/api/v1/methods/current')
   const currentUrl = /\/api\/v1\/methods\/current$/

@@ -9,6 +9,7 @@ from pathlib import Path
 from ...db import utc_now
 from ..acquisition import AcquisitionError, AcquisitionService
 from ..analysis import calculation_profile
+from ..devices import DeviceService
 from ..legacy_migration import LegacyMigrationError
 from ..methods import MethodDomainError
 from ..spectrum_calibration import acquired_locations, legacy_location, locate_peaks
@@ -30,20 +31,46 @@ class FullTimeExport:
     def _batches(self):
         groups = defaultdict(list)
         with self.database.read() as db:
+            db.execute('BEGIN')
             sources = SpectrumMigrationService.source_records(db, ('cmt',), include_ignition=True)
+            # A prepared import creates one acquisition per source record.
+            # Read collection membership, numbers and task headers in one snapshot.
+            samples = db.execute(
+                f"SELECT id, task_id, task_name, burn_frame_count, sample_name, completed_at, method_id "
+                f"FROM ({AcquisitionService.spectrum_index_sql()}) "
+                "WHERE task_kind='sample' AND storage_mode='full_interval' ORDER BY id"
+            )
+            by_id = {row['id']: {
+                'id': row['id'], 'task_id': row['task_id'], 'burn_count': row['burn_frame_count'],
+                'name': row['task_name'], 'sample_name': row['sample_name'], 'created_at': row['completed_at'],
+                'method_bound': row['method_id'] is not None,
+            } for row in samples}
+            for target in db.execute("SELECT id,name,revision,updated_at,records_json FROM postprocessing_prepared_targets "
+                                     "WHERE storage_mode='full_interval' ORDER BY updated_at DESC"):
+                members = json.loads(target['records_json'])
+                if not members or not all(item['id'] in by_id for item in members):
+                    continue
+                key = f"prepared:{target['id']}:{target['revision']}"
+                for position, item in enumerate(members, 1):
+                    sample = by_id[item['id']]
+                    sample['collection_position'] = position
+                    groups[key].append(sample | {'name': target['name'], 'created_at': target['updated_at']})
+            previous = {row[0] for row in db.execute(
+                "SELECT members.value FROM postprocessing_conversion_runs r, json_each(r.sample_ids_json) members "
+                "WHERE json_extract(r.report_json, '$.target_id') IS NOT NULL AND r.status='converted'"
+            )}
         for row in sorted(sources, key=lambda row: (row['source_sha256'], row['record_index'], row['id'])):
             key = 'raw:' + row['source_sha256']
             groups[key].append({
                 'id': row['id'], 'burn_count': int(json.loads(row['ignition_json']).get('burn_count') or 0),
                 'name': row['source_filename'] or f"CMT · {row['source_sha256'][:12]}",
                 'created_at': row['imported_at'],
+                'sample_name': row['sample_name'] if 'sample_no_original' in row else row['sample_name'] or row['band_name'],
             })
-        for sample in reversed(self.acquisition.spectrum_records()):
-            if sample['task_kind'] == 'sample' and sample['storage_mode'] == 'full_interval':
-                groups[f"task:{sample['task_id']}"].append({
-                    'id': sample['id'], 'burn_count': sample['burn_frame_count'], 'name': sample['task_name'],
-                    'created_at': sample['completed_at'],
-                })
+        for sample in by_id.values():
+            if sample['id'] in previous and 'collection_position' not in sample:
+                sample['replaced'] = True
+            groups[f"task:{sample['task_id']}"].append(sample)
         return groups
 
     def options(self):
@@ -53,6 +80,9 @@ class FullTimeExport:
             'current_method': {'id': version['id'], 'name': current['title'], 'version': version['version']} if version else None,
             'sources': [{'id': key, 'name': rows[0]['name'], 'kind': 'cmt' if key.startswith('raw:') else 'sample',
                          **({'source_sha256': key[4:]} if key.startswith('raw:') else {}),
+                         **({'method_bound': all(row['method_bound'] for row in rows)} if not key.startswith('raw:') else {}),
+                         **({field: rows[0][field] for field in ('collection_position', 'replaced') if field in rows[0]}
+                            if key.startswith('task:') else {}),
                          'created_at': max(row['created_at'] or '' for row in rows),
                          'record_count': len(rows), 'burn_count': min(row['burn_count'] for row in rows)}
                         for key, rows in self._batches().items()],
@@ -65,6 +95,8 @@ class FullTimeExport:
         source, start, end = (payload[key] for key in ('source_id', 'start_frame', 'end_frame'))
         records = self._batches().get(source)
         if not records:
+            if source.startswith('prepared:'):
+                raise PostProcessingError('full_time_source_changed', '预备摄谱已更换或追加记录，请刷新后重新选择', status_code=409)
             raise PostProcessingError('full_time_source_missing', '未找到可导出的全时批次', status_code=404)
         common_frames = min(row['burn_count'] for row in records)
         if not 1 <= start <= end <= common_frames:
@@ -74,6 +106,13 @@ class FullTimeExport:
         version = current.get('referenced_version')
         if is_cmt and (version is None or version['id'] != payload.get('method_version_id')):
             raise PostProcessingError('full_time_method_required', '请打开当前方法并刷新后再导出 CMT', status_code=409)
+        if is_cmt:
+            try:
+                with self.database.read() as db:
+                    geometry = self.methods.bind_geometry(db, version['conditions'])
+                    drift = DeviceService.current_ccd_drift_um(db)
+            except MethodDomainError as exc:
+                raise PostProcessingError('full_time_layout_incompatible', exc.message, status_code=422) from exc
 
         legacy = is_cmt and calculation_profile(version['conditions']) == 'legacy_2_0_2'
         measurement = None
@@ -120,10 +159,15 @@ class FullTimeExport:
                         row = SpectrumMigrationService.source_record(db, record['id'])
                     if row['format'] != 'cmt' or source != 'raw:' + row['source_sha256']:
                         raise PostProcessingError('full_time_source_changed', '导出期间 CMT 批次发生变化，请刷新后重试', status_code=409)
-                    sample_name = row['sample_name'] or row['band_name']
+                    sample_name = record['sample_name']
                     layout = json.loads(row['layout_json'])
                     indices = layout.get('ccd_indices') or list(range(row['ccd_count']))
                     layout.update(ccd_count=row['ccd_count'], points_per_ccd=row['points_per_ccd'], ccd_indices=indices)
+                    check = geometry.check_legacy_layout(layout, allow_drift_um=drift, allow_subset=True, lines=version['lines'])
+                    if check.reason:
+                        raise PostProcessingError('full_time_layout_incompatible',
+                            f'第 {number} 条 CMT 记录与当前方法的 CCD 布局或色散曲线不相容，请打开匹配的方法后再导出。',
+                            status_code=422, details={'reason': check.reason, 'record_number': number})
                     locate = lambda line: legacy_location(layout, line.get('actual_wavelength_nm') or line['wavelength_nm'])
                     decode = legacy_exposure_source(row)
                     band_label = lambda slot: (None, indices[slot])
@@ -133,8 +177,8 @@ class FullTimeExport:
                 else:
                     snapshot = self.acquisition.spectrum_snapshot(record['id'], include_frames=True)
                     sample = snapshot['sample']
-                    sample_name = sample['sample_name']
-                    label = int(sample['repeat_index']) + 1
+                    sample_name = record['sample_name']
+                    label = number if source.startswith('prepared:') else int(sample['repeat_index']) + 1
                     version, method_name, positions = self._sample_method(snapshot, method_id, version, method_name)
                     locate = lambda line: positions.get(line['id'])
                     decode = lambda slot: acquired_exposure_frames(snapshot, slot)
@@ -207,6 +251,10 @@ class FullTimeExport:
                 ['未检出或越界的谱线数', missed], ['来源标识', source],
             ]:
                 append(information, row)
+            if source.startswith('prepared:'):
+                append(information, ['记录', '样品编号', '任务 ID', '样品记录 ID'])
+                for number, record in enumerate(records, 1):
+                    append(information, [number, record['sample_name'], record['task_id'], record['id']])
             if legacy:
                 append(information, ['计算档案', 'legacy_2_0_2'])
                 append(information, ['校线及背景计算帧范围', f'[1-{measurement_end}]'])

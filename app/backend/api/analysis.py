@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, Response
 from ..schemas.analysis import (
     AnalysisRunCreate,
     AnalysisStartRequest,
+    AnalysisStepRequest,
     AnalysisSampleNumbersFile,
     AnalysisSampleNumbersExport,
     AnalysisIntervention,
@@ -21,6 +22,7 @@ from ..schemas.analysis import (
     AnalysisCurvePublish,
     AnalysisMergeRequest,
     AnalysisCalibrationRequest,
+    AnalysisCalibrationSearchRequest,
     AnalysisTimeSeriesRequest,
     AnalysisIntensityOutputRequest,
     AnalysisSpectrumPrintRequest,
@@ -32,6 +34,7 @@ from ..schemas.analysis_responses import (
     AnalysisNumberFileResponse,
     AnalysisOptionsResponse,
     AnalysisRunResponse,
+    AnalysisRunSummary,
     AnalysisSavedCalibration,
     AnalysisSpectrumResponse,
 )
@@ -133,7 +136,18 @@ def preview_daily_calibration(run_id: int, sample_position: int,
     _: Session = Depends(require_permission('analysis.read')), runtime: Runtime = Depends(get_runtime),
     scope: Literal['reference', 'all'] = 'all', measurement_passes: int | None = Query(default=None, ge=1, le=64)) -> dict:
     with translate_errors(AnalysisError):
-        return runtime.analysis_service().calibration_preview(run_id, sample_position, scope=scope, measurement_passes=measurement_passes)
+        return runtime.analysis_service().calibration_preview(
+            run_id, sample_position, scope=scope, measurement_passes=measurement_passes)
+
+
+@router.post('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration/preview', tags=['analysis'],
+             response_model=AnalysisCalibrationPreview, response_model_exclude_unset=True)
+def preview_calibration_from_current_points(run_id: int, sample_position: int, payload: AnalysisCalibrationSearchRequest,
+    _: Session = Depends(require_permission('analysis.read')), runtime: Runtime = Depends(get_runtime),
+    scope: Literal['reference', 'all'] = 'all', measurement_passes: int | None = Query(default=None, ge=1, le=64)) -> dict:
+    with translate_errors(AnalysisError):
+        return runtime.analysis_service().calibration_preview(
+            run_id, sample_position, scope=scope, measurement_passes=measurement_passes, search_points=payload.search_points)
 
 
 @router.post('/api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration', tags=['analysis'],
@@ -165,6 +179,17 @@ def analysis_options(
     return {**runtime.analysis_service().options(),'preferences':settings['analysis'],'intensity_output_defaults':settings['intensity_output']}
 
 
+
+
+@router.get("/api/v1/analyses/run-summaries", tags=["analysis"], response_model=list[AnalysisRunSummary])
+def list_analysis_run_summaries(
+    limit: int = Query(default=50, ge=1, le=200),
+    before_id: int | None = Query(default=None, ge=1, le=2**63 - 1),
+    _: Session = Depends(require_permission("analysis.read")),
+    *,
+    runtime: Runtime = Depends(get_runtime),
+) -> list[dict[str, Any]]:
+    return runtime.analysis_service().run_summaries(limit, before_id=before_id)
 
 
 @router.get("/api/v1/analyses/runs", tags=["analysis"],
@@ -221,13 +246,21 @@ def start_analysis_run(
              response_model=AnalysisRunResponse, response_model_exclude_unset=True)
 def step_analysis_run(
     run_id: int,
+    payload: AnalysisStepRequest | None = None,
     session: Session = Depends(require_permission("analysis.execute")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with translate_errors(AnalysisError):
+    observation = payload or AnalysisStepRequest()
+    if (observation.monitor or observation.observed_checkpoint_id is not None) and 'analysis.intervene' not in session.permissions:
+        raise HTTPException(403, detail={'code': 'permission_denied', 'message': '需要慢进人工干预权限'})
+    # Keep the settings connection open (no read transaction) across the
+    # measurement and log writes so SQLite need not close/reopen the WAL for each.
+    with translate_errors(AnalysisError), runtime.database.read() as db:
         return runtime.messages.task(runtime.analysis_service().step(run_id, session.user_id,
-            log_measurement=runtime.service.get_settings()['analysis']['log_analysis']), source='analysis', category='analysis')
+            monitor=observation.monitor, observed_checkpoint_id=observation.observed_checkpoint_id,
+            log_measurement=runtime.service.get_settings(connection=db)['analysis']['log_analysis']),
+            source='analysis', category='analysis')
 
 
 @router.post("/api/v1/analyses/runs/{run_id}/intervene", tags=["analysis"],
@@ -242,6 +275,7 @@ def intervene_analysis_run(
     with translate_errors(AnalysisError):
         return runtime.messages.task(runtime.analysis_service().intervene(
             run_id, payload.action, payload.adjusted_position, payload.reason, session.user_id,
+            checkpoint_id=payload.checkpoint_id,
             log_measurement=runtime.service.get_settings()['analysis']['log_analysis']), source='analysis', category='analysis')
 
 

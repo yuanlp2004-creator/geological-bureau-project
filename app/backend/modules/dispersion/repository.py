@@ -49,7 +49,7 @@ class DispersionRepository:
                 points = result["residuals"]
                 validate_calibration_points([point["wavelength_nm"] for point in points],
                                             [point["measured_position"] for point in points])
-                result["publishable"] = len(points) == result["point_count"]
+                result["publishable"] = len(points) == result["point_count"] and len(result["coefficients"]) == 3
             except DispersionError:
                 pass
         return result
@@ -181,7 +181,7 @@ class DispersionRepository:
         task["calibrations"] = [
             self._calibration_view(db, row)
             for row in db.execute(
-                "SELECT * FROM dispersion_calibration_versions WHERE source_task_id=? ORDER BY version DESC, id DESC",
+                "SELECT * FROM dispersion_calibration_versions WHERE source_task_id=? ORDER BY id DESC",
                 (task_id,),
             ).fetchall()
         ]
@@ -281,12 +281,13 @@ class DispersionRepository:
                 "states": [state.value for state in DispersionState],
             }
 
-    def _import_wdt(self, db, task_id: int, layout, source_id: int, actor) -> None:
+    def _import_wdt(self, db, task_id: int, layout, source_id: int, actor, *, source=None) -> None:
         from ..spectrum_migration import SpectrumMigrationService
         from ..legacy_migration import LegacyMigrationError
 
         try:
-            source = SpectrumMigrationService.source_record(db, source_id)
+            if source is None:
+                source = SpectrumMigrationService.source_record(db, source_id)
         except LegacyMigrationError as exc:
             raise DispersionError(exc.code, str(exc), status_code=404) from exc
         geometry = json.loads(source["layout_json"])
@@ -314,8 +315,8 @@ class DispersionRepository:
                 for slot, index in enumerate(indices):
                     start = (frame * len(indices) + slot) * per_ccd * 2
                     raw = blob[start : start + per_ccd * 2]
-                    values = list(struct.unpack(f"<{per_ccd}H", raw))
-                    peak = max(values)
+                    compressor = zlib.compressobj(1, memLevel=6, strategy=zlib.Z_RLE)
+                    compressed = compressor.compress(raw) + compressor.flush()
                     db.execute(
                         (
                             "INSERT INTO dispersion_task_frames(task_id,phase,frame_index,ccd_index,points_bl"
@@ -327,7 +328,7 @@ class DispersionRepository:
                             phase,
                             frame,
                             index,
-                            zlib.compress(raw),
+                            compressed,
                             per_ccd,
                             hashlib.sha256(raw).hexdigest(),
                             source["source_sha256"],
@@ -336,6 +337,11 @@ class DispersionRepository:
                             source["measure_time"] or utc_now(),
                         ),
                     )
+                    # Only the final burn is used in last_event. Persist every original frame above.
+                    if phase != "burn" or frame != count - 1:
+                        continue
+                    values = list(struct.unpack(f"<{per_ccd}H", raw))
+                    peak = max(values)
                     event_ccds.append(
                         {
                             "ccd_index": index,

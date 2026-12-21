@@ -46,7 +46,8 @@ def test_analysis_geometry_error_contract(tmp_path, conditions, code):
     run = service.create_run({'acquisition_sample_ids': sample_ids, 'method_version_id': version_id})
     line = {'id': 'probe', 'wavelength_nm': -1000000.0}
     with database.read() as db, pytest.raises(AnalysisError) as caught:
-        service.inputs.candidate(db, run, {'conditions': conditions}, [line], 0, 0)
+        stored_run, _, _ = service.repository._context(db, run['id'])
+        service.inputs.candidate(db, stored_run, {'conditions': conditions}, [line], 0, 0)
     assert caught.value.code == code
     assert caught.value.status_code == 409
     assert caught.value.details['line_id'] == 'probe'
@@ -57,3 +58,17 @@ def test_analysis_does_not_read_geometry_tables_directly():
     geometry_query = re.compile(r'\b(?:FROM|JOIN)\s+(?:ccd_layouts|dispersion_calibrations)\b', re.I)
     for path in analysis.rglob('*.py'):
         assert not geometry_query.search(path.read_text(encoding='utf-8-sig')), path
+
+
+def test_drift_is_measured_at_the_line_even_with_identical_intercepts(tmp_path):
+    database = Database(tmp_path / 'detector.sqlite3')
+    database.initialize()
+    with database.read() as db:
+        locator = MethodService(database).bind_geometry(db, {})
+        line = {'wavelength_nm': locator.wavelength_at(0, 900)}
+        source = locator.prepared_layout()
+        source['ws_cof'][1] += .14
+        check = locator.check_legacy_layout(source, allow_drift_um=300, lines=[line])
+        assert check.reason == 'dispersion_offset' and check.coefficient_offset_um == 504
+        assert locator.check_legacy_layout(source, allow_drift_um=504, lines=[line]).reason is None
+        assert locator.with_legacy_layout(source).locate(line['wavelength_nm']).point == 936

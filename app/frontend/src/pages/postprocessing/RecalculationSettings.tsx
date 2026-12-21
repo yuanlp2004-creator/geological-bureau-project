@@ -7,6 +7,7 @@ import { fitModes, standardCurveLineLabel } from '../analysis/StandardCurveWorks
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import type { RecalculationSelection, SelectionChange } from './recalculationSelection'
 import { formatMeasureTime } from './formatting'
+import type { useRecalculationCatalog } from './useRecalculationCatalog'
 
 type Source = PostProcessingRecalculationOptions['sources'][number]
 
@@ -14,12 +15,16 @@ function sourceLabel(source: Source) {
   if (source.kind !== 'sample') return source.label || source.id
   const task = source.task_id == null ? source.id : `任务 #${source.task_id}`
   const repeat = source.repeat_index == null ? '' : ` · 重复 ${source.repeat_index + 1}`
-  return `${source.label || '未编号'} · ${task}${repeat}`
+  const original = source.original_name && source.original_name !== source.label ? `（原 ${source.original_name}）` : ''
+  return `${source.label || '未编号'}${original} · ${task}${repeat}`
 }
 
 type Props = {
+  unloaded: { sources: string[]; curves: number[] }
+  pagination: ReturnType<typeof useRecalculationCatalog>['pagination']
   options: PostProcessingRecalculationOptions
   selection: RecalculationSelection
+  emptyMessage: string
   change: (change: SelectionChange) => void
   sourceQuery: string
   setSourceQuery: (query: string) => void
@@ -31,11 +36,17 @@ type Props = {
 }
 
 export function RecalculationSettings({
-  options, selection, change, sourceQuery, setSourceQuery, availableCurves, toggleCurve,
-  confirmation, feedback: recalculateFeedback, onClose
+  options, selection, change, emptyMessage, sourceQuery, setSourceQuery, availableCurves, toggleCurve,
+  confirmation, feedback: recalculateFeedback, onClose, pagination, unloaded
 }: Props) {
   const { records: confirmationRecords, checked: allowOlderMethod, set: confirm } = confirmation
   const { methodVersionId, profile, selectedSources, selectedCurves } = selection
+  const { loadPage, loadingPage, curvePages } = pagination
+  const curveKey = `${methodVersionId}:${profile}`
+  const beforeCurve = curveKey in curvePages ? curvePages[curveKey] : options.next_curve
+  const methodNames = useMemo(() => new Map(options.methods.map(method => [
+    method.method_version_id, `${method.name} · v${method.version} · #${method.method_id}`,
+  ])), [options.methods])
   const filteredSources = useMemo(() => {
     const query = sourceQuery.trim().toLocaleLowerCase()
     if (!query) return options.sources
@@ -65,7 +76,7 @@ export function RecalculationSettings({
             <option value="">请选择</option>
             {options.methods.map((method) => (
               <option key={method.method_version_id} value={method.method_version_id}>
-                {method.name} · v{method.version}
+                {methodNames.get(method.method_version_id)}
               </option>
             ))}
           </select>
@@ -112,6 +123,13 @@ export function RecalculationSettings({
             />
           </label>
           <div className="postprocessing-choice-list sources">
+            {unloaded.sources.length > 0 && <button type="button" className="secondary-button"
+              onClick={() => change({ type: 'sources', ids: unloaded.sources, invert: true })}>
+              取消选择未加载的 {unloaded.sources.length} 条记录</button>}
+            {options.next_result && <button type="button" className="secondary-button" disabled={loadingPage}
+              onClick={() => void loadPage({ page: 'results', before_result: options.next_result })}>加载更早的 PDT</button>}
+            {options.next_sample && <button type="button" className="secondary-button" disabled={loadingPage}
+              onClick={() => void loadPage({ page: 'samples', before_sample: options.next_sample })}>加载更早的样品</button>}
             {filteredSources.length === 0 && <div className="postprocessing-empty">没有可选的重算源记录</div>}
             {filteredSources.map((source) => (
               <label
@@ -125,7 +143,7 @@ export function RecalculationSettings({
                 />
                 <span>
                   <strong title={sourceLabel(source)}>{sourceLabel(source)}</strong>
-                  <small>{source.kind === 'result' ? '结果' : '样品'} · {formatMeasureTime(source.measure_time)}</small>
+                  <small>{source.kind === 'result' ? '结果' : methodNames.get(source.method_version_id ?? 0) ?? '样品'} · {formatMeasureTime(source.measure_time)}</small>
                 </span>
               </label>
             ))}
@@ -135,7 +153,7 @@ export function RecalculationSettings({
         <div {...recalculateFeedback.field('curve_snapshot_ids')} className="postprocessing-list-section">
           <div className="postprocessing-list-heading">
             <div>
-              <strong>曲线快照</strong>
+              <strong>重算曲线</strong>
               <span>
                 {selectedCurves.length} / {availableCurves.length}
               </span>
@@ -150,8 +168,15 @@ export function RecalculationSettings({
             </div>}
           </div>
           <div className="postprocessing-choice-list curves">
+            {unloaded.curves.length > 0 && <button type="button" className="secondary-button"
+              onClick={() => change({ type: 'restore', selection: {
+                ...selection, selectedCurves: selectedCurves.filter(id => !unloaded.curves.includes(id)),
+              } })}>取消选择未加载的 {unloaded.curves.length} 条曲线</button>}
+            {beforeCurve && methodVersionId && <button type="button" className="secondary-button" disabled={loadingPage}
+              onClick={() => void loadPage({ page: 'curves', before_curve: beforeCurve,
+                method_version_id: methodVersionId, calculation_profile: profile })}>加载此方法更早的曲线</button>}
             {availableCurves.length === 0 && (
-              <div className="postprocessing-empty">当前方法与计算模式没有可发布曲线</div>
+              <div className="postprocessing-empty">{emptyMessage}</div>
             )}
             {availableCurves.map((curve) => (
               <label
@@ -166,7 +191,7 @@ export function RecalculationSettings({
                 <span>
                   <strong>{curve.element && curve.wavelength_nm != null
                     ? standardCurveLineLabel({ element: curve.element, wavelength_nm: curve.wavelength_nm }) + ' nm'
-                    : '标准曲线'} · 快照 #{curve.id}</strong>
+                    : '标准曲线'} · {curve.curve_source === 'method_standards' ? '方法标准点' : `快照 #${curve.id}`}</strong>
                   <small>{curve.fit_mode === 'linear' ? '直线拟合' : fitModes[curve.fit_mode]} · {curve.coordinate_type === 'normal' ? '普通坐标' : '对数坐标'}</small>
                 </span>
               </label>

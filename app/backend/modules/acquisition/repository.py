@@ -21,7 +21,10 @@ from ..methods import MethodService, OpticalCatalog
 
 
 _ANALYSIS_SAMPLE_SELECT = """
-    SELECT s.id, s.task_id, s.sample_name, s.sample_kind, s.repeat_index, s.result_sha256,
+    SELECT s.id, s.task_id, s.sample_name_original, s.sample_kind, s.repeat_index, s.result_sha256,
+           CASE WHEN n.sample_id IS NULL THEN s.sample_name ELSE COALESCE(n.number_name, '') END AS sample_name,
+           n.number_group, n.number_position,
+           json_extract(t.excitation_condition_json, '$.capture_turn.multiple') AS single_of_multiple,
            t.name AS task_name, t.method_version_id, t.method_id, t.method_version,
            s.status='completed' AND s.finalized=1 AS completed_and_finalized,
            s.sample_kind='preheat' AS preheat,
@@ -29,6 +32,7 @@ _ANALYSIS_SAMPLE_SELECT = """
            EXISTS(SELECT 1 FROM acquisition_management_tasks m WHERE m.task_id=t.id) AS management_sample,
            EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id) AS discarded
     FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id
+    LEFT JOIN acquisition_sample_numbers n ON n.sample_id=s.id
 """
 
 
@@ -36,6 +40,20 @@ class AcquisitionRepository:
     def __init__(self, database: Database):
         self.database = database
         self.sample_queues = SampleQueueService(database)
+
+    @staticmethod
+    def require_queue_available(db, queue_item_id: int | None, task_id: int | None = None) -> None:
+        if queue_item_id is None:
+            return
+        pending = db.execute(
+            "SELECT id,name FROM acquisition_tasks WHERE queue_item_id=? AND id IS NOT ? "
+            "AND discarded_at IS NULL AND status NOT IN ('draft','stopped','failed','completed') "
+            "ORDER BY id LIMIT 1", (queue_item_id, task_id)).fetchone()
+        if pending:
+            raise AcquisitionError(
+                'queue_item_in_progress',
+                f"该样号正在任务 #{pending['id']}「{pending['name']}」中摄谱，请打开原任务续测，或结束原任务后重测。",
+                details={'task_id': pending['id']}, status_code=409)
 
     @staticmethod
     def _profile_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -183,6 +201,11 @@ class AcquisitionRepository:
             binding = (config['plan'][runtime['turn_index']]['monitoring'] if config
                        else mon_cfg.get('binding', {}))
             state = get_monitoring_state(db, task_id)
+            from .compensation import sample_compensations
+            notices = sample_compensations(db, [s['id'] for s in samples if s['finalized']])
+            for sample in samples:
+                if sample['id'] in notices:
+                    sample['compensation_notice'] = notices[sample['id']]
             if state['status'] == 'pending' and not binding.get('monitored'):
                 state['status'] = 'unmonitored'
             result["monitoring"] = {
@@ -211,8 +234,10 @@ class AcquisitionRepository:
             filters.append("t.task_kind='sample' AND json_extract(t.excitation_condition_json, '$.sample_session_id')=?")
             args.append(sample_session_id)
         if search and search.strip():
-            filters.append("(instr(lower(t.name), lower(?)) > 0 OR instr(lower(t.sample_name), lower(?)) > 0)")
-            args.extend([search.strip(), search.strip()])
+            filters.append("""(instr(lower(t.name), lower(?)) > 0 OR instr(lower(t.sample_name), lower(?)) > 0
+                OR EXISTS(SELECT 1 FROM acquisition_samples s JOIN acquisition_sample_numbers n ON n.sample_id=s.id
+                          WHERE s.task_id=t.id AND instr(lower(n.number_name), lower(?)) > 0))""")
+            args.extend([search.strip()] * 3)
         if not include_discarded:
             filters.append("""t.discarded_at IS NULL AND (
                 NOT EXISTS(SELECT 1 FROM acquisition_samples s
@@ -236,11 +261,12 @@ class AcquisitionRepository:
         return [
             dict(row)
             for row in db.execute(
-                f"""SELECT id, sample_name, sample_kind, repeat_index, result_sha256 AS input_sha256,
+                f"""SELECT id, sample_name, sample_name_original, number_position, number_group,
+                           sample_kind, repeat_index, result_sha256 AS input_sha256,
                            task_id AS acquisition_task_id, task_name AS acquisition_task_name,
                            method_version_id, method_id, method_version
                     FROM ({_ANALYSIS_SAMPLE_SELECT})
-                    WHERE completed_and_finalized AND NOT preheat AND NOT discarded
+                    WHERE completed_and_finalized AND NOT preheat AND NOT discarded AND NOT COALESCE(single_of_multiple, 0)
                           AND method_version_id IS NOT NULL
                     ORDER BY task_id DESC, repeat_index"""
             )
@@ -549,6 +575,9 @@ class AcquisitionRepository:
             db.execute(
                 "UPDATE acquisition_samples SET sample_name=?, updated_at=? WHERE task_id=?", (name, utc_now(), task_id)
             )
+            # A later explicit whole-task rename supersedes any earlier list assignment.
+            db.execute("DELETE FROM acquisition_sample_numbers WHERE sample_id IN "
+                       "(SELECT id FROM acquisition_samples WHERE task_id=?)", (task_id,))
             db.execute(
                 "UPDATE acquisition_tasks SET sample_name=?, naming_mode='post', updated_at=? WHERE id=?",
                 (name, utc_now(), task_id),

@@ -3,11 +3,24 @@ import type * as Contract from './coreResponses.generated'
 import type { SamEncoding } from './sampleQueues'
 export type CalibrationPreview = Contract.AnalysisCalibrationPreview
 export type ManualAnalysisPoints = Record<string, number>
-export type MeasurementCalibration = { sample_position: number; reference_source_key: string; lines_source_key: string; passes: number; manual_points?: ManualAnalysisPoints }
-export const previewDailyCalibration = (token: string, runId: number, sample: number, scope: 'reference' | 'all', measurementPasses?: number) => {
+export type MeasurementCalibration = {
+  sample_position: number
+  reference_source_key: string
+  lines_source_key: string
+  passes: number
+  manual_points?: ManualAnalysisPoints
+  reference_search_points?: ManualAnalysisPoints
+  lines_search_points?: ManualAnalysisPoints
+}
+export const previewDailyCalibration = (token: string, runId: number, sample: number, scope: 'reference' | 'all',
+  measurementPasses?: number, searchPoints?: ManualAnalysisPoints) => {
   const query = new URLSearchParams({ scope })
   if (measurementPasses !== undefined) query.set('measurement_passes', String(measurementPasses))
-  return request<CalibrationPreview>(`/api/v1/analyses/runs/${runId}/spectra/${sample}/calibration?${query}`, { headers: { Authorization: `Bearer ${token}` } })
+  const endpoint = `/api/v1/analyses/runs/${runId}/spectra/${sample}/calibration`
+  const headers = { Authorization: `Bearer ${token}` }
+  return searchPoints
+    ? request<CalibrationPreview>(`${endpoint}/preview?${query}`, { method: 'POST', headers, body: JSON.stringify({ search_points: searchPoints }) })
+    : request<CalibrationPreview>(`${endpoint}?${query}`, { headers })
 }
 export const saveDailyCalibration = (token: string, runId: number, sample: number, mode: 'measured' | 'theoretical' | 'stored', scope: 'reference' | 'all',
   measuredLineIds?: string[], measurementPasses?: number, manualPoints?: ManualAnalysisPoints) =>
@@ -88,6 +101,9 @@ export const analysisApi = {
     ),
   analysisOptions: (token: string) =>
     request<AnalysisOptions>('/api/v1/analyses/options', { headers: { Authorization: `Bearer ${token}` } }),
+  analysisRunSummaries: (token: string, beforeId?: number) =>
+    request<Contract.AnalysisRunSummary[]>(`/api/v1/analyses/run-summaries${beforeId ? `?before_id=${beforeId}` : ''}`,
+      { headers: { Authorization: `Bearer ${token}` } }),
   analysisRuns: (token: string) =>
     request<AnalysisRun[]>('/api/v1/analyses/runs', { headers: { Authorization: `Bearer ${token}` } }),
   createAnalysisRun: (token: string, payload: Record<string, unknown>) =>
@@ -104,15 +120,16 @@ export const analysisApi = {
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({ calibration })
     }),
-  stepAnalysisRun: (token: string, runId: number) =>
+  stepAnalysisRun: (token: string, runId: number, observation?: { monitor: boolean; observed_checkpoint_id?: number }) =>
     request<AnalysisRun>(`/api/v1/analyses/runs/${runId}/step`, {
       method: 'POST',
+      body: observation && JSON.stringify(observation),
       headers: { Authorization: `Bearer ${token}` }
     }),
   interveneAnalysisRun: (
     token: string,
     runId: number,
-    payload: { action: 'accept' | 'discard'; adjusted_position?: number | null; reason: string }
+    payload: { action: 'accept' | 'discard'; checkpoint_id?: number; adjusted_position?: number | null; reason: string }
   ) =>
     request<AnalysisRun>(`/api/v1/analyses/runs/${runId}/intervene`, {
       method: 'POST',

@@ -20,7 +20,17 @@ def test_queue_contract_preserves_empty_selection_and_duplicate_import(method_cl
     assert client.put(current, json={"queue_id": queue["id"]}).raise_for_status().json() == queue
     assert client.put(current, json={"queue_id": None}).raise_for_status().json() is None
     data = {"filename": "contract.sam", "content": "S0\t1\n,\t0\n"}
-    imported = client.post(path + "/import", json=data).raise_for_status().json()
+    conflict = client.post(path + "/import", json=data)
+    assert conflict.status_code == 409
+    detail = conflict.json()["detail"]
+    assert detail["code"] == "queue_import_confirmation_required"
+    preview = detail["details"]
+    assert preview["queue_id"] == queue["id"]
+    assert preview["differences"][0]["current"]["name"] == "A"
+    assert preview["differences"][0]["incoming"]["name"] == "S0"
+    assert service.get(queue["id"]) == queue
+    imported = client.post(path + "/import", json={**data, "replace_revision": preview["revision"]}).raise_for_status().json()
+    assert imported["id"] == queue["id"] and imported["items"][0]["pre_name"] == "S0"
     assert imported["source_sha256"]
     assert imported == service.get(imported["id"])
     assert client.post(path + "/import", json=data).raise_for_status().json() == imported

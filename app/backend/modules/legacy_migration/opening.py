@@ -21,7 +21,7 @@ OPEN_RULES = {
 }
 
 
-def open_legacy_file(path_value, purpose, actor, *, methods, spectra, results):
+def open_legacy_file(path_value, purpose, actor, *, methods, spectra, results, preview=None):
     path = Path(path_value.strip()).expanduser()
     if path.suffix.lower() not in OPEN_RULES[purpose][0]:
         raise LegacyMigrationError('legacy_open_format_invalid', '所选文件类型不适用于当前功能')
@@ -36,8 +36,13 @@ def open_legacy_file(path_value, purpose, actor, *, methods, spectra, results):
                     method_ids=run['report']['imported']['methods'], record_ids=[],
                     source_sha256=run['source_files']['mtd']['sha256'], issues=run['report'].get('issues', []))
     service = spectra if path.suffix.lower() in {'.cdt', '.cmt', '.edt', '.wdt'} else results
-    staged = service.stage(str(path), actor)
-    run = service.commit(staged['id'], actor)
+    if (path.suffix.lower() == '.cmt' and purpose != 'batch-spectra') or purpose == 'dispersion':
+        run = spectra.open_file(str(path), actor, preview=preview)
+        reused = run.get('already_committed')
+    else:
+        staged = service.stage(str(path), actor)
+        run = service.commit(staged['id'], actor)
+        reused = staged.get('already_committed')
     sha = run['source_file']['sha256']
     records = service.opened_records(sha)
     # Reusing a committed import must not change its provenance or original commit time.
@@ -45,6 +50,6 @@ def open_legacy_file(path_value, purpose, actor, *, methods, spectra, results):
         with methods.database.write() as db:
             record_event(db, actor, 'legacy_migration.open', 'legacy_file', None,
                          {'source_sha256': sha, 'name': path.name, 'format': records[0]['format']})
-    return dict(format=path.suffix.lower()[1:], run_id=run['id'], reused=bool(staged.get('already_committed')),
+    return dict(format=path.suffix.lower()[1:], run_id=run['id'], reused=bool(reused),
                 method_ids=[], record_ids=[row['id'] for row in records], records=records,
                 source_sha256=sha, issues=run['report'].get('issues', []))

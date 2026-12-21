@@ -110,12 +110,21 @@ try {
       '--strictPort'
     ],
     path.join(app, 'frontend'),
-    { VITE_API_TARGET: backendUrl },
+    // The runner owns the server lifetime. EOF on ignored stdin must not stop Vite mid-test.
+    { VITE_API_TARGET: backendUrl, CI: 'true' },
     'vite'
   )
   await ready(url, vite)
   browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || 'msedge' })
+  const traceFailures = context => {
+    if (!process.env.API_BROWSER_TRACE) return
+    context.on('requestfailed', request => {
+      const reason = request.failure()?.errorText
+      if (reason !== 'net::ERR_ABORTED') console.warn('Request failed', request.method(), new URL(request.url()).pathname, reason)
+    })
+  }
   const context = await browser.newContext({ acceptDownloads: true })
+  traceFailures(context)
   const page = await context.newPage()
   activePage = page
   const errors = []
@@ -143,7 +152,7 @@ try {
   if (testAnalysisOptions) {
     await page.getByTestId('workspace').waitFor()
     const { checkAnalysisOptions } = await import('./analysis_options_workflow.mjs')
-    await checkAnalysisOptions(page, checks, analysisFixture)
+    await checkAnalysisOptions(page, checks, analysisFixture, output)
     const { checkAnalysisQualityDialog } = await import('./analysis_quality_dialog_workflow.mjs')
     await checkAnalysisQualityDialog(page, checks, analysisFixture)
   }
@@ -224,9 +233,30 @@ try {
     const { checkLegacyExposure } = await import('./legacy_exposure_workflow.mjs')
     await checkLegacyExposure(page, checks, output)
   }
+  if (process.argv.includes('--dispersion-line-search')) {
+    const { checkDispersionLineSearch } = await import('./legacy_dispersion_workflow.mjs')
+    await checkDispersionLineSearch(page, checks)
+  }
   if (process.argv.includes('--spectrum-file-workflows')) {
     const { checkSpectrumFileWorkflows } = await import('./spectrum_file_workflow.mjs')
     await checkSpectrumFileWorkflows(page, data, checks, logIn)
+  }
+  if (process.argv.includes('--legacy-viewing')) {
+    const { call } = await import('./contract_browser_support.mjs')
+    const { prepareContinuousCaptureMethod } = await import('./continuous_capture_workflow.mjs')
+    const { checkLegacyViewing } = await import('./legacy_viewing_workflow.mjs')
+    await prepareContinuousCaptureMethod(page)
+    const base = '/api/v1/acquisitions/tasks'
+    const draft = await call(page, base, { name: '查看权限验证', task_kind: 'evaporation', burn_frame_count: 4 })
+    assert.equal(draft.profile.transport, 'simulator')
+    let task = await call(page, `${base}/${draft.id}/start`, {})
+    for (let i = 0; i < 12 && task.status !== 'completed'; i++) task = await call(page, `${base}/${draft.id}/step`, {})
+    assert.equal(task.status, 'completed')
+    const result = { checks, layouts: [] }
+    await checkLegacyViewing(page, result, output, undefined, data)
+    await writeFile(path.join(output, 'legacy-viewing.json'), JSON.stringify(result, null, 2))
+    await page.getByRole('button', { name: '退出登录', exact: true }).click()
+    await logIn(page, adminName, adminPassword)
   }
   if (process.argv.includes('--disclosure-cleanup')) {
     const { checkDisclosureCleanup } = await import('./disclosure_cleanup_workflow.mjs')
@@ -243,6 +273,10 @@ try {
   if (process.argv.includes('--method-save')) {
     const { checkMethodSave } = await import('./method_save_workflow.mjs')
     await checkMethodSave(page, analysisFixture, { checks, layouts: [] }, output)
+  }
+  if (process.argv.includes('--spectral-layout')) {
+    const { checkSpectralLayout } = await import('./spectral_layout_workflow.mjs')
+    await checkSpectralLayout(page, checks, output)
   }
   if (process.argv.includes('--standard-points-grid')) {
     const { checkStandardPointsGrid } = await import('./standard_points_workflow.mjs')
@@ -291,6 +325,10 @@ try {
   if (process.argv.includes('--serial-device')) {
     const { checkSerialProfiles } = await import('./serial_device_workflow.mjs')
     await checkSerialProfiles(page, { checks }, output)
+  }
+  if (process.argv.includes('--sample-entry-dialog')) {
+    const { checkSampleEntryDialog } = await import('./sample_entry_dialog_workflow.mjs')
+    await checkSampleEntryDialog(page, checks)
   }
   if (process.argv.includes('--capture-continuation')) {
     const { checkCaptureContinuation } = await import('./capture_continuation_workflow.mjs')
@@ -432,6 +470,7 @@ try {
 
   // Controlled bridge tests exercise client/native command mapping, not an actual OS dialog.
   const desktop = await browser.newContext()
+  traceFailures(desktop)
   await desktop.addInitScript(() => {
     window.__r4NativeCalls = []
     const recovered = sessionStorage.getItem('r4.recovered-generation')
@@ -477,6 +516,9 @@ try {
     const ws = await boundary.eventSocketUrl('sample token')
     const cancelDirectory = await boundary.selectLegacyDirectory()
     const cancelSave = await boundary.savePdfFile(new Blob(['%PDF-test']), 'test.pdf')
+    await boundary.savePdfFile(new Blob(['%PDF-test']), 'Cu"10-v4-方法参数.pdf')
+    await boundary.saveFile(new Blob(['data']), 'NUL.txt')
+    await boundary.saveFile(new Blob(['data']), '过期.txt', () => false)
     window.__r4NativeResult = 'C:\\selected'
     const selected = await boundary.selectLegacyDirectory()
     window.__r4NativeError = true
@@ -503,6 +545,8 @@ try {
     contentType: 'application/pdf',
     bytes: [...Buffer.from('%PDF-test')]
   })
+  assert.deepEqual(result.calls.filter(c => c.command === 'save_export_file').map(c => c.args.fileName),
+    ['test.pdf', 'Cu_10-v4-方法参数.pdf', '_NUL.txt'])
   checks.push('controlled Tauri bridge: shared handshake, key, retry, file bytes, picker/save cancellation and failure')
   activePage = nativePage
   await logIn(nativePage, adminName, adminPassword)

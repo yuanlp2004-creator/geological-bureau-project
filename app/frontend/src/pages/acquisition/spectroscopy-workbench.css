@@ -168,11 +168,34 @@
 :root .app-shell [data-capture-screen][hidden] { display: none !important; }
 :root .app-shell .spectroscopy-workbench .spectroscopy-mode-content:is(.sample-acquisition-page, .dispersion-page[data-view='capture']) { padding-inline: 0; padding-bottom: 0; }
 :root .app-shell .spectroscopy-task-list { padding: 18px; }
+:root .app-shell .spectroscopy-task-list > .surface-heading { flex-wrap: wrap; }
+:root .app-shell .spectroscopy-task-list .surface-heading h2 { display: flex; align-items: center; gap: 8px; }
+:root .app-shell .spectroscopy-task-list .task-list-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 16px;
+  border: 1px dashed var(--ui-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ui-soft) 58%, var(--surface));
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+:root .app-shell .spectroscopy-task-list .task-list-empty svg { color: var(--ui-accent); margin-bottom: 4px; }
+:root .app-shell .spectroscopy-task-list .task-list-empty strong { font-size: 15px; color: var(--ui-text); }
+:root .app-shell .spectroscopy-task-list .count-badge {
+  border-radius: 5px; padding: 1px 7px; color: var(--ui-muted); background: var(--ui-soft); font-variant-numeric: tabular-nums;
+}
 :root .app-shell .spectroscopy-task-list .capture-history {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted);
 }
-:root .app-shell .capture-history input { width: 192px; min-height: 30px; }
-:root .app-shell .capture-history button { min-height: 30px; padding: 4px 10px; }
+:root .app-shell .spectroscopy-task-list .capture-history input { width: 192px; padding-inline: 10px; }
+:root .app-shell .spectroscopy-task-list .capture-history button { display: inline-flex; align-items: center; gap: 6px; padding-inline: 12px; }
+:root .app-shell .spectroscopy-task-list .capture-history :is(input, button):not(:hover, :focus, :disabled) {
+  border-color: color-mix(in srgb, var(--ui-control-border) 42%, var(--ui-border));
+}
 :root .app-shell .spectroscopy-task-table-wrap { overflow: auto; scrollbar-gutter: stable; max-height: 540px; margin-top: 17px; }
 :root .app-shell .spectroscopy-task-table { --task-action-inset: 24px; table-layout: auto; min-width: 640px; }
 :root .app-shell .spectroscopy-task-table .task-name-column { width: 224px; }
@@ -187,15 +210,19 @@
   justify-items: center;
 }
 :root .app-shell .spectroscopy-task-table :is(th, td) { text-align: left; vertical-align: middle; }
-:root .app-shell .spectroscopy-task-table td { overflow-wrap: anywhere; }
+:root .app-shell .spectroscopy-task-list .spectroscopy-task-table th { background: var(--ui-soft); color: var(--ui-muted); font-weight: 600; }
+:root .app-shell .spectroscopy-task-list .spectroscopy-task-table td { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; padding-block: 8px; }
+:root .app-shell .spectroscopy-task-list .spectroscopy-task-table tbody tr:is(:hover, :focus-within) td {
+  background: color-mix(in srgb, var(--ui-selected) 60%, var(--surface));
+}
 :root .app-shell .spectroscopy-task-table :is(th, td):nth-child(2) { white-space: nowrap; }
 :root .app-shell .spectroscopy-task-table :is(th, td):last-child { text-align: center; white-space: nowrap; }
 :root .app-shell .spectroscopy-task-list .task-status-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
   color: var(--ui-muted);
   background: var(--ui-soft);
   font-size: 12px;
@@ -220,15 +247,47 @@
   background: var(--ui-selected);
   border-color: color-mix(in srgb, var(--ui-accent) 32%, var(--ui-border));
 }
-:root .app-shell .spectroscopy-task-list .spectroscopy-task-actions > .task-view { background: var(--surface); }
+:root .app-shell .spectroscopy-task-list .spectroscopy-task-actions > :is(.task-view, .task-delete) {
+  color: var(--ui-muted); background: transparent; border-color: transparent; box-shadow: none;
+}
 :root .app-shell .spectroscopy-task-list .spectroscopy-task-actions > .task-open:enabled:is(:hover, :focus-visible) {
+  color: var(--ui-accent);
   background: var(--ui-selected);
   border-color: var(--ui-accent);
 }
-:root .app-shell .spectroscopy-task-list .spectroscopy-task-actions > .task-delete { color: var(--muted); }
 :root .app-shell .spectroscopy-task-list .spectroscopy-task-actions > .task-delete:enabled:is(:hover, :focus-visible) {
   color: var(--ui-danger);
   background: var(--ui-danger-bg);
+  border-color: color-mix(in srgb, var(--ui-danger) 32%, transparent);
+}
+
+/* Only the task list's delete dialog uses the destructive action palette. */
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog {
+  border-radius: 12px; border-color: var(--ui-border); box-shadow: 0 16px 44px rgb(8 24 45 / 22%), 0 3px 10px rgb(8 24 45 / 8%);
+}
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog > header {
+  padding: 20px 16px 0 68px; min-height: 56px; border: none;
+}
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog > header .icon-button:not(:hover, :focus-visible) {
+  background: transparent; border-color: transparent; color: var(--ui-muted);
+}
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog .task-delete-symbol {
+  position: absolute; z-index: 3; inset: 21px auto auto 24px; pointer-events: none;
+  box-sizing: border-box; width: 34px; height: 34px; padding: 8px;
+  color: var(--ui-danger); background: var(--ui-danger-bg); border-radius: 8px;
+}
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog > .spectroscopy-task-fields { padding: 16px 24px 22px; }
+:root .app-shell .spectroscopy-task-list .task-delete-question { margin: 0; font-size: 15px; color: var(--ui-text); }
+:root .app-shell .spectroscopy-task-list .task-delete-note { margin: 6px 0 0; font-size: 13px; color: var(--ui-muted); }
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog > footer {
+  margin-inline: 24px; padding: 16px 0 20px; gap: 10px; border-color: var(--ui-border);
+}
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog > footer button { padding-inline: 17px; font-size: 14px; }
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog .task-confirm-delete {
+  color: #fff; background: #bc3042; border: 1px solid #ae2739;
+}
+:root .app-shell .spectroscopy-task-list > dialog.spectroscopy-task-dialog .task-confirm-delete:enabled:is(:hover, :focus-visible) {
+  background: #a62032; border-color: #981c2e;
 }
 :root .app-shell .spectroscopy-task-summary { display: grid; gap: 12px; margin: 0 0 16px; }
 :root .app-shell .spectroscopy-task-summary > div { display: grid; gap: 4px; }

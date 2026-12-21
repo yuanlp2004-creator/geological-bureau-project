@@ -1,6 +1,7 @@
 import { useEffect, type RefObject } from 'react'
 
-export function useButtonShortcuts(root: RefObject<HTMLElement | null>, active = true) {
+export function useButtonShortcuts(root: RefObject<HTMLElement | null>, active = true,
+  lineSelector?: RefObject<HTMLSelectElement | null>) {
   useEffect(() => {
     if (!active) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -11,7 +12,8 @@ export function useButtonShortcuts(root: RefObject<HTMLElement | null>, active =
       const button = [...root.current.querySelectorAll<HTMLButtonElement>('button[aria-keyshortcuts]')]
         .find(button => button.getAttribute('aria-keyshortcuts')?.toLowerCase().split(' ').includes(chord))
       if (!button) return
-      if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]')
+      const lineCalibration = target !== null && target === lineSelector?.current && (chord === 'f5' || chord === 'f6')
+      if ((!lineCalibration && target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"]'))
         || document.querySelector('dialog[open], [aria-modal="true"]')) {
         if (/^F\d+$/.test(key)) event.preventDefault()
         return
@@ -24,5 +26,5 @@ export function useButtonShortcuts(root: RefObject<HTMLElement | null>, active =
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [root, active])
+  }, [root, active, lineSelector])
 }

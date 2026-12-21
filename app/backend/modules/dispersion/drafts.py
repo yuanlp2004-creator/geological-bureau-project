@@ -40,6 +40,9 @@ def _conditions(payload, retest_source, next_band_name, capture_turn) -> dict:
     if capture_turn:
         condition['capture_turn'] = capture_turn
         condition['reference_coefficients'] = capture_turn['reference_coefficients']
+    if retest_source and 'original_layout_id' in inputs:
+        condition['original_layout_id'] = inputs['original_layout_id']
+        condition['reference_coefficients'] = inputs['reference_coefficients']
     return condition
 
 
@@ -79,6 +82,8 @@ class DispersionDrafts:
             method_version = revision.version
         now = utc_now()
         condition = _conditions(payload, retest_source, next_band_name, capture_turn)
+        if 'reference_coefficients' in condition:
+            layout = {**dict(layout), 'reference_coefficients': condition['reference_coefficients']}
         cursor = db.execute(
             (
                 "INSERT INTO dispersion_tasks(name, status, device_profile_id, ccd_layout_id, "
@@ -144,15 +149,17 @@ class DispersionDrafts:
         self, db: sqlite3.Connection, source: dict, tasks: list[dict], actor_user_id: int | None, *,
         band_name: str | None,
     ) -> int:
-        shared = ('device_profile_id', 'ccd_layout_id', 'method_id', 'method_version')
-        if any(t[key] != source[key] for t in tasks for key in shared):
+        shared = ('device_profile_id', 'method_id', 'method_version')
+        # 校间距时各角独立生成布局。核对原始设备布局后仍按各角修正后的间距复制。
+        layouts = {t['condition'].get('original_layout_id', t['ccd_layout_id']) for t in tasks}
+        if len(layouts) != 1 or any(t[key] != source[key] for t in tasks for key in shared):
             raise DispersionError('dispersion_retest_changed', '各转角的设备或方法不一致，请核对后新建任务', status_code=409)
         name = source['name']
         if band_name is None:
             suffix = f"_重测{db.execute('SELECT MAX(id)+1 FROM dispersion_tasks').fetchone()[0]}"
             name = name[:120 - len(suffix)] + suffix
         group = uuid4().hex
-        fields = (*shared, 'ccd_indices', 'frame_count', 'dark_frame_count', 'pre_excitation_seconds',
+        fields = (*shared, 'ccd_layout_id', 'ccd_indices', 'frame_count', 'dark_frame_count', 'pre_excitation_seconds',
                   'sampling_period_seconds', 'residual_limit_points')
         created = []
         for task in tasks:

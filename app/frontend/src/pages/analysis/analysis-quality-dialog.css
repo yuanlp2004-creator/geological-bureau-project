@@ -28,6 +28,7 @@
   overflow-wrap: anywhere;
 }
 .analysis-quality-dialog .quality-identifiers strong { margin-left: 4px; color: var(--ink); }
+.analysis-quality-dialog .quality-identifiers select { max-width: 190px; }
 .analysis-quality-dialog .quality-details {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);

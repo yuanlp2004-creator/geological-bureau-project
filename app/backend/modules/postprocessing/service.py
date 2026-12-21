@@ -63,9 +63,17 @@ class PostProcessingService:
     def conversions(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.repository.conversions(limit)
 
-    def recalculation_options(self, limit: int = 300) -> dict[str, Any]:
+    def recalculation_options(self, limit: int = 300, *, page: str = 'all', before_result: int | None = None,
+                              before_sample: int | None = None, before_curve: int | None = None,
+                              focus_result: int | None = None, method_version_id: int | None = None,
+                              calculation_profile: str | None = None) -> dict[str, Any]:
         limit = max(1, min(int(limit), 500))
-        return self.repository.recalculation_options(limit, self.recalculation.analysis.recalculation_curves(limit))
+        curves = self.recalculation.analysis.recalculation_curves(
+            limit + 1, method_version_id=method_version_id, before_id=before_curve,
+            calculation_profile=calculation_profile,
+        ) if page in {'all', 'curves'} else []
+        return self.repository.recalculation_options(limit, curves, page=page, before_result=before_result,
+                                                     before_sample=before_sample, focus_result=focus_result)
 
     def recalculation_curve(self, snapshot_id: int, draft: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
@@ -128,7 +136,7 @@ class PostProcessingService:
             except ResultMigrationError as exc:raise PostProcessingError(exc.code,exc.message) from exc
         printing=AppService(self.database).get_settings()['printing'];table=[]
         for item in tables:
-            if table and table[0]!=item['table'][0]:raise PostProcessingError('intensity_columns_mismatch','请选择相同谱线布局的 PDT，或分别输出')
+            if table and tables[0]['layout']!=item['layout']:raise PostProcessingError('intensity_columns_mismatch','请选择相同谱线布局的 PDT，或分别输出')
             table=item['table'] if not table else table+item['table'][1:]
         job=None
         if fmt in {'pdf','print'}:

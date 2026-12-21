@@ -13,13 +13,14 @@ async function sampleFixture(page) {
   assert.ok(simulator)
   const frameCount = 3
   const method = await call(page, '/api/v1/methods', { name: 'FIX-MEASUREMENT', conditions: {
+    simulation_model: 'method-peaks-v1',
     selected_ccds: [0], frame_count: frameCount, dark_frame_count: 0, sampling_period_seconds: 1, pre_excitation_seconds: 1,
     angle_exposures: [{ angle_deg: 0, start_frame: 1, end_frame: frameCount, storage_mode: 'full_interval' }]
   } })
   const line = JSON.parse(await readFile(new URL('./fixtures/station17-line.json', import.meta.url), 'utf8'))
   for (const wave of [line.wavelength_nm, 255]) {
     await call(page, `/api/v1/methods/${method.id}/lines`, { ...line, wavelength_nm: wave,
-      actual_wavelength_nm: wave, lower_peak: 100, minimum_peak_ratio: 1.1 })
+      actual_wavelength_nm: wave, background_offset_points: 20, lower_peak: 100, minimum_peak_ratio: 1.1 })
   }
   await call(page, `/api/v1/methods/${method.id}/publish`, {})
   let task = await call(page, '/api/v1/acquisitions/tasks', {
@@ -41,13 +42,13 @@ async function checkAnalysis(page, host, checks, { a, b }) {
     const r = window.__fix
     const { AnalysisPage } = await import('/src/pages/analysis/AnalysisPage.tsx')
     Object.assign(r, { a, b, pending: [], steps: [], advancing: false })
-    r.api.analysisRuns = async () => [b, a]
-    r.api.stepAnalysisRun = async (token, id) => {
+    r.api.analysisRunSummaries = async () => [b, a]
+    r.api.stepAnalysisRun = async (token, id, observation) => {
       if (r.advancing) throw new Error('Overlapping analysis steps')
       r.advancing = true
       try {
         r.steps.push(id)
-        return await r.originals.stepAnalysisRun(token, id)
+        return await r.originals.stepAnalysisRun(token, id, observation)
       } finally {
         r.advancing = false
       }
@@ -57,6 +58,13 @@ async function checkAnalysis(page, host, checks, { a, b }) {
   }, { a, b })
   const batch = host.getByLabel('选择分析批次', { exact: true })
   const choose = run => batch.selectOption(String(run.id))
+  // Switching locks the selector until the in-flight selection is closed.
+  // Keep the old request unresolved to verify late success and failure ownership.
+  const closePending = async () => {
+    assert.ok(await batch.isDisabled())
+    await button(host, '关闭样品分析').click()
+    assert.equal(await batch.inputValue(), '')
+  }
   const assertSelected = async (id, name) => {
     await page.waitForFunction(({ id, name }) => window.__fix.current?.id === id && window.__fix.current.name === name, { id, name })
     assert.equal(await batch.inputValue(), String(id))
@@ -68,6 +76,7 @@ async function checkAnalysis(page, host, checks, { a, b }) {
     r.api.analysisRun = (_t, id) => new Promise((resolve, reject) => r.pending.push({ id, resolve, reject }))
   })
   await choose(a)
+  await closePending()
   await choose(b)
   await page.evaluate(() => {
     const r = window.__fix
@@ -77,7 +86,9 @@ async function checkAnalysis(page, host, checks, { a, b }) {
   await settle(page)
   await assertSelected(b.id, 'FIX-B-current')
   await choose(a)
+  await closePending()
   await choose(b)
+  await closePending()
   await choose(a)
   assert.deepEqual(await page.evaluate(() => window.__fix.pending.map(item => item.id)), [a.id, b.id, a.id, b.id, a.id])
   await page.evaluate(() => {
@@ -97,7 +108,9 @@ async function checkAnalysis(page, host, checks, { a, b }) {
   await start.click()
   const calculation = page.getByRole('dialog', { name: '分析计算', exact: true })
   await calculation.getByText(/FIX-A.*测量已完成/).waitFor()
-  assert.deepEqual(await page.evaluate(() => window.__fix.steps), [a.id, a.id, a.id])
+  const monitored = (await call(page, '/api/v1/analyses/options')).preferences.look_band
+  const stepsA = Array(monitored ? 4 : 3).fill(a.id)
+  assert.deepEqual(await page.evaluate(() => window.__fix.steps), stepsA)
   const completed = await call(page, `/api/v1/analyses/runs/${a.id}`)
   assert.equal(completed.status, 'completed')
   assert.equal(completed.line_results.length, 3)
@@ -108,14 +121,15 @@ async function checkAnalysis(page, host, checks, { a, b }) {
   await assertSelected(b.id, b.name)
   await waitForSpectrumInk(plot)
   await calibrateOperatorDesk(page, host)
+  const firstLine = page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/analyses/runs/${b.id}/step`)
   await start.click()
-  await page.waitForFunction(() => window.__fix.current?.status === 'running')
-  await settle(page)
+  await firstLine
+  await page.keyboard.press('Space')
+  await host.locator('[aria-label="继续测量"]:enabled').waitFor()
+  assert.equal(await host.locator('.analysis-desk-adjustment,.analysis-measurement-status').count(), 0)
   assert.equal(await batch.isDisabled(), true)
-  assert.deepEqual(await page.evaluate(() => window.__fix.steps), [a.id, a.id, a.id])
-  await start.click()
-  await page.waitForFunction(() => window.__fix.current?.checkpoint?.status === 'pending')
-  assert.deepEqual(await page.evaluate(() => window.__fix.steps), [a.id, a.id, a.id, b.id])
+  assert.equal(await host.locator('.analysis-inline-review').count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.__fix.steps), [...stepsA, b.id])
   assert.equal((await call(page, `/api/v1/analyses/runs/${b.id}`)).status, 'paused')
   await button(host, '停止测量并关闭').click()
   await page.evaluate(() => {
@@ -129,7 +143,7 @@ async function checkAnalysis(page, host, checks, { a, b }) {
   await page.evaluate(() => window.__fix.unmountedReject(new Error('UNMOUNTED-ERROR')))
   await settle(page)
   assert.equal(await page.evaluate(() => window.__fix.toasts.includes('UNMOUNTED-ERROR')), false)
-  checks.push('FIX-07/GAP-03: slow mode waits for one manual step and pauses, unmounted request cannot display an old error')
+  checks.push('FIX-07/GAP-03: old slow draft pauses in place on the first line, unmounted request cannot display an old error')
 }
 
 async function checkDispersion(page, host, checks, { simulatorId }) {
@@ -246,18 +260,20 @@ async function checkLineRetry(page, host, checks) {
     }
     r.mount(SpectralLinesPanel, {
       methodId: method.id, conditions: method.version.conditions, methodOptions, visible: true, copying: false,
-      editorRef: null, importedStandards: false, canWrite: true, onBusyChange: () => {}, onChanged: async () => {}
+      editorRef: null, methodActions: null, invalidLine: false, onCancelEdit: () => {}, onExit: () => {},
+      importedStandards: false, canWrite: true, onBusyChange: () => {}, onChanged: async () => {}
     })
     return method.id
   })
   await host.locator('.spectral-line-card').first().waitFor()
-  await button(host, '添加谱线').click()
+  await button(host, '增加谱线').click()
   const input = host.getByLabel('理论波长 (nm)', { exact: true })
   await input.fill('260.1234')
-  const save = button(host.locator('.spectral-editor-surface'), '添加谱线')
+  const save = button(host.locator('.spectral-actions'), '确定')
   await save.click()
   await host.getByText('FIX-SAVE-FAILED', { exact: true }).waitFor()
-  assert.equal(await host.getByRole('heading', { name: '添加谱线', exact: true }).count(), 1)
+  assert.equal(await button(host, '增加谱线').isDisabled(), true)
+  assert.equal(await host.locator('.spectral-line-card.active').count(), 0)
   assert.equal(await input.inputValue(), '260.1234')
   await save.click()
   const selected = host.locator('.spectral-line-card.active').filter({ hasText: '260.1234' })
@@ -273,11 +289,17 @@ async function checkLineRetry(page, host, checks) {
 }
 
 async function checkSpectra(page, host, checks, { sample, taskId, frameCount }) {
-  const values = await page.evaluate(async ({ sample, taskId, frameCount }) => {
+  const source = `/api/v1/spectra/sample:${sample}`
+  const displayed = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return decodeURIComponent(url.pathname) === source && url.searchParams.get('intensity_mode') === 'legacy_2_0_2'
+  })
+  const stored = await page.evaluate(async ({ sample, taskId, frameCount }) => {
     const r = window.__fix
     Object.assign(r.api, r.originals)
     const { SpectrumViewerPage } = await import('/src/pages/spectra/SpectrumViewerPage.tsx')
-    // The viewer recomputes the selected interval from full frames, unlike the stored float32 summary.
+    // This fixture has one-second cycles and no dark current. Its stored ADC
+    // average provides an independent reference for the legacy float32 mean.
     const record = await r.api.spectrum(r.token, `sample:${sample}`, {
       ccd: 0, detail: 'summary', intensityMode: 'stored', exposureStart: 1, exposureEnd: frameCount
     })
@@ -288,8 +310,16 @@ async function checkSpectra(page, host, checks, { sample, taskId, frameCount }) 
   await setViewerDisplayMode(host, 'single')
   await host.locator('.legacy-spectrum-banner').filter({ hasText: 'NEWVIEW' }).waitFor()
   await waitForSpectrumInk(host)
+  const record = await (await displayed).json()
+  assert.equal(record.intensity_mode, 'legacy_2_0_2')
+  const values = record.ccd.points.map(point => point.value)
+  assert.deepEqual(values, stored.map(Math.fround))
+  const csvRequest = page.waitForRequest(request => decodeURIComponent(new URL(request.url()).pathname) === source + '/export')
   const csvDownload = page.waitForEvent('download')
   await button(host, '导出').click()
+  const query = new URL((await csvRequest).url()).searchParams
+  assert.equal(query.get('intensity_mode'), 'legacy_2_0_2')
+  assert.deepEqual([query.get('exposure_start'), query.get('exposure_end')], ['1', String(frameCount)])
   const csv = await readFile(await (await csvDownload).path(), 'utf8')
   const [labels, ...rows] = csv.trim().split(/\r?\n/).map(row => row.split(','))
   assert.equal(labels[0], 'point_index')
@@ -304,8 +334,12 @@ async function checkSpectra(page, host, checks, { sample, taskId, frameCount }) 
   await button(host, '打印谱图').click()
   const dialog = page.getByRole('dialog', { name: '显示与打印', exact: true })
   await dialog.waitFor()
+  const pdfRequest = page.waitForRequest(request => decodeURIComponent(new URL(request.url()).pathname) === source + '/print-pdf')
   const pdfDownload = page.waitForEvent('download')
   await button(dialog, '保存谱图 PDF').click()
+  const print = (await pdfRequest).postDataJSON()
+  assert.equal(print.intensity_mode, 'legacy_2_0_2')
+  assert.deepEqual([print.exposure_start, print.exposure_end], [1, frameCount])
   const pdf = await readFile(await (await pdfDownload).path())
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-')
   assert.ok(pdf.length > 1000)
@@ -325,7 +359,8 @@ export async function checkFixes(page, checks) {
     host.id = 'fix-checks'
     // Context menus are portalled to the body and must sit above this test surface.
     host.style.cssText = 'position:fixed;inset:0;background:white;z-index:100;overflow:auto'
-    document.body.append(host)
+    // The real desks rely on .app-shell for fixed-height spectrum layout.
+    document.querySelector('.app-shell').append(host)
     const root = createRoot(host), originals = { ...api }, token = sessionStorage.getItem('geospectrum.token')
     const toasts = []
     const onToast = message => toasts.push(message)

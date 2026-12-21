@@ -28,6 +28,14 @@ def restore_imported_exposure(payload: dict[str, Any]) -> bool:
     return True
 
 
+def pdt_method_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Only a detached PDT view may recover a misdecoded legacy flag without a new revision."""
+    if not payload.get('legacy_migration', {}).get('evidence'):
+        return payload, False
+    copy = deepcopy(payload)
+    return copy, restore_imported_exposure(copy)
+
+
 def legacy_payload(payload: dict[str, Any], connection=None, method_id: int | None = None) -> dict[str, Any]:
     result = deepcopy(payload)
     provenance = result.get('legacy_migration', {})

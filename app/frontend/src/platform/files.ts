@@ -22,7 +22,16 @@ const exportContentType = (fileName: string): string => {
   return 'text/plain'
 }
 
-export async function saveFile(blob: Blob, fileName: string, isCurrent?: () => boolean): Promise<string | null> {
+// Business names can contain characters that Windows forbids in a suggested
+// filename. Keep the method/sample itself and the document contents intact.
+function exportFileName(suggestion: string): string {
+  const leaf = suggestion.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(leaf) ? '_' + leaf : leaf
+}
+
+export async function saveFile(blob: Blob, suggestion: string, isCurrent?: () => boolean): Promise<string | null> {
+  const fileName = exportFileName(suggestion)
+  if (isCurrent && !isCurrent()) return null
   // 桌面写盘必须经过 Rust 校验边界；只有浏览器开发模式使用对象 URL 下载。
   // 各功能页面不得另行实现第三套保存路径。
   const invoke = window.__TAURI__?.core?.invoke

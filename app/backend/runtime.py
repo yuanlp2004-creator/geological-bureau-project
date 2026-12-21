@@ -58,7 +58,7 @@ class Runtime:
         self._acquisition_service_instance = None
 
     def methods_service(self) -> MethodService:
-        return MethodService(self.database)
+        return MethodService(self.database, archived_calibrations=DispersionService.archived_calibration_ids)
 
     def spectral_lines_service(self) -> SpectralLineService:
         return SpectralLineService(self.database)

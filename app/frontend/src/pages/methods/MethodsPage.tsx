@@ -1,9 +1,12 @@
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import './method-conditions.css'
 import { PageHeading } from '../../components/PageHeading'
 import { useConfirmation } from '../../components/ActionConfirmation'
 import {
   AlertTriangle,
   Check,
+  CircleCheck,
+  Pencil,
   PlayCircle,
   Plus,
   Printer,
@@ -198,6 +201,17 @@ export function MethodsPage({
     }, notifyError)
   }
 
+  const saveButton = canWrite && selected && (
+    <button
+      className="primary-button"
+      onClick={saveMethod}
+      disabled={busy || Boolean(composer) || selected.status === 'deleted' || Boolean(conditionProblem) || !conditions}
+    >
+      <Save size={15} />
+      保存
+    </button>
+  )
+
   const workbench = (
     <div
       className="page-content methods-page refined-page"
@@ -209,102 +223,101 @@ export function MethodsPage({
         onImported={async () => {
           if (await library.appendImports()) onToast('方法已加入列表，请选择要打开的已保存方法')
         }} />}
-      <section className="surface method-action-bar method-context-bar">
-        <div className="method-context-main">
-          <div className="method-picker">
-            <select
-              aria-label="选择编辑方法"
-              title={selected?.name}
-              value={selectedId ?? ''}
-              onChange={(event) => chooseMethod(Number(event.target.value))}
-              disabled={busy || methods.length === 0}
-            >
-              {methods.length === 0 && <option value="">暂无方法</option>}
-              {methods.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                  {item.is_current ? ' · 当前运行' : ''}
-                  {item.status === 'paused' ? ' · 已停用' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-          {selected && (
-            <div className="method-context-status">
-              <span className={`version-chip ${selectedVersion?.state}`}>
-                {unsaved ? '待保存' : '已保存'}
-              </span>
-              {selected.status !== 'active' && (
-                  <span className="issue-chip">{selected.status === 'paused' ? '已停用' : '已删除'}</span>
-              )}
-              {issues.length > 0 && (
-                <span className="issue-chip">
-                  <AlertTriangle size={13} />
-                  {issues.length} 项待修正
+      {(editorSection !== 'lines' || !selected || !conditions) && (
+        <section className="surface method-action-bar method-context-bar">
+          <div className="method-context-main">
+            <div className="method-picker">
+              <select
+                aria-label="选择编辑方法"
+                title={selected?.name}
+                value={selectedId ?? ''}
+                onChange={(event) => chooseMethod(Number(event.target.value))}
+                disabled={busy || methods.length === 0}
+              >
+                {methods.length === 0 && <option value="">暂无方法</option>}
+                {methods.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                    {item.is_current ? ' · 当前运行' : ''}
+                    {item.status === 'paused' ? ' · 已停用' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {selected && (
+              <div className="method-context-status">
+                <span className={`version-chip ${selectedVersion?.state}`}
+                  data-pending={editorSection === 'conditions' ? unsaved : undefined}>
+                  {editorSection === 'conditions' && (unsaved
+                    ? <Pencil size={13} aria-hidden="true" />
+                    : <CircleCheck size={14} aria-hidden="true" />)}
+                  {unsaved ? '待保存' : '已保存'}
                 </span>
+                {selected.status !== 'active' && (
+                    <span className="issue-chip">{selected.status === 'paused' ? '已停用' : '已删除'}</span>
+                )}
+                {issues.length > 0 && (
+                  <span className="issue-chip">
+                    <AlertTriangle size={13} />
+                    {issues.length} 项待修正
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="method-context-actions">
+            <div className="method-actions">
+              {canWrite && selected && (
+                <>
+                  {saveButton}
+                  {selected.published_version && (!selected.is_current || selected.status === 'paused') && selected.status !== 'deleted' && (
+                    <button
+                      className="secondary-button"
+                      onClick={() => void openSelectedMethod(selected.id)}
+                      disabled={busy || Boolean(composer) || Boolean(conditionProblem)}
+                      title={unsaved ? '使用已发布版本，尚未发布的草稿不会生效' : undefined}
+                    >
+                      <PlayCircle size={15} />
+                      使用方法
+                    </button>
+                  )}
+                  <button
+                    className="icon-button danger"
+                    title="删除方法"
+                    onClick={() => void deleteMethod()}
+                    disabled={busy || Boolean(composer)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </>
               )}
             </div>
-          )}
-        </div>
-        <div className="method-context-actions">
-          <div className="method-actions">
-            {canWrite && selected && (
-              <>
-                <button
-                  className="primary-button"
-                  onClick={saveMethod}
-                  disabled={busy || Boolean(composer) || selected.status === 'deleted' || Boolean(conditionProblem) || !conditions}
-                >
-                  <Save size={15} />
-                  保存
-                </button>
-                {selected.published_version && (!selected.is_current || selected.status === 'paused') && selected.status !== 'deleted' && (
-                  <button
-                    className="secondary-button"
-                    onClick={() => void openSelectedMethod(selected.id)}
-                    disabled={busy || Boolean(composer) || Boolean(conditionProblem)}
-                    title={unsaved ? '使用已发布版本，尚未发布的草稿不会生效' : undefined}
-                  >
-                    <PlayCircle size={15} />
-                    使用方法
-                  </button>
-                )}
-                <button
-                  className="icon-button danger"
-                  title="删除方法"
-                  onClick={() => void deleteMethod()}
-                  disabled={busy || Boolean(composer)}
-                >
-                  <Trash2 size={15} />
-                </button>
-              </>
-            )}
-          </div>
-          <div className="method-library-actions file-actions">
-            <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="methods" label="打开方法文件" disabled={busy} onOpened={async result => {
-              if (unsaved || formDirty || lineDirty) {
-                if (await library.appendImports()) onToast('方法已加入列表，当前未保存的编辑内容已保留')
-              } else if (await load({ preferredId: result.method_ids[0] })) {
-                onToast('方法库已打开，请从列表选择要使用的方法')
-              }
-            }}/>
-            <button className="secondary-button" onClick={refresh} disabled={busy}>
-              <RefreshCw size={16} />
-              刷新
-            </button>
-            {canWrite && (
-              <button
-                className={selected ? 'secondary-button' : 'primary-button'}
-                disabled={busy || Boolean(composer)}
-                onClick={() => beginComposer('create')}
-              >
-                <Plus size={16} />
-                新建方法
+            <div className="method-library-actions file-actions">
+              <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="methods" label="打开方法文件" disabled={busy} onOpened={async result => {
+                if (unsaved || formDirty || lineDirty) {
+                  if (await library.appendImports()) onToast('方法已加入列表，当前未保存的编辑内容已保留')
+                } else if (await load({ preferredId: result.method_ids[0] })) {
+                  onToast('方法库已打开，请从列表选择要使用的方法')
+                }
+              }}/>
+              <button className="secondary-button" onClick={refresh} disabled={busy}>
+                <RefreshCw size={16} />
+                刷新
               </button>
-            )}
+              {canWrite && (
+                <button
+                  className={selected ? 'secondary-button' : 'primary-button'}
+                  disabled={busy || Boolean(composer)}
+                  onClick={() => beginComposer('create')}
+                >
+                  <Plus size={16} />
+                  新建方法
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
       {loadError && (
         <div className="auth-error">
           <AlertTriangle size={15} />
@@ -421,6 +434,13 @@ export function MethodsPage({
                 <SpectralLinesPanel
                   key={`lines:${selected.id}:${lineEditorRevision}`}
                   editorRef={lineEditor}
+                  invalidLine={invalidLine}
+                  onCancelEdit={trackInvalidNumbers}
+                  methodActions={editorSection === 'lines' && <>
+                    <span className="spectral-method-name" title={selected.name}>{selected.name}</span>
+                    {unsaved && <span className="version-chip draft">待保存</span>}
+                    {saveButton}
+                  </>}
                   visible={editorSection === 'lines'}
                   copying={composer === 'copy'}
                   onBusyChange={setLineBusy}
@@ -465,7 +485,7 @@ export function MethodsPage({
           </button>
           <button type="button" aria-current={editorSection === 'lines' ? 'page' : undefined}
             onClick={() => chooseSection('lines')}>
-            分析谱线 <span className="method-line-count">{selectedVersion?.lines?.length ?? 1}</span>
+            分析谱线 <span className="method-line-count">{selectedVersion?.lines?.filter(line => !line.reference_baseline).length ?? 0}</span>
           </button>
           <button type="button" aria-current={editorSection === 'print' ? 'page' : undefined}
             onClick={() => chooseSection('print')}>

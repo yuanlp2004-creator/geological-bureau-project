@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { copyFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
 
 const originals = fileURLToPath(new URL('../../Spec Source/Bin/DATA/', import.meta.url))
 const tabs = [
@@ -42,6 +42,13 @@ export async function checkOutputHistory(page, checks, data, output) {
       return
     }
     await heading.getByRole('textbox').waitFor({state:'hidden'})
+    if (name.endsWith('.cmt')) {
+      assert.match(response.headers()['content-type'], /^application\/x-ndjson/)
+      const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line))
+      assert.equal(events.at(-1).type, 'opened')
+      assert.ok(events.slice(0, -1).every(event => event.type === 'header'))
+      return events.at(-1).data
+    }
     return response.json()
   }
   await visit()
@@ -81,8 +88,11 @@ export async function checkOutputHistory(page, checks, data, output) {
       assert.equal(await table.innerText(), shown)
       await order(label, [second, first])
     } else {
-      const frames = JSON.parse(other.records[0].ignition_json).burn_count
-      assert.equal(await select('全时结束帧').inputValue(), String(frames))
+      const { sources } = await call(page, '/api/v1/postprocessing/full-time')
+      const batch = sources.find(source => source.source_sha256 === other.source_sha256)
+      assert.equal(batch.record_count, other.record_ids.length)
+      assert.ok(batch.burn_count > 0)
+      assert.equal(await select('全时结束帧').inputValue(), String(batch.burn_count))
       assert.equal(await select('全时起始帧').inputValue(), '1')
     }
     await button('刷新').click()
@@ -111,4 +121,51 @@ export async function checkOutputHistory(page, checks, data, output) {
   await setWorkspaceTheme(page, 'light')
   await page.setViewportSize({width: 1280, height: 720})
   checks.push('重载后独立恢复三种来源，宽窄两种布局操作区均贴齐标题右侧')
+  await heading.getByRole('tab', { name: '分析报告', exact: true }).click()
+  await ready()
+  await checkHistoricalReport(page, checks, button('刷新'))
+}
+
+async function checkHistoricalReport(page, checks, refresh) {
+  const root = '/api/v1/reports'
+  const [first] = await call(page, root)
+  const frozen = await call(page, root + '/' + first.id + '/confirm', {})
+  const source = frozen.model.legacy_sources[0].id
+  const payload = { legacy_result_ids: [source], report_number: '历史报告',
+    filters: { sample_name: frozen.model.rows[0].sample_name, element: frozen.model.rows[0].element } }
+  for (let i = 0; i < 200; i++) await call(page, root, payload)
+  const host = page.getByTestId('reports-page')
+  const picker = host.getByRole('combobox', { name: '选择报告版本', exact: true })
+  const older = host.getByRole('button', { name: '加载更早报告', exact: true })
+  await page.setViewportSize({ width: 1060, height: 680 })
+  await refresh.click()
+  await older.waitFor()
+  const ids = () => picker.evaluate(el => [...el.options].slice(1).map(o => Number(o.value)))
+  assert.equal((await ids()).length, 50)
+  // An intervening insert must not shift the cursor and duplicate a row.
+  await call(page, root, payload)
+  for (const count of [100, 150, 200, 201]) {
+    await older.click()
+    await picker.locator('option').nth(count).waitFor({ state: 'attached' })
+    assert.equal(new Set(await ids()).size, count)
+  }
+  assert.equal(await older.count(), 0)
+  await picker.selectOption(String(first.id))
+  await host.locator('.report-summary').getByText(first.report_number + ' v' + first.version, { exact: true }).waitFor()
+  assert.match(await picker.locator('option:checked').innerText(), new RegExp('旧 DAT #' + source))
+  await refresh.click()
+  await older.waitFor()
+  assert.equal(await picker.inputValue(), String(first.id))
+  assert.ok(await host.locator('.report-output').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await host.getByRole('button', { name: '预览', exact: true }).click()
+  const preview = host.getByRole('dialog')
+  await preview.frameLocator('iframe').getByText(first.report_number, { exact: false }).first().waitFor()
+  const download = page.waitForEvent('download')
+  const exporting = page.waitForResponse(r => r.url().endsWith(root + '/' + first.id + '/exports'))
+  await preview.getByRole('button', { name: '导出', exact: true }).click()
+  assert.equal((await exporting).status(), 200)
+  assert.equal(await (await download).failure(), null)
+  assert.equal((await call(page, root + '/' + first.id)).model_sha256, frozen.model_sha256)
+  await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  checks.push('201 份报告跨页无重复，并发新增不打乱顺序，刷新保留旧确认件且可按原快照导出')
 }

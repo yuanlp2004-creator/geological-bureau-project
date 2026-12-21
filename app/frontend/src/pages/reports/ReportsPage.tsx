@@ -5,11 +5,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ReportBuilder, type ReportDraft, type ReportSource } from './ReportBuilder'
 import type { ReportSummary } from '../../api/reports'
 import { ReportExportPanel } from './ReportExportPanel'
-import { ReportOutput, ReportPreview, type ReportPreviewState } from './ReportOutput'
+import { ReportOutput, ReportPreview, ReportSampleNumbers, type ReportPreviewState } from './ReportOutput'
 import { api, type PrinterOption, type Report, type ReportTemplate } from '../../api'
 
 type Props = { source: ReportSource | null; onSourceChange: (source: ReportSource) => void; actionsTarget?: HTMLElement | null; actionsActive?: boolean; canReadAnalysis?: boolean; token: string; canWrite: boolean; canExport: boolean; onToast: (message: string) => void }
 type SelectedPreview = ReportPreviewState & { reportId: number; requestId: number; selectionId: number }
+const reportPageSize = 50
 
 function reportInput(item?: OutputSource): ReportSource | null {
   if (!item || (item.kind !== 'dat' && item.kind !== 'analysis')) return null
@@ -26,6 +27,8 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     if (next) onSourceChange(next)
   }
   const [reports, setReports] = useState<ReportSummary[]>([])
+  const [olderBefore, setOlderBefore] = useState<number>()
+  const [listLoading, setListLoading] = useState(false)
   const [templates, setTemplates] = useState<ReportTemplate[]>([])
   const [printers, setPrinters] = useState<PrinterOption[]>([])
   const [active, setActive] = useState<Report | null>(null)
@@ -68,10 +71,14 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     if (!actionsActive) closePreview()
   }, [actionsActive])
 
-  const loadReports = useCallback(() => {
+  const loadReports = useCallback((beforeId?: number) => {
     const request = ++listRequest.current
-    return runPageAction(onToast, '无法加载报告列表', () => api.reports(token), setReports,
-      { isCurrent: () => request === listRequest.current })
+    return runPageAction(onToast, '无法加载报告列表',
+      () => api.reports(token, { beforeId, limit: reportPageSize + 1 }), next => {
+        const page = next.slice(0, reportPageSize)
+        setOlderBefore(next.length > reportPageSize ? page[page.length - 1].id : undefined)
+        setReports(current => beforeId ? [...current, ...page] : page)
+      }, { setBusy: setListLoading, isCurrent: () => request === listRequest.current })
   }, [token, onToast])
   const load = useCallback(async () => {
     const request = ++resourcesRequest.current
@@ -168,6 +175,9 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
       setOutputBusy(false)
     }
   }
+  // Refreshing the first page must not leave a selected historical report
+  // with an empty selector and an unrelated-looking preview button.
+  const listed = selected && !reports.some(item => item.id === selected.id) ? [...reports, active ?? selected] : reports
   return <div className="page-content reports-page refined-page remaining-page" data-testid="reports-page">
     <OutputFileActions catalog={catalog} target={actionsTarget} disabled={building || outputBusy}
       onChoose={choose} onRefresh={load} />
@@ -178,19 +188,22 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
           value={currentSource ? (currentSource.kind === 'dat' ? 'dat:' : '') + currentSource.id : ''} />}
         templates={templates}
         canWrite={canWrite} busy={busy || outputBusy} onCreate={create} onToast={onToast} feedback={createFeedback} />
-      <ReportOutput reports={reports} active={active} selectedId={selected?.id}
+      <ReportOutput reports={listed} active={active} selectedId={selected?.id}
+        listLoading={listLoading} loadOlder={olderBefore ? () => loadReports(olderBefore) : undefined}
         loading={detailLoading} error={detailError} retry={() => selected ? selectReport(selected) : Promise.resolve()}
         disabled={busy}
         selectReport={selectReport} preview={preview} />
     </div>
     <ReportPreview previewLoading={previewLoading} previewState={previewState} closePreview={closePreview}>
+      {active && previewState?.reportId === active.id && <ReportSampleNumbers report={active} />}
       {active && previewState?.reportId === active.id && <ReportExportPanel token={token} report={active}
-        printers={printers} canWrite={canWrite} canExport={canExport} pending={outputBusy} onToast={onToast}
+        printers={printers} canWrite={canWrite} canExport={canExport} pending={outputBusy} onToast={onToast} closePreview={closePreview}
         isCurrent={() => actionsActiveRef.current && previewState.requestId === previewRequest.current &&
           previewState.selectionId === detailRequest.current} run={runOutput}
         onConfirmed={(report) => {
           if (previewState.selectionId !== detailRequest.current) return
           setActive(report)
+          setSelected(report)
           setReports((current) => current.map((item) => item.id === report.id ? report : item))
           void loadReports()
         }} />}

@@ -126,22 +126,27 @@ def test_frontend_page_types_are_current() -> None:
 def test_module_api_registers_manifest_probes_and_compatibility_routes() -> None:
     from urllib.parse import urlsplit
 
-    from fastapi.routing import APIRoute, APIWebSocketRoute
+    from fastapi.routing import APIRoute
 
     from backend.main import create_app
 
     application = create_app()
     methods_by_path: dict[str, set[str]] = {}
-    for route in application.routes:
-        if isinstance(route, APIRoute):
-            methods_by_path.setdefault(route.path, set()).update(route.methods)
+    for entry in application.routes:
+        # FastAPI can keep an included router as a single entry. Check the
+        # effective paths and methods, including any registration prefix.
+        contexts = getattr(entry, "effective_route_contexts", None)
+        for route in contexts() if contexts else (entry,):
+            if isinstance(getattr(route, "original_route", route), APIRoute):
+                methods_by_path.setdefault(route.path, set()).update(route.methods)
     for manifest in registered_manifests():
         if manifest.diagnostic_path:
             assert 'GET' in methods_by_path[urlsplit(manifest.diagnostic_path).path], manifest.key
     assert methods_by_path['/api/v1/hardware-acquisitions/tasks'] == {'GET'}
     assert methods_by_path['/api/v1/mercury-calibrations/sessions'] == {'GET'}
     assert methods_by_path['/api/v1/hardware-acquisitions/tasks/{task_id}/analysis-sample'] == {'POST'}
-    assert any(isinstance(route, APIWebSocketRoute) and route.path == '/ws/events' for route in application.routes)
+    events = application.url_path_for('events_socket')
+    assert events.protocol == 'websocket' and str(events) == '/ws/events'
 
 
 def test_module_api_rejects_missing_router_or_probe(monkeypatch) -> None:
@@ -224,7 +229,7 @@ def test_frontend_number_fields_use_editable_text_inputs() -> None:
     for filename in (
         "MethodGeometry.tsx",
         "PreliminaryCaptureFields.tsx",
-        "AnalysisIntervention.tsx",
+        "AnalysisSampleNamesDialog.tsx",
     ):
         source = sources[filename]
         component = re.search(r"\bimport\s*\{[^}]*?\bNumericInput(?:\s+as\s+(\w+))?\s*[,}]", source)

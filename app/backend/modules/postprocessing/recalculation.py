@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import struct
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
-from ..analysis import RecalculationAnalysis
-from ..acquisition import SampleQueries
+from ..analysis import AnalysisError, RecalculationAnalysis, curve_range_status, evaluate_curve, quantitation_error
+from ..acquisition import AcquisitionService, SampleQueries
 from ..methods import MethodService
 from ...db import Database, utc_now
-from ..analysis import AnalysisError, evaluate_curve
 from ..spectral_lines import canonical_lines
-from ..spectral_lines import exposure_interval
-from ..result_migration import ResultSources
+from ..legacy_migration import LegacyMigrationService
+from .pdt import pdt_layout, pdt_targets
+from ..result_migration import ResultMigrationError, ResultSources
 from .errors import PostProcessingError
 from .serialization import _json, _sha
 from .repository import PostProcessingRepository
@@ -34,6 +33,7 @@ class _RecalculationInputs:
     fingerprint: str
     method_payload: dict[str, Any]
     evaluators: dict[str, dict[str, Any]]
+    sample_inputs: dict[str, dict[str, Any]] = field(default_factory=dict)
     curve_variants: dict[str, dict[str, Any]] = field(default_factory=dict)
     allow_older_method: bool = False
     method_modified_at: str | None = None
@@ -106,42 +106,47 @@ class RecalculationService:
                     "actual_bytes": len(raw),
                 },
             )
-        values = list(struct.iter_unpack("<ff", raw))
+        method_lines, source_lines, mapping = pdt_layout(payload, method_payload)
+        try:
+            values = ResultSources.verified_pairs(row, payload)
+        except ResultMigrationError as exc:
+            raise PostProcessingError(exc.code, exc.message, status_code=409) from exc
         matrix = [values[index * band_count : (index + 1) * band_count] for index in range(line_count)]
-        method_lines = self._method_lines(method_payload)
-        conditions = method_payload.get('conditions', {})
-        from ..spectral_lines import method_exposure_mode
-        method_mode = method_exposure_mode(conditions, method_lines) == 'line_interval'
-        segments = payload.get('exposure_segments') or []
-        source_mode = payload.get('header') == 0x0A73 or bool(segments)
-        if method_mode != source_mode:
-            raise PostProcessingError('postprocessing_pdt_mode_mismatch', 'PDT 曝光区间模式与方法不一致')
-        mapped = []
-        for line in method_lines:
-            interval = exposure_interval(line, conditions) or (1, int(conditions.get('frame_count', 1)))
-            line['_exposure_interval'] = list(interval) if method_mode else None
-            intervals = [interval]
-            if method_mode and line.get('line_type') == 'internal_standard':
-                for analysis in method_lines:
-                    if str(analysis.get('internal_standard_line_id')) == str(line['id']):
-                        candidate = exposure_interval(analysis, conditions) or (1, int(conditions.get('frame_count', 1)))
-                        if candidate not in intervals:
-                            intervals.append(candidate)
-            mapped.extend((line, candidate) for candidate in intervals)
-        if len(mapped) != line_count or (method_mode and len(segments) != line_count):
-            raise PostProcessingError('postprocessing_pdt_line_count_mismatch', 'PDT 谱线数量与方法映射不一致')
-        for index, (line, interval) in enumerate(mapped):
-            source_line = source_lines[index]
-            if source_mode:
-                source_line['_exposure_interval'] = [segments[index]['left'], segments[index]['right']]
-            if (str(source_line.get('element') or '') != str(line.get('element') or '')
-                or struct.pack('<f', float(source_line.get('wavelength_nm') or 0)) != struct.pack('<f', float(line.get('wavelength_nm') or 0))
-                or (source_mode and source_line['_exposure_interval'] != list(interval))):
-                raise PostProcessingError('postprocessing_pdt_line_mismatch', 'PDT 元素、波长或曝光区间与方法不一致', details={'line_index': index})
         source = LegacyIntensity(
             row["source_sha256"], source_lines, list(payload.get("sample_rows") or []), matrix, band_count
         )
-        return recalculate_legacy(source, method_lines, evaluators, calculation_profile)
+        result = recalculate_legacy(source, method_lines, evaluators, calculation_profile)
+        return {**result, "pdt_mapping": mapping}
+
+    def _sample_inputs(self, db: sqlite3.Connection, sources: list[str]) -> dict[str, dict[str, Any]]:
+        """Read mutable capture settings separately from the immutable spectrum digest."""
+        selected = {}
+        for source in sources:
+            kind, value = self.repository._split(source)
+            if kind == "sample":
+                if not value.isdigit():
+                    raise PostProcessingError("postprocessing_record_invalid", "样品记录 ID 无效")
+                selected[source] = int(value)
+            elif kind == "recalc":
+                row = db.execute("SELECT result_json FROM postprocessing_recalculation_runs WHERE id=?", (value,)).fetchone()
+                if row:
+                    for key in json.loads(row["result_json"]).get("sample_input_sha256", {}):
+                        selected[key] = int(self.repository._split(key)[1])
+        if not selected:
+            return {}
+        rows = AcquisitionService.analysis_sample_inputs(db, list(selected.values()))
+        samples = SampleQueries(db)
+        result = {}
+        for source, sample_id in selected.items():
+            row = rows.get(sample_id)
+            if row is None or samples.recalculable_sample(sample_id) is None:
+                raise PostProcessingError("postprocessing_sample_not_found", "重算样品不可用，请核对保存状态和方法版本", status_code=404)
+            result[source] = {key: row[key] for key in (
+                "id", "task_id", "repeat_index", "result_sha256", "sample_name", "sample_kind", "number_group",
+                "number_position", "completed_and_finalized", "discarded", "method_version_id",
+            )}
+            result[source]["saved_line_positions"] = AcquisitionService.saved_line_positions(db, sample_id)
+        return result
 
     def recalculate(self, payload: dict[str, Any], actor_user_id: int | None = None) -> dict[str, Any]:
         source_ids = list(dict.fromkeys(str(value) for value in payload.get("source_record_ids") or []))
@@ -154,8 +159,16 @@ class RecalculationService:
         if not drafts.keys() <= set(curve_ids):
             raise PostProcessingError("postprocessing_curve_draft_unselected", "重算草稿必须对应所选曲线快照", status_code=422)
         expected_measure_time = payload.get("expected_measure_time")
-        fingerprint = _sha(
-            {
+        method_curve_ids = list(dict.fromkeys(key for key in curve_ids if key < 0))
+        if method_curve_ids and (profile != "legacy_2_0_2" or any(
+                self.repository._split(key)[0] not in {"result", "recalc"} for key in source_ids)):
+            raise PostProcessingError("postprocessing_method_curve_source", "方法标准点拟合仅用于旧版 PDT 重算")
+        with self.database.read() as db:
+            db.execute("BEGIN")
+            sample_inputs = self._sample_inputs(db, source_ids)
+            fingerprint = _sha({
+                "recalculation_revision": 4 if any(key.startswith("result:") for key in source_ids) else 2,
+                "sample_inputs": sample_inputs,
                 "source_record_ids": source_ids,
                 "method_version_id": method_version_id,
                 "calculation_profile": profile,
@@ -163,9 +176,7 @@ class RecalculationService:
                 "expected_measure_time": expected_measure_time,
                 'allow_older_method': bool(payload.get('allow_older_method')),
                 **({"curve_drafts": drafts} if drafts else {}),
-            }
-        )
-        with self.database.read() as db:
+            })
             existing = db.execute(
                 "SELECT * FROM postprocessing_recalculation_runs WHERE input_sha256=?", (fingerprint,)
             ).fetchone()
@@ -176,10 +187,25 @@ class RecalculationService:
             raise PostProcessingError("postprocessing_method_not_found", "目标方法版本不存在或未发布", status_code=404)
         variants = {}
         try:
-            evaluators = self.analysis.curve_evaluators(curve_ids, method_version_id, profile)
+            saved = [key for key in curve_ids if key >= 0]
+            evaluators = self.analysis.curve_evaluators(saved, method_version_id, profile) if saved or not method_curve_ids else {}
+            for key in method_curve_ids:
+                snapshot = self.analysis.recalculation_curve(key, drafts.get(key))["snapshot"]
+                line_id = snapshot["line_id"]
+                if snapshot["method_version_id"] != method_version_id:
+                    raise PostProcessingError("analysis_curve_method_mismatch", "方法标准点与所选方法版本不一致")
+                if line_id in evaluators:
+                    raise PostProcessingError("analysis_curve_duplicate_line", "同一谱线只能选择一条曲线")
+                variants[str(key)] = {field: snapshot[field] for field in (
+                    "line_id", "method_version_id", "curve_source", "fit_mode", "coordinate_type",
+                    "points", "fit", "result_sha256")}
+                evaluators[line_id] = {"curve_snapshot_id": key, "fit": snapshot["fit"],
+                                       "coordinate_type": snapshot["coordinate_type"],
+                                       "curve_variant_sha256": snapshot["result_sha256"]}
+
             for evaluator in evaluators.values():
                 snapshot_id = evaluator["curve_snapshot_id"]
-                if snapshot_id not in drafts:
+                if snapshot_id < 0 or snapshot_id not in drafts:
                     continue
                 snapshot = self.analysis.recalculation_curve(snapshot_id, drafts[snapshot_id])["snapshot"]
                 variants[str(snapshot_id)] = {key: snapshot[key] for key in
@@ -197,6 +223,7 @@ class RecalculationService:
             fingerprint=fingerprint,
             method_payload=method.payload,
             evaluators=evaluators,
+            sample_inputs=sample_inputs,
             curve_variants=variants,
             allow_older_method=bool(payload.get('allow_older_method')),
             method_modified_at=method.payload.get('legacy_migration', {}).get('modified_at'),
@@ -204,6 +231,12 @@ class RecalculationService:
         analysis = self._analyse_samples(inputs, actor_user_id)
         # 分析任务已独立提交并不可变；本事务只装配批次，保留并审计已提交运行。
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if self._sample_inputs(db, source_ids) != sample_inputs:
+                raise PostProcessingError(
+                    "postprocessing_sample_changed", "重算期间样号或谱线位置发生变化，请核对后重新计算",
+                    status_code=409, details={"retained_analysis_run_ids": analysis.created_runs},
+                )
             existing = db.execute(
                 "SELECT * FROM postprocessing_recalculation_runs WHERE input_sha256=?", (fingerprint,)
             ).fetchone()
@@ -257,6 +290,18 @@ class RecalculationService:
                     actor_user_id,
                 )
                 outcome.created_runs.append(int(analysis_run["id"]))
+                # A captured point can be changed between the initial read and
+                # the analysis transaction, even if restored before batch commit.
+                frozen = analysis_run.get("input_snapshot", {}).get("samples", [])
+                facts = inputs.sample_inputs[sample_source]
+                if frozen and (frozen[0].get("saved_line_positions", {}) != facts["saved_line_positions"]
+                               or frozen[0]["name"] != facts["sample_name"]
+                               or frozen[0].get("number_group") != facts["number_group"]
+                               or frozen[0].get("number_position") != facts["number_position"]):
+                    raise PostProcessingError(
+                        "postprocessing_sample_changed", "样品分析输入已变化，请刷新重算来源",
+                        status_code=409, details={"retained_analysis_run_ids": outcome.created_runs},
+                    )
                 analysis_run = self.analysis.start(int(analysis_run["id"]), actor_user_id)
                 while analysis_run.get("status") == "running":
                     analysis_run = self.analysis.step(int(analysis_run["id"]), actor_user_id)
@@ -271,11 +316,14 @@ class RecalculationService:
                     )
                 else:
                     lines, diagnostics = self._calculate_sample_lines(analysis_run, sample_source, inputs)
-                    if not lines:
+                    invalid = next((item for item in diagnostics if item.get("blocking")), None)
+                    if invalid or not lines:
                         outcome.blocked.append(
                             {
                                 "id": sample_source,
-                                "code": "postprocessing_recalculation_no_lines",
+                                "code": invalid["code"] if invalid else "postprocessing_recalculation_no_lines",
+                                "message": (f"{sample_source} · {invalid['line_id']} {invalid['message']}，无法定量"
+                                            if invalid else "没有可用的重算谱线"),
                                 "analysis_run_id": analysis_run.get("id"),
                                 "diagnostics": diagnostics,
                             }
@@ -299,10 +347,11 @@ class RecalculationService:
         sample_source: str,
         inputs: _RecalculationInputs,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """只对分析谱线应用确切曲线，返回结果与缺失曲线诊断，不访问数据库。"""
+        """未选曲线仅作提示，选中谱线不能定量则阻断整批。"""
         diagnostics: list[dict[str, Any]] = []
         lines: list[dict[str, Any]] = []
         sample_names = {int(item["position"]): str(item["sample_name"]) for item in analysis_run.get("samples", [])}
+        capture = inputs.sample_inputs[sample_source]
         for item in analysis_run.get("line_results", []):
             if item.get("line_type") != "analysis":
                 continue
@@ -310,17 +359,29 @@ class RecalculationService:
             if evaluator is None:
                 diagnostics.append({"line_id": item.get("line_id"), "code": "curve_snapshot_missing"})
                 continue
-            value = evaluate_curve(evaluator["fit"], float(item["quantitative_signal"]), evaluator["coordinate_type"])
+            intermediates = item.get("intermediates") or {}
+            invalid = quantitation_error(intermediates)
+            if invalid:
+                diagnostics.append({"line_id": item["line_id"], "blocking": True, **invalid})
+                continue
+            signal = float(item["quantitative_signal"])
+            value = evaluate_curve(evaluator["fit"], signal, evaluator["coordinate_type"])
             lines.append(
                 {
                     "sample_index": int(item["sample_position"]),
                     "sample_name": sample_names.get(int(item["sample_position"]), sample_source),
-                    "repeat_index": 1,
+                    "source_record_id": sample_source,
+                    "acquisition_sample_id": capture["id"],
+                    "acquisition_task_id": capture["task_id"],
+                    "repeat_index": int(capture["repeat_index"]) + 1,
+                    "position_source": intermediates.get("position_source"),
+                    "ccd_point": item["peak_position"] + 1 if "peak_position" in item else None,
                     "line_id": item["line_id"],
                     "element": item["element"],
                     "wavelength_nm": item["wavelength_nm"],
                     "quantitative_signal": item["quantitative_signal"],
                     "calculated_value": value,
+                    **curve_range_status(evaluator["fit"], signal, evaluator["coordinate_type"], value),
                     "unit": next((line.get("unit", "") for line in inputs.method_payload.get("lines", [])
                                   if str(line.get("id")) == str(item["line_id"])), ""),
                     "curve_snapshot_id": evaluator["curve_snapshot_id"],
@@ -341,6 +402,7 @@ class RecalculationService:
         """按输入顺序装配三类来源；不同来源分别保留自己的检查和错误规则。"""
         result: dict[str, Any] = {
             "sources": [],
+            "sample_input_sha256": {source: _sha(facts) for source, facts in inputs.sample_inputs.items()},
             "method_version_id": inputs.method_version_id,
             "calculation_profile": inputs.profile,
             "curve_snapshot_ids": inputs.curve_ids,
@@ -384,9 +446,13 @@ class RecalculationService:
             return None, {'id': source_id, 'code': 'postprocessing_method_identity_missing', 'message': 'PDT 没有可核对的方法标识'}
         target_legacy_id = inputs.method_payload.get('legacy_migration', {}).get('legacy_method_id')
         if legacy_id is not None and (target_legacy_id is None or str(legacy_id) != str(target_legacy_id)):
-            return None, {'id': source_id, 'code': 'method_legacy_id_mismatch', 'source_method_legacy_id': legacy_id}
-        if legacy_target is not None and str(legacy_target) != str(method_id):
-            return None, {"id": source_id, "code": "method_version_mismatch", "source_method_target_id": legacy_target}
+            return None, {'id': source_id, 'code': 'method_legacy_id_mismatch', 'source_method_legacy_id': legacy_id,
+                          'message': 'PDT 旧方法编号与所选方法不一致'}
+        imported = LegacyMigrationService.method_candidates(db, legacy_id) if legacy_id is not None else ()
+        targets = pdt_targets(payload_json, imported)
+        if targets and method_id not in targets:
+            return None, {"id": source_id, "code": "method_version_mismatch", "source_method_target_id": legacy_target,
+                          "message": "PDT 关联的方法与所选方法不一致，请核对同名方法"}
         modified = inputs.method_modified_at
         if isinstance(modified, dict):
             modified = modified.get('value')
@@ -417,6 +483,8 @@ class RecalculationService:
             )
         except PostProcessingError as exc:
             return None, {"id": source_id, "code": exc.code, "message": exc.message, "details": exc.details}
+        for line in recalculated["lines"]:
+            line["source_record_id"] = source_id
         return {"id": source_id, **recalculated}, None
 
     def _sample_source(
@@ -428,7 +496,7 @@ class RecalculationService:
         analysis: _SampleAnalysis,
     ) -> _SourceOutcome:
         """检查已固化样品的版本和时间，再接入前面完成的分析结果。"""
-        sample = SampleQueries(db).finalized(int(value))
+        sample = SampleQueries(db).recalculable_sample(int(value))
         if sample is None:
             raise PostProcessingError("postprocessing_sample_not_found", "转换样品不存在或尚未固化", status_code=404)
         if int(sample["method_version_id"] or 0) != inputs.method_version_id:
@@ -448,13 +516,7 @@ class RecalculationService:
                 "source_measure_time": sample["measure_time"],
                 "expected_measure_time": inputs.expected_measure_time,
             }
-        if int(sample["method_version_id"] or 0) != inputs.method_version_id:
-            return None, {
-                "id": source_id,
-                "code": "method_version_mismatch",
-                "sample_method_version_id": sample["method_version_id"],
-            }
-        elif source_id in analysis.results:
+        if source_id in analysis.results:
             return {"id": source_id, "source_sha256": sample["result_sha256"], **analysis.results[source_id]}, None
         else:
             matching_block = next((item for item in analysis.blocked if item.get("id") == source_id), None)
@@ -472,7 +534,7 @@ class RecalculationService:
         """已有重算批次仅在方法、算法和曲线版本全部相同时复用。"""
         row = db.execute(
             (
-                "SELECT result_json, result_sha256, method_version_id, calculation_profile, "
+                "SELECT status, result_json, result_sha256, method_version_id, calculation_profile, "
                 "curve_snapshot_ids_json FROM postprocessing_recalculation_runs WHERE id=?"
             ),
             (value,),
@@ -481,19 +543,24 @@ class RecalculationService:
             raise PostProcessingError("postprocessing_recalc_not_found", "重算批次不存在", status_code=404)
         previous = json.loads(row["result_json"])
         if (
-            int(row["method_version_id"]) != inputs.method_version_id
+            row["status"] != "completed"
+            or int(row["method_version_id"]) != inputs.method_version_id
             or str(row["calculation_profile"]) != inputs.profile
             or json.loads(row["curve_snapshot_ids_json"]) != inputs.curve_ids
             or previous.get("curve_variants", {}) != inputs.curve_variants
         ):
             return None, {"id": source_id, "code": "recalculation_version_mismatch"}
-        else:
-            return {
-                "id": source_id,
-                "source_sha256": row["result_sha256"],
-                "status": "recalculated",
-                "lines": [line for source in previous.get("sources", []) for line in source.get("lines", [])],
-            }, None
+        if "sample_input_sha256" not in previous or any(
+            _sha(inputs.sample_inputs.get(key)) != digest for key, digest in previous["sample_input_sha256"].items()
+        ):
+            return None, {"id": source_id, "code": "postprocessing_sample_changed",
+                          "message": "历史批次未核对当前样号或谱线位置，请选择原始记录重新计算"}
+        return {
+            "id": source_id,
+            "source_sha256": row["result_sha256"],
+            "status": "recalculated",
+            "lines": [line for source in previous.get("sources", []) for line in source.get("lines", [])],
+        }, None
 
     @staticmethod
     def _save_batch(

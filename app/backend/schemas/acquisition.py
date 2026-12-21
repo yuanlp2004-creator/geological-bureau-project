@@ -1,6 +1,6 @@
 """Acquisition models, moved without validation changes."""
 from __future__ import annotations
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -156,3 +156,12 @@ class AcquisitionObservationCalibration(BaseModel):
     frame_index: int | None = Field(default=None, ge=0, lt=255)
     frame_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     prior_positions: dict[str, int] = Field(default_factory=dict, max_length=2000)
+
+
+class AcquisitionSavedPositions(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    repeat_index: int = Field(ge=0, le=10)
+    turn_index: int = Field(ge=0)
+    positions: dict[str, Annotated[int, Field(strict=True, ge=0)]] = Field(max_length=2000)
+    previous_positions: dict[str, Annotated[int, Field(strict=True, ge=0)]] = Field(max_length=2000)

@@ -59,6 +59,19 @@ def test_spectrum_http_preserves_wdt_provenance_frames_and_result_matrices(tmp_p
         compare("spectra/records", viewer.list())
         compare("spectra/raw:1?detail=frame", viewer.get("raw:1", detail="frame"))
         compare("spectra/result:1", viewer.get("result:1"))
+        overlay_url = "/api/v1/spectra/overlay"
+        keys = [f"raw:{source_id}", "raw:1"]
+        items = client.get(overlay_url, params={"record_ids": keys}).raise_for_status().json()
+        assert [record["id"] for record in items] == keys
+        for key, item in zip(keys, items):
+            columns = item.pop("ccd_columns")
+            points = [{"point_index": i, "step": step, "wavelength_nm": wavelength, "value": value}
+                      for i, (step, wavelength, value) in enumerate(zip(
+                          columns.pop("steps"), columns.pop("wavelengths_nm"), columns.pop("values"), strict=True))]
+            restored = {**item, "ccd": {**columns, "points": points}}
+            assert restored == viewer.get(key, intensity_mode="legacy_2_0_2")
+        assert client.get(overlay_url, params={"record_ids": keys * 5}).status_code == 422
+        assert client.get(overlay_url, params={"record_ids": ["sample:1", "raw:1"]}).status_code == 422
         for point, query in [(0, ""), (None, "&all_points=true")]:
             suffix = "/point-details?ccd=0&point=0" + query
             compare(path + suffix, service.point_details(task_id, 0, point))

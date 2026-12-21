@@ -36,7 +36,25 @@ struct RuntimeConfig {
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 
 fn write_export_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|error| format!("无法保存文件：{error}"))
+    publish_export(path, |file| file.write_all(bytes))
+        .map_err(|error| format!("无法保存文件：{error}"))
+}
+
+// Keep the user's previous export intact until the new one has been written
+// and flushed. A sibling temporary file keeps the final rename on one volume.
+fn publish_export(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let temporary = path.with_file_name(format!(".geospectrum-{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let written = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 fn validate_export(file_name: &str, _content_type: &str, bytes: &[u8]) -> Result<String, String> {
@@ -50,7 +68,7 @@ fn validate_export(file_name: &str, _content_type: &str, bytes: &[u8]) -> Result
     if trimmed.is_empty()
         || leaf_name != trimmed
         || matches!(trimmed, "." | "..")
-        || trimmed.chars().any(|value| "<>:\"/\\|?*".contains(value))
+        || trimmed.chars().any(|value| value.is_control() || "<>:\"/\\|?*".contains(value))
     {
         return Err("文件名必须是不含目录和保留字符的叶子名称".to_string());
     }
@@ -379,7 +397,7 @@ mod tests {
     #[test]
     fn export_validates_leaf_name_extension_size_and_pdf_header() {
         assert!(validate_export("curve.pdf", "application/pdf", b"%PDF-1.4\ncontent").is_ok());
-        for name in ["", ".", "..", "../curve.pdf", "folder\\curve.pdf", "bad:name.pdf"] {
+        for name in ["", ".", "..", "../curve.pdf", "folder\\curve.pdf", "bad:name.pdf", "Cu\"10.pdf", "C\nu.pdf"] {
             assert!(validate_export(name, "application/pdf", b"%PDF-1.4\ncontent").is_err(), "{name:?}");
         }
         assert!(validate_export("curve.pdf", "application/pdf", b"not a pdf").is_err());
@@ -412,6 +430,26 @@ mod tests {
         write_export_file(&path, content).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), content);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn failed_export_keeps_previous_file_and_cleans_partial_output() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("geospectrum-export-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("原始报告.txt");
+        std::fs::write(&path, b"previous").unwrap();
+        let result = super::publish_export(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("simulated write failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        write_export_file(&path, b"complete").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"complete");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

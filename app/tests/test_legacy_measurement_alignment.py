@@ -43,6 +43,24 @@ def test_manual_line_position_reaches_draft_and_measurement_start(workspace, tmp
     reference = next(row for row in aligned if row['line_type'] == 'baseline')
     line = next(row for row in aligned if row['element'] == 'B')
     line_id, peak = line['line_id'], line['measured_point']
+    saved_centers = {row['line_id']: row['measured_point'] for row in aligned}
+    saved_centers[line_id] += 1
+    seeded = client.post(calibration_url + '/preview', json={'search_points': saved_centers})
+    assert seeded.is_success, seeded.text
+    actual = next(row for row in seeded.json()['positions'] if row['line_id'] == line_id)
+    assert actual['measured_point'] == peak and actual['offset_points'] == -1
+    method_url = f"/api/v1/methods/{method.method.id}/lines"
+    stored = client.get(method_url, params={'version': method.version}).raise_for_status().json()
+    get_wave = lambda collection: next(item['actual_wavelength_nm'] for item in collection['lines'] if item['id'] == line_id)
+    saved_peak = client.post(calibration_url, json={
+        'measured_line_ids': [line_id], 'measurement_passes': receipt['passes'],
+        'manual_points': {line_id: actual['measured_point']},
+    })
+    assert saved_peak.is_success, saved_peak.text
+    assert saved_peak.json()['latest_version'] > method.version
+    assert saved_peak.json()['published_version']['id'] == method.version_id
+    assert get_wave(client.get(method_url).raise_for_status().json()) == actual['measured_wavelength_nm']
+    assert client.get(method_url, params={'version': method.version}).raise_for_status().json() == stored
     manual = {line_id: peak + 1}
     for point, code in ((2048, 'analysis_manual_position_outside_ccd'),
                         (peak + 100, 'analysis_manual_wavelength_outside_tolerance')):
@@ -54,15 +72,13 @@ def test_manual_line_position_reaches_draft_and_measurement_start(workspace, tmp
     })
     assert stale.json()['detail']['code'] == 'analysis_measurement_calibration_stale', stale.text
     saved = client.post(calibration_url, json={
-        'measured_line_ids': [line_id], 'measurement_passes': receipt['passes'], 'manual_points': manual,
+        'measured_line_ids': [line_id], 'measurement_passes': receipt['passes'],
+        'manual_points': manual,
     })
     assert saved.is_success, saved.text
-    method_url = f"/api/v1/methods/{method.method.id}/lines"
-    stored = client.get(method_url, params={'version': method.version}).json()
     draft = client.get(method_url).json()
     reference_shift = reference['measured_point'] - round(reference['theoretical_point'])
     expected_wavelength = locator.wavelength_at(line['ccd_index'], peak + 1 - reference_shift)
-    get_wave = lambda collection: next(item['actual_wavelength_nm'] for item in collection['lines'] if item['id'] == line_id)
     assert get_wave(draft) == expected_wavelength
     assert get_wave(stored) != get_wave(draft)
     started = client.post(f'{url}/start', json={'calibration': {**receipt, 'manual_points': manual}})

@@ -74,6 +74,8 @@ def _parse_lines(raw: bytes, encoding: str) -> list[dict[str, Any]]:
         )
     if errors:
         raise SampleQueueError("sam_import_invalid", "SAM 导入包含无效行", details={"errors": errors})
+    if not records:
+        raise SampleQueueError("sam_empty", "SAM 文件中没有可导入的样号记录，原列表已保留", status_code=422)
     if len(records) > 1000:
         raise SampleQueueError("sample_queue_too_large", "样品记录超过 1000 条")
     return records

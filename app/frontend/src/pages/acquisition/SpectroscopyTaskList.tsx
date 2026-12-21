@@ -1,12 +1,13 @@
-import { Activity, Trash2 } from 'lucide-react'
+import { Activity, ClipboardList, Search, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
+import { SampleNumber } from '../../components/SampleCompensation'
 import { SpectroscopyTaskDialog } from './SpectroscopyTaskDialog'
 import type { SpectroscopyStatus } from './spectroscopyStatus'
 import { taskPageSize, type HistoryPage } from './acquisitionHistory'
 
 export { captureTaskPresentation } from './spectroscopyStatus'
 
-type TaskRow = { id: number; name: string; status: string; badge?: SpectroscopyStatus; details: string; completed: boolean }
+type TaskRow = { id: number; name: string; status: string; badge?: SpectroscopyStatus; details: string; completed: boolean; notice?: string; openLabel?: string }
 
 export function SpectroscopyTaskList({ title, tasks, busy, runningId, onChoose, onView, onDelete, history }: {
   title: string
@@ -50,7 +51,7 @@ export function SpectroscopyTaskList({ title, tasks, busy, runningId, onChoose, 
       {history ? <form role="search" className="capture-history" onSubmit={event => { event.preventDefault(); browse(0, query.trim()) }}>
         <input type="search" aria-label="查找摄谱任务" placeholder="任务名称或样号" maxLength={120} value={query}
           onChange={event => { setQuery(event.target.value); if (!event.target.value && history.search) browse(0, '') }} />
-        <button className="secondary-button" disabled={busy || deleting}>查找</button>
+        <button className="secondary-button" disabled={busy || deleting}><Search size={15} aria-hidden="true" />查找</button>
         {(history.offset > 0 || history.more) && <>
           <button type="button" className="secondary-button" disabled={busy || deleting || !history.offset}
             onClick={() => browse(history.offset - taskPageSize, history.search)}>上一页</button>
@@ -66,22 +67,28 @@ export function SpectroscopyTaskList({ title, tasks, busy, runningId, onChoose, 
       <tbody>{tasks.map(task => <tr key={task.id} data-task-id={task.id}>
         <td>{task.name}</td><td>{task.badge
           ? <span className={`task-status-badge ${task.badge.tone}`} title={task.badge.detail}>{task.badge.label}</span>
-          : task.status}</td><td>{task.details}</td>
+          : task.status}</td><td><SampleNumber notice={task.notice}>{task.details}</SampleNumber></td>
         <td><div className="spectroscopy-task-actions">
-          <button type="button" className={`secondary-button task-open${task.completed ? ' task-view' : ''}`} disabled={busy || (runningId !== undefined && runningId !== task.id)}
-            onClick={() => (task.completed && onView ? onView : onChoose)(task.id)}>{task.completed ? '查看谱图' : '进入摄谱'}</button>
+          <button type="button" className={`secondary-button task-open${task.completed && !task.openLabel ? ' task-view' : ''}`} disabled={busy || (runningId !== undefined && runningId !== task.id)}
+            onClick={() => (task.completed && !task.openLabel && onView ? onView : onChoose)(task.id)}>{task.openLabel ?? (task.completed ? '查看谱图' : '进入摄谱')}</button>
           {onDelete && <button type="button" className="icon-button task-delete"
             aria-label={`删除任务：${task.name}`} title="删除任务" disabled={busy || runningId !== undefined}
             onClick={() => { setDeleteError(null); setDeleteTarget(task) }}><Trash2 size={16} /></button>}
         </div></td>
       </tr>)}</tbody>
-    </table></div> : <div className="empty-state">{history?.search ? '未找到匹配的任务，请更换关键词或清空搜索框。' : `暂无${title}任务，请点击右上角“新建任务”。`}</div>}
+    </table></div> : <div className="empty-state task-list-empty">
+      {history?.search ? <Search size={26} aria-hidden="true" /> : <ClipboardList size={26} aria-hidden="true" />}
+      <strong>{history?.search ? '未找到匹配的任务' : `暂无${title}任务`}</strong>
+      <span>{history?.search ? '更换关键词或清空搜索框后再试。' : '点击右上角「新建任务」开始。'}</span>
+    </div>}
     {onDelete && <SpectroscopyTaskDialog width={460} open={deleteTarget !== null} title={`删除${title}任务`} busy={deleting}
       error={deleteError} onCancel={() => setDeleteTarget(null)} actions={
-        <button type="button" className="primary-button" disabled={busy || deleting || runningId !== undefined}
+        <button type="button" className="primary-button task-confirm-delete" disabled={busy || deleting || runningId !== undefined}
           onClick={() => void confirmDelete()}>确认删除</button>
       }>
-      <p>确定删除任务「{deleteTarget?.name}」吗？已保存的原始采集帧将保留供审计。</p>
+      <Trash2 className="task-delete-symbol" aria-hidden="true" />
+      <p className="task-delete-question">确定删除任务「<strong>{deleteTarget?.name}</strong>」吗？</p>
+      <p className="task-delete-note">已保存的原始采集帧将保留供审计。</p>
     </SpectroscopyTaskDialog>}
   </section>
 }

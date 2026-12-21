@@ -7,7 +7,7 @@ import { methodFormIsDirty, type DirtyGuard, type RegisterDirtyGuard } from '../
 import { methodExposureMode } from './spectralLineDraft'
 import type { LineEditorHandle } from './SpectralLinesPanel'
 import { describeLineIssue, lineIssueIndex, methodValidationIssues } from './methodValidation'
-import { rebaseConditions, savedConditions, type DraftBaseline } from './methodEditorState'
+import { rebaseConditions, turnRanges, type DraftBaseline } from './methodEditorState'
 import type { useMethodLibrary } from './useMethodLibrary'
 
 const unsavedLineReason = '谱线有未保存的修改，确定放弃并继续？'
@@ -44,18 +44,21 @@ export function useMethodDraft(
   const unsaved = selectedVersion?.state === 'draft' || localEdits
 
   // NumericInput 会保留还不能转换成数字的原文，这类输入也需要跟随页签保留。
-  const trackInvalidNumbers = () => {
+  const trackInvalidNumbers = useCallback(() => {
     setInvalidConditions(Boolean(editor.current?.querySelector(`.method-condition-fields ${invalidNumber}`)))
     setInvalidLine(Boolean(editor.current?.querySelector(`.spectral-editor-surface ${invalidNumber}`)))
-  }
+  }, [])
   useLayoutEffect(() => { setInvalidLine(false) }, [selectedLineId])
 
   // 旧方法的曝光模式可由逐线区间推断。只保存谱线时，不能用推断结果重置其他条件。
-  const draftBaseline = JSON.stringify([selected?.id, selectedVersion?.conditions])
+  // 单条增删会同步改写 line_ids，成员变化单独合并，不丢弃其余在编参数。
+  const draftBaseline = JSON.stringify([selected?.id, selectedVersion?.conditions],
+    (key, value) => key === 'line_ids' ? undefined : value)
   const previousDraftBaseline = useRef<DraftBaseline | null>(null)
   useLayoutEffect(() => {
     const previous = previousDraftBaseline.current
-    const next = { key: draftBaseline, mode: baseline?.exposure_mode, revision: lineEditorRevision }
+    const next = { key: draftBaseline, mode: baseline?.exposure_mode, revision: lineEditorRevision,
+      turns: baseline?.angle_exposures }
     previousDraftBaseline.current = next
     setConditions(draft => rebaseConditions(draft, baseline, previous, next))
     setDraftMethodId(selectedId)
@@ -87,8 +90,9 @@ export function useMethodDraft(
     setConditions((previous) => (previous && previous[key] !== value ? { ...previous, [key]: value,
       ...(key === 'sampling_period_seconds'
         ? { dark_frame_count: roundHalfEven((options?.dark_round_time_seconds ?? 8) / Number(value)) } : {}),
-      ...(key === 'frame_count' ? { angle_exposures: previous.angle_exposures.map((angle) =>
-        ({ ...angle, start_frame: 1, end_frame: value as number })) } : {}),
+      ...(key === 'frame_count' ? { angle_exposures: turnRanges(previous.angle_exposures, Number(value), baseline) } : {}),
+      ...(key === 'angle_exposures'
+        ? { angle_exposures: turnRanges(value as MethodConditions['angle_exposures'], previous.frame_count, baseline) } : {}),
       ...(key === 'reference_wavelength_nm' ? { actual_reference_wavelength_nm: value as number } : {}) } : previous))
   }
   const hasIssue = (field: string) =>
@@ -113,10 +117,10 @@ export function useMethodDraft(
       onToast('谱线尚未就绪，请稍后重试')
       return null
     }
-    // 不回写未改动的兼容字段。实际编辑方法条件才将采集存储范围统一为全帧。
+    // 只改谱线时不回写方法条件。改其他条件时保留历史平均谱的帧范围。
     return {
       expected_latest_version: selected.latest_version ?? undefined,
-      conditions: savedConditions(conditions, edited),
+      conditions: edited ? conditions : undefined,
       line_edit: line ?? undefined
     }
   }

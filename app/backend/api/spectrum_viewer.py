@@ -49,7 +49,7 @@ def display_profiles(_: Session = Depends(require_permission('spectra.read')), *
              response_model=list[SpectrumRecordSummary], response_model_exclude_unset=True)
 def list_spectrum_records(
     kind: str = Query(default="all"),
-    limit: int = Query(default=100, ge=1, le=200),
+    limit: int = Query(default=100, ge=1, le=1000),
     angle_deg: float | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     query: str = Query(default="", max_length=200),
@@ -103,6 +103,51 @@ def save_spectrum_sample_numbers(
         )
 
 
+def _audit_views(runtime, session, record_ids, **options):
+    with runtime.database.write() as db:
+        db.executemany(
+            "INSERT INTO audit_events(actor_user_id, action, target_type, target_id, details_json, created_at) "
+            "VALUES (?, 'spectrum.view', 'spectrum', NULL, ?, ?)",
+            [(session.user_id, json.dumps({"record_id": key, **options}, ensure_ascii=False), utc_now())
+             for key in record_ids],
+        )
+
+
+def _pack_columns(result):
+    # Raw summaries always have contiguous, zero-based point indices.
+    # Transport the original numbers, including null wavelengths, verbatim.
+    band = result.pop("ccd")
+    points = band["points"]
+    result["ccd_columns"] = {
+        "index": band["index"], "position": band["position"],
+        "steps": [point["step"] for point in points],
+        "wavelengths_nm": [point["wavelength_nm"] for point in points],
+        "values": [point["value"] for point in points],
+    }
+    return result
+
+
+@router.get("/api/v1/spectra/overlay", tags=["spectra"],
+            response_model=list[SpectrumRecordResponse], response_model_exclude_unset=True)
+def get_overlay(
+    record_ids: list[str] = Query(min_length=2, max_length=8),
+    ccd: int = Query(default=0, ge=0, le=255),
+    line: int = Query(default=0, ge=0, le=4095),
+    exposure_start: int | None = Query(default=None, ge=1, le=255),
+    exposure_end: int | None = Query(default=None, ge=1, le=255),
+    method_version_id: int | None = Query(default=None, ge=1),
+    session: Session = Depends(require_permission("spectra.read")),
+    *, runtime: Runtime = Depends(get_runtime),
+) -> list[dict]:
+    options = dict(ccd=ccd, line=line, detail="summary", phase="burn", frame=0,
+                   exposure_start=exposure_start, exposure_end=exposure_end,
+                   intensity_mode="legacy_2_0_2", reference_offset_points=0)
+    with translate_errors(SpectrumViewerError):
+        records = runtime.spectrum_viewer_service().overlay(record_ids, method_version_id=method_version_id, **options)
+    _audit_views(runtime, session, record_ids, **options)
+    return [_pack_columns(record) for record in records]
+
+
 @router.get("/api/v1/spectra/{record_id}", tags=["spectra"],
              response_model=SpectrumRecordResponse, response_model_exclude_unset=True)
 def get_spectrum_record(
@@ -110,6 +155,8 @@ def get_spectrum_record(
     ccd: int = Query(default=0, ge=0, le=255),
     line: int = Query(default=0, ge=0, le=4095),
     detail: str = Query(default="summary"),
+    metadata_only: bool = Query(default=False),
+    point_columns: bool = Query(default=False),
     phase: str = Query(default="burn"),
     frame: int = Query(default=0, ge=0, le=255),
     exposure_start: int | None = Query(default=None, ge=1, le=255),
@@ -135,32 +182,13 @@ def get_spectrum_record(
             reference_offset_points=reference_offset_points,
             method_version_id=method_version_id,
         )
-    with runtime.database.write() as db:
-        db.execute(
-            (
-                "INSERT INTO audit_events(actor_user_id, action, target_type, target_id, "
-                "details_json, created_at) VALUES (?, 'spectrum.view', 'spectrum', NULL, ?, ?)"
-            ),
-            (
-                session.user_id,
-                json.dumps(
-                    {
-                        "record_id": record_id,
-                        "ccd": ccd,
-                        "line": line,
-                        "detail": detail,
-                        "phase": phase,
-                        "frame": frame,
-                        "exposure_start": exposure_start,
-                        "exposure_end": exposure_end,
-                        "intensity_mode": intensity_mode,
-                        "reference_offset_points": reference_offset_points,
-                    },
-                    ensure_ascii=False,
-                ),
-                utc_now(),
-            ),
-        )
+    _audit_views(runtime, session, [record_id], ccd=ccd, line=line, detail=detail, phase=phase,
+                 frame=frame, exposure_start=exposure_start, exposure_end=exposure_end,
+                 intensity_mode=intensity_mode, reference_offset_points=reference_offset_points)
+    if metadata_only and detail == "summary":
+        result.pop("ccd", None)
+    elif point_columns and detail == "summary" and record_id.startswith("raw:"):
+        return _pack_columns(result)
     return result
 
 
@@ -199,7 +227,8 @@ def calibrate_spectrum_workbench(
     interval = calibration_interval(payload.exposure_start, payload.exposure_end)
     with translate_errors(SpectrumViewerError):
         return runtime.spectrum_viewer_service().calibrate(
-            record_id, payload.ccd, payload.scope, interval, prior_positions=payload.prior_positions
+            record_id, payload.ccd, payload.scope, interval, prior_positions=payload.prior_positions,
+            method_version_id=payload.method_version_id
         )
 
 

@@ -13,45 +13,52 @@ from ..spectral_lines import MAX_ACTUAL_WAVELENGTH_OFFSET_NM, exposure_interval
 
 
 def preview_positions(service, run_id: int, sample_position: int, *, scope: str = 'all',
-                      measurement_passes: int | None = None, manual_points: dict[str, int] | None = None) -> dict:
+                      measurement_passes: int | None = None, manual_points: dict[str, int] | None = None,
+                      search_points: dict[str, int] | None = None) -> dict:
     with service.database.read() as db:
         db.execute('BEGIN')
         run, payload, lines = service.repository._context(db, run_id)
-        return _preview(service, db, run, payload, lines, sample_position, scope, measurement_passes, manual_points)
+        return _preview(service, db, run, payload, lines, sample_position, scope, measurement_passes, manual_points,
+                        search_points=search_points)
 
 
-def _source_key(run, sample_position, scope, positions, passes):
+def _source_key(run, sample_position, scope, positions, passes, search_points):
     evidence = {'run_id': run['id'], 'input_sha256': run['input_sha256'], 'sample_position': sample_position,
                 'scope': scope, 'positions': positions, 'measurement_passes': passes}
+    if search_points:
+        evidence['search_points'] = search_points
     return hashlib.sha256(json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _preview(service, db, run, payload, lines, sample_position, scope, measurement_passes=None, manual_points=None):
+def _preview(service, db, run, payload, lines, sample_position, scope, measurement_passes=None, manual_points=None,
+             *, search_points=None, confirm_crossings=False):
     sample = db.execute('SELECT * FROM analysis_run_samples WHERE run_id=? AND position=?', (run['id'], sample_position)).fetchone()
     if sample is None:
         raise AnalysisError('analysis_sample_not_found', '请选择运行中的样品')
     conditions = payload['conditions']
-    locators = {None: service.methods.bind_geometry(db, conditions)}
-    turns = None
-    prior, offsets, positions, measurement_inputs = {}, {}, [], []
+    locators = {None: service.inputs.sample_geometry(db, sample['acquisition_sample_id'],
+                                                     service.methods.bind_geometry(db, conditions))}
+    prior, turn_offsets, positions, measurement_inputs = {}, {}, [], []
+    fixed = json.loads(run['input_snapshot_json'])['samples'][sample_position]
+    saved_positions = fixed.get('saved_line_positions', {})
     bands = {}
     manual_bands = {}
-    if measurement_passes is not None and lines and 'legacy_map_order' in lines[0]:
+    search_points = search_points or None
+    align_measurement = measurement_passes is not None or search_points is not None
+    if align_measurement and lines and 'legacy_map_order' in lines[0]:
         lines = sorted(lines, key=lambda line: line['legacy_map_order'])
     for index, line in enumerate(lines):
         if scope == 'reference' and line['line_type'] != 'baseline':
             continue
-        location = AcquisitionService.line_location(db, sample['acquisition_sample_id'], line.get('source_line_id', line['id']))
+        location = service.inputs.line_location(db, sample['acquisition_sample_id'], line)
         turn_index = location['turn_index'] if location else None
         if turn_index not in locators:
-            if turns is None:
-                turns = {turn['turn_index']: turn for turn in service.methods.sample_plan(db, run['method_version_id'])['plan']}
             locators[turn_index] = service.methods.bind_geometry(db, {
-                **conditions, 'dispersion_calibration_id': turns[turn_index]['dispersion_calibration_id']})
+                **conditions, 'dispersion_calibration_id': location['dispersion_calibration_id']})
         locator = locators[turn_index]
         wave = float(line.get('actual_wavelength_nm') or line['wavelength_nm'])
         theory, stored = locator.locate(line['wavelength_nm']), locator.locate(wave)
-        if theory is None or stored is None:
+        if theory is None or stored is None or (location and stored.ccd_index != location['ccd_index']):
             raise AnalysisError('analysis_line_outside_ccd', '校正谱线超出 CCD 范围')
         interval = exposure_interval(line, conditions)
         band_key = (stored.ccd_index, interval, turn_index)
@@ -62,32 +69,85 @@ def _preview(service, db, run, payload, lines, sample_position, scope, measureme
                 raise AnalysisError(exc.code, exc.message) from exc
         values = bands[band_key]
         row = {'line_id': line['id'], 'line_type': line['line_type'], 'element': line['element'],
+               **({'source_line_id': line['source_line_id']} if 'source_line_id' in line else {}),
                'theoretical_wavelength_nm': line['wavelength_nm'], 'stored_wavelength_nm': wave,
                'theoretical_point': theory.point, 'stored_point': stored.point, 'ccd_index': stored.ccd_index,
                **({'turn_index': turn_index, 'angle_deg': location['angle_deg']} if location else {})}
+        saved_point = service.inputs._saved_point(saved_positions, line.get('source_line_id', line['id']),
+                                                  stored.ccd_index, location)
+        if saved_point is not None:
+            row['saved_capture_point'] = saved_point
         if manual_points and str(line['id']) in manual_points:
             manual_bands[str(line['id'])] = (locator, len(values))
-        if measurement_passes is not None:
+        if align_measurement:
             measurement_inputs.append((row, locator, values, int(line.get('scan_width_points', 9))))
             continue
         locating = {**line, 'internal_standard_mode': 'none', 'peak_mode': 'max_single_point'}
+        offsets = turn_offsets.setdefault(turn_index, {})
+        expected = stored.point
+        if run['calculation_profile'] == 'legacy_2_0_2' and line['line_type'] != 'baseline':
+            expected += service.inputs.reference_shift(db, sample['acquisition_sample_id'], lines, locator, location)
         candidate = calculate_candidate(locating, lines, sample_position, index, stored.ccd_index,
-                                        stored.point, values, offsets, prior, run['calculation_profile'], None)
+                                        expected, values, offsets, prior, run['calculation_profile'], None,
+                                        fixed_position=saved_point)
         prior[str(line['id'])] = candidate
         offsets[str(line['id'])] = candidate['peak_position'] - candidate['corrected_expected_position']
         positions.append({**row, 'measured_wavelength_nm': locator.wavelength_at(stored.ccd_index, candidate['peak_position']),
                           'measured_point': candidate['peak_position'], 'found': candidate['intermediates']['search']['found']})
-    if measurement_passes is not None:
-        positions = _measurement_positions(measurement_inputs, scope, measurement_passes,
-                                           run['calculation_profile'] == 'legacy_2_0_2')
-    saved = bool(positions) and all(row['found'] for row in positions)
+    if align_measurement:
+        positions = _measurement_positions(measurement_inputs, scope, measurement_passes or 1,
+                                           run['calculation_profile'] == 'legacy_2_0_2', search_points)
+        _check_positions(positions, lines, bands, conditions)
+    source_key = _source_key(run, sample_position, scope, positions, measurement_passes, search_points)
+    if confirm_crossings and manual_points:
+        # Confirm only the exact stable point from this verified preview.
+        for row in positions:
+            if (row.get('confirmation_required') and row['offset_points'] == 0
+                    and manual_points.get(str(row['line_id'])) == row['measured_point']):
+                row.pop('issue')
+    saved = bool(positions) and all(row['found'] and not row.get('issue') for row in positions)
     ready = (saved and all(row.get('offset_points', 0) == 0 for row in positions)) if scope == 'all' else (saved or not positions)
-    source_key = _source_key(run, sample_position, scope, positions, measurement_passes)
     if manual_points:
         _apply_manual_points(positions, manual_points, manual_bands, run['calculation_profile'] == 'legacy_2_0_2')
     return {'run_id': run['id'], 'sample_position': sample_position, 'method_version_id': run['method_version_id'],
             'source_key': source_key, 'positions': positions,
             'save_allowed': saved, 'measurement_ready': ready}
+
+
+def _crossed_line(row, end, positions):
+    start = round(row['stored_point'])
+    for other in positions:
+        if other['ccd_index'] != row['ccd_index'] or other.get('turn_index') != row.get('turn_index'):
+            continue
+        point = round(other['stored_point'])
+        if point != start and min(start, end) <= point <= max(start, end):
+            return other
+    return None
+
+
+def _check_positions(positions, lines, bands, conditions):
+    """A zero last delta never overrides excessive total movement or an intervening line."""
+    catalog = {line['id']: line for line in lines}
+    for row in positions:
+        if not row['found']:
+            row['issue'] = '扫描范围内未找到有效峰'
+            continue
+        if abs(row['measured_wavelength_nm'] - row['theoretical_wavelength_nm']) > MAX_ACTUAL_WAVELENGTH_OFFSET_NM:
+            row['issue'] = '实测波长偏差超过 0.3 nm，请核对峰位'
+            continue
+        other = _crossed_line(row, row['wavelength_point'], positions)
+        if other:
+            line = catalog[row['line_id']]
+            values = bands[row['ccd_index'], exposure_interval(line, conditions), row.get('turn_index')]
+            search = _search_peak(values, row['measured_point'], int(line.get('scan_width_points', 9)),
+                                  checked=row['line_type'] not in {'baseline', 'positioning'},
+                                  lower_peak=float(line.get('lower_peak', 300)),
+                                  minimum_ratio=float(line.get('minimum_peak_ratio', 1.5)))
+            if not search['found'] or search['position'] != row['measured_point']:
+                row['issue'] = '未找到满足方法阈值的有效峰'
+                continue
+            row['confirmation_required'] = True
+            row['issue'] = f"跨过 {other['element']} {other['theoretical_wavelength_nm']:.4f} nm"
 
 
 def _apply_manual_points(positions, manual_points, manual_bands, legacy):
@@ -115,36 +175,53 @@ def _apply_manual_points(positions, manual_points, manual_bands, legacy):
                 or abs(wave - row['theoretical_wavelength_nm']) > MAX_ACTUAL_WAVELENGTH_OFFSET_NM):
             raise AnalysisError('analysis_manual_wavelength_outside_tolerance', '微调波长必须在标定范围内，且与理论波长相差不超过 0.3 nm',
                                 details={'line_id': line_id, 'point': point, 'wavelength_nm': wave})
+        if point != row['measured_point'] and _crossed_line(row, wavelength_point, positions):
+            raise AnalysisError('analysis_measurement_line_conflict', '手动位置跨过已知谱线，请重新校线并确认峰位')
         row.update(measured_point=point, measured_wavelength_nm=wave, found=True)
 
 
-def _measurement_positions(inputs, scope, passes, legacy):
-    centers = [round(row['stored_point']) for row, _, _, _ in inputs]
+def _measurement_positions(inputs, scope, passes, legacy, search_points=None):
+    supplied = search_points or {}
+    line_ids = [str(row['line_id']) for row, _, _, _ in inputs]
+    if supplied.keys() - set(line_ids):
+        raise AnalysisError('analysis_search_points_invalid', '寻峰谱线与当前样品及方法不符')
+    centers = [supplied.get(line_id, row.get('saved_capture_point', round(row['stored_point'])))
+               for line_id, (row, _, _, _) in zip(line_ids, inputs, strict=True)]
+    for line_id, point, (_, _, values, _) in zip(line_ids, centers, inputs, strict=True):
+        if line_id in supplied and not 0 <= point < len(values):
+            raise AnalysisError('analysis_search_point_outside_ccd', '寻峰中心超出当前 CCD 边界',
+                                details={'line_id': line_id, 'point': point})
     reference = next((i for i, (row, _, _, _) in enumerate(inputs) if row['line_type'] == 'baseline'), None)
 
-    def move_others(delta):
+    def move_others(delta, *, unseeded_only=False):
         turn = inputs[reference][0].get('turn_index')
         for i, (row, _, values, _) in enumerate(inputs):
-            if i != reference and row.get('turn_index') == turn and 0 <= centers[i] + delta < len(values):
+            if (i != reference and row.get('turn_index') == turn and 0 <= centers[i] + delta < len(values)
+                    and (not unseeded_only or (line_ids[i] not in supplied and 'saved_capture_point' not in row))):
                 centers[i] += delta
 
     def locate(i):
         _, _, values, width = inputs[i]
-        result = _search_peak(values, centers[i], width, checked=False, lower_peak=0, minimum_ratio=0, maximum=True)
-        found = result['peak'] > 0
+        result = _search_peak(values, centers[i], width, checked=False, lower_peak=0, minimum_ratio=0)
+        # A stronger edge means that the maximum is not bracketed by this
+        # window. Do not lock onto a smaller ripple on an ascending flank.
+        found = (result['found'] and result['peak'] > 0
+                 and result['peak'] >= max(values[result['window_start']], values[result['window_end']]))
         point = result['position'] if found else centers[i]
         moved = point - centers[i]
         centers[i] = point
         return moved, found
 
     if reference is not None and legacy:
-        move_others(centers[reference] - round(inputs[reference][0]['theoretical_point']))
+        move_others(centers[reference] - round(inputs[reference][0]['theoretical_point']), unseeded_only=True)
     offsets = [(0, False)] * len(inputs)
-    if reference is not None:
+    if reference is not None and (scope == 'reference' or not supplied):
         offsets[reference] = locate(reference)
         move_others(offsets[reference][0])
     if scope == 'all':
-        for _ in range(passes):
+        # One explicit F6 press searches once around the displayed centers.
+        # Calls without temporary centers retain the cumulative pass behavior.
+        for _ in range(1 if supplied else passes):
             if reference is not None:
                 offsets[reference] = locate(reference)
                 move_others(offsets[reference][0])
@@ -157,11 +234,11 @@ def _measurement_positions(inputs, scope, passes, legacy):
     reference_delta = centers[reference] - round(reference_row['theoretical_point']) if legacy and reference_row else 0
     positions = []
     for i, (row, locator, _, _) in enumerate(inputs):
-        point = centers[i]
+        point = centers[i] if offsets[i][1] else supplied.get(line_ids[i], centers[i])
         wavelength_point = point
         if reference_row and i != reference and row.get('turn_index') == reference_row.get('turn_index'):
             wavelength_point -= reference_delta
-        positions.append({**row, 'measured_point': point,
+        positions.append({**row, 'measured_point': point, 'wavelength_point': wavelength_point,
                           'measured_wavelength_nm': locator.wavelength_at(row['ccd_index'], wavelength_point),
                           'offset_points': offsets[i][0], 'found': offsets[i][1]})
     return positions
@@ -169,35 +246,33 @@ def _measurement_positions(inputs, scope, passes, legacy):
 
 def measurement_calibration(service, db, run, payload, lines, receipt, drift):
     sample_position = receipt['sample_position']
-    evidence = _preview(service, db, run, payload, lines, sample_position, 'all', receipt['passes'], receipt.get('manual_points'))
+    evidence = _preview(service, db, run, payload, lines, sample_position, 'all', receipt['passes'], receipt.get('manual_points'),
+                        search_points=receipt.get('lines_search_points'), confirm_crossings=True)
     positions = evidence['positions']
-    reference = _preview(service, db, run, payload, lines, sample_position, 'reference', 1)
+    reference = _preview(service, db, run, payload, lines, sample_position, 'reference', 1,
+                         search_points=receipt.get('reference_search_points'))
     if (receipt['lines_source_key'] != evidence['source_key']
         or receipt['reference_source_key'] != reference['source_key']):
         raise AnalysisError('analysis_measurement_calibration_stale', '校线结果与当前样品或方法不符，请重新校线')
+    for row in [*reference['positions'], *positions]:
+        if row['found'] and row.get('issue'):
+            delta = abs(row['measured_wavelength_nm'] - row['theoretical_wavelength_nm'])
+            code = ('analysis_measurement_wavelength_outside_tolerance' if delta > MAX_ACTUAL_WAVELENGTH_OFFSET_NM
+                    else 'analysis_measurement_line_conflict' if row.get('confirmation_required')
+                    else 'analysis_measurement_peak_missing')
+            raise AnalysisError(code, f"{row['element']} {row['theoretical_wavelength_nm']:.4f} 的{row['issue']}",
+                                details={'line_id': row['line_id'], 'offset_nm': delta})
     if not evidence['save_allowed'] or not reference['measurement_ready']:
         raise AnalysisError('analysis_measurement_peak_missing', '存在未找到有效峰的谱线，请校正后再开始测量',
                             details={'line_ids': [row['line_id'] for row in positions if not row['found']]})
     if not evidence['measurement_ready']:
         raise AnalysisError('analysis_measurement_calibration_unstable', '谱线仍有偏移，请再次校正谱线（F6）')
-    if run['calculation_profile'] == 'legacy_2_0_2':
-        method_line_ids = {line['id'] for line in lines if line.get('source_line_id', line['id']) == line['id']}
-        for row in positions:
-            delta = abs(row['measured_wavelength_nm'] - row['theoretical_wavelength_nm'])
-            if row['line_id'] in method_line_ids and delta > MAX_ACTUAL_WAVELENGTH_OFFSET_NM:
-                raise AnalysisError('analysis_measurement_wavelength_outside_tolerance',
-                    f"{row['element']} {row['theoretical_wavelength_nm']:.4f} 的实测波长偏差超过 0.3 nm",
-                    details={'line_id': row['line_id'], 'offset_nm': delta})
     sample_ids = [row[0] for row in db.execute('SELECT acquisition_sample_id FROM analysis_run_samples WHERE run_id=?', (run['id'],))]
     legacy_layouts = AcquisitionService.analysis_legacy_layouts(db, sample_ids)
     if legacy_layouts:
         locator = service.methods.bind_geometry(db, payload['conditions'])
         for layout in legacy_layouts:
-            compatibility = locator.check_legacy_layout(layout, allow_drift_um=drift)
-            if compatibility.reason:
-                raise AnalysisError('analysis_legacy_geometry_mismatch', '旧样品与方法的 CCD 布局或色散曲线差异过大',
-                    details={'reason': compatibility.reason, 'offset_um': compatibility.coefficient_offset_um,
-                             'allow_ccd_drift_um': drift})
+            service.inputs.check_legacy_layout(locator, layout, lines, drift)
         manual = receipt.get('manual_points') or {}
         manual_waves = {str(row['line_id']): row['measured_wavelength_nm']
                         for row in positions if str(row['line_id']) in manual}
@@ -205,9 +280,19 @@ def measurement_calibration(service, db, run, payload, lines, receipt, drift):
             {**line, 'actual_wavelength_nm': manual_waves[str(line['id'])]} if str(line['id']) in manual_waves else line
             for line in lines
         ], drift)
-    return {**receipt, 'allow_ccd_drift_um': drift, 'positions': {
-        str(row['line_id']): {key: row[key] for key in ('ccd_index', 'measured_point', 'turn_index') if key in row}
-        for row in positions}}
+    anchors = {}
+    samples = json.loads(run['input_snapshot_json'])['samples']
+    original = {str(line['id']): str(line.get('source_line_id', line['id'])) for line in lines}
+    for row in positions:
+        identifier = str(row['line_id'])
+        anchor = {key: row[key] for key in ('ccd_index', 'measured_point', 'turn_index') if key in row}
+        overrides = {str(index): point for index, item in enumerate(samples) if index != sample_position
+                     and (point := service.inputs._saved_point(item.get('saved_line_positions', {}), original[identifier],
+                         row['ccd_index'], row if 'turn_index' in row else None)) is not None}
+        if overrides:
+            anchor['saved_capture_points'] = overrides
+        anchors[identifier] = anchor
+    return {**receipt, 'allow_ccd_drift_um': drift, 'positions': anchors}
 
 
 def completed_calibration(service, db, run, payload, lines, sample_position):
@@ -220,7 +305,10 @@ def completed_calibration(service, db, run, payload, lines, sample_position):
         return preview | {'source_key': _sha(source), 'mode': 'measured', 'scope': 'all'}
 
     conditions = payload['conditions']
-    locators = {None: service.methods.bind_geometry(db, conditions)}
+    source = db.execute('SELECT acquisition_sample_id FROM analysis_run_samples WHERE run_id=? AND position=?',
+                        (run['id'], receipt['sample_position'])).fetchone()
+    locators = {None: service.inputs.sample_geometry(db, source['acquisition_sample_id'],
+                                                     service.methods.bind_geometry(db, conditions))}
     turn_ids = {row['turn_index'] for row in anchors.values() if row.get('turn_index') is not None}
     if turn_ids:
         locators.update({turn['turn_index']: service.methods.bind_geometry(db, {

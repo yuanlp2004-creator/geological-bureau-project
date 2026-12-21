@@ -29,7 +29,8 @@ export function FullTimeExportPanel({ actionsTarget, token, canExport, onToast }
   }, [sourceId, maxFrame])
 
   const validInterval = Number.isInteger(start) && Number.isInteger(end) && start >= 1 && start <= end && end <= maxFrame
-  const canSave = canExport && source && validInterval && (source.kind !== 'cmt' || method)
+  const unbound = source?.kind === 'sample' && source.method_bound === false
+  const canSave = canExport && source && !unbound && validInterval && (source.kind !== 'cmt' || method)
   const exportBatch = async () => {
     if (saving.current || !canSave || opening) return
     saving.current = true
@@ -67,7 +68,7 @@ export function FullTimeExportPanel({ actionsTarget, token, canExport, onToast }
         value={end} disabled={!maxFrame || busy || opening} onValueChange={setEnd} /></label>
     </div>
     {source?.kind === 'cmt' && <p>{method ? `当前方法 ${method.name}（版本 ${method.version}）` : '请先打开用于解析 CMT 谱线的光谱方法。'}</p>}
-    {source?.kind === 'sample' && <p>使用采集时绑定的方法版本。</p>}
+    {source?.kind === 'sample' && <p>{unbound ? '此批次未绑定方法版本，无法按谱线导出。' : '使用采集时绑定的方法版本。'}</p>}
     {source && !validInterval && <p role="status">{maxFrame ? `请输入 1 至 ${maxFrame} 之间的有效曝光区间。` : '此批次缺少完整燃烧帧。'}</p>}
     <FormFeedback feedback={feedback} />
     <div className="report-format-actions">

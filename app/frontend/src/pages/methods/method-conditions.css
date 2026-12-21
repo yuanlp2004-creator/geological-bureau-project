@@ -1,0 +1,82 @@
+/* 仅用于方法参数，其他视图复用的工具栏保持原样。 */
+:root .app-shell .methods-page[data-navigation-view='conditions'] {
+  .method-context-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .method-picker {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .method-context-status {
+    margin-top: 0;
+  }
+
+  .version-chip[data-pending='true'] {
+    color: var(--ui-warning);
+    background: var(--ui-warning-bg);
+  }
+
+  .method-section h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .method-section h2 svg {
+    color: var(--ui-accent);
+  }
+
+  .method-section .field > span,
+  .method-interval-mode span {
+    font-weight: 500;
+    color: var(--ui-text);
+  }
+
+  .method-section input.numeric-input {
+    font-family: 'Segoe UI', sans-serif;
+    font-variant-numeric: lining-nums tabular-nums;
+    font-weight: 500;
+  }
+
+  .method-interval-mode {
+    gap: 7px;
+    font-size: 13px;
+  }
+
+  .method-interval-mode input {
+    margin: 0;
+  }
+
+  /* 首行与色散曲线对齐，窄窗说明仍可自由换行。 */
+  .method-exposure-help {
+    text-wrap: balance;
+    min-height: var(--ui-control);
+    margin-top: calc(var(--ui-field-gap) - var(--ui-form-row-gap));
+    color: var(--ui-muted);
+    line-height: 1.5;
+  }
+
+  .method-angle-selection .surface-heading p {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--ui-muted);
+  }
+
+  .method-angle-number {
+    align-self: end;
+    border-radius: 5px;
+    color: var(--ui-muted);
+    background: var(--ui-soft);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .method-angle-entry:only-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+}

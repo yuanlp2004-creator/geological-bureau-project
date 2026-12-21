@@ -1,4 +1,29 @@
 .spectrum-inspector { min-width: 0; margin-top: 12px; }
+.app-shell .spectrum-placeholder {
+  --grid-rule: color-mix(in srgb, var(--ui-accent) 4%, transparent);
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  color: var(--ui-muted);
+  background-color: color-mix(in srgb, var(--ui-soft) 64%, var(--surface));
+  background-image: linear-gradient(var(--grid-rule) 1px, transparent 1px),
+                    linear-gradient(90deg, var(--grid-rule) 1px, transparent 1px);
+  background-size: 36px 36px;
+  background-position: center;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.app-shell .spectrum-placeholder > svg { width: 72px; height: 36px; margin-bottom: 6px; color: var(--ui-accent); }
+.app-shell .spectrum-placeholder > strong { font-size: 16px; font-weight: 600; color: var(--ui-text); }
+.app-shell .spectrum-placeholder > span { max-width: min(92%, 32em); overflow-wrap: anywhere; text-wrap: balance; }
 .inspector-tools, .inspector-readout, .inspector-markers {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0;
 }
@@ -28,8 +53,9 @@
   width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 6px;
 }
 :root .app-shell .inspector-icon-tools .inspector-icon-button[aria-pressed="true"] {
-  background: var(--ui-soft, var(--surface)); border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue);
+  background: var(--ui-selected, var(--surface)); border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue);
 }
+:root .app-shell .inspector-icon-button:disabled:has(.spectroscopy-action-icon) { opacity: 1; }
 :root .app-shell .inspector-icon-button:disabled .spectroscopy-action-icon,
 :root .app-shell .spectroscopy-controls button:disabled .spectroscopy-action-icon { opacity: .4; filter: grayscale(.8); }
 .inspector-readout {

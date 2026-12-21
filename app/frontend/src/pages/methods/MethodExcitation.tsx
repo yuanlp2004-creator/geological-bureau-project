@@ -26,9 +26,8 @@ export function MethodExcitation({
     >
       <div className="surface-heading">
         <div>
-          <h2>激发参数</h2>
+          <h2><Activity size={18} aria-hidden="true" />激发参数</h2>
         </div>
-        <Activity size={17} />
       </div>
       <div className="numeric-grid">
         <label className="checkbox-row method-interval-mode">
@@ -39,7 +38,7 @@ export function MethodExcitation({
             }} />
           <span>区间曝光</span>
         </label>
-        <p className="method-exposure-help">关闭时按各转角的存储方式保存。开启后，使用区间曝光的转角会保存全时数据，可在“分析谱线”设置起止帧。</p>
+        <p className="method-exposure-help">开启后，区间曝光的转角保存全时数据，起止帧在“分析谱线”设置。关闭时按各转角的存储方式保存。</p>
         <NumberField
           label="预激时间 (s)"
           value={conditions.pre_excitation_seconds}

@@ -19,9 +19,22 @@ from .values import DispersionError, DispersionState, _finite, _json, _task_comm
 
 
 class DispersionService:
+    @staticmethod
+    def archived_calibration_ids(connection: sqlite3.Connection) -> set[int]:
+        """目录引用 ID 与版本管理 ID 不同。归档限制新增引用，不更改历史标定。"""
+        return {row[0] for row in connection.execute("""
+            SELECT v.calibration_id FROM dispersion_calibration_versions v
+            JOIN dispersion_calibration_metadata m ON m.calibration_version_id=v.id
+            WHERE m.archived=1 AND v.calibration_id IS NOT NULL
+        """)}
+
     def open_legacy_record(self, identifier: int, actor_user_id: int | None = None) -> dict:
-        from .legacy_open import open_record
-        return open_record(self, identifier, actor_user_id)
+        task_id, = self.open_legacy_records([identifier], actor_user_id)
+        return self.repository._task_dict(task_id)
+
+    def open_legacy_records(self, identifiers: list[int], actor_user_id: int | None = None) -> list[int]:
+        from .legacy_open import open_records
+        return open_records(self, identifiers, actor_user_id)
 
     def __init__(self, database: Database, *, exit_gate=None, on_frame_saved=None, on_serial_notice=None,
                  ownership=None, handoff=None):

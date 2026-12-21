@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from typing import Any
 from .lines import canonical_lines
 from ...audit import existing_actor_id, record_event
@@ -13,10 +14,14 @@ from .errors import MethodDomainError
 from .geometry import MethodGeometry
 from .catalog import OpticalCatalog
 
+ArchivedCalibrations = Callable[[sqlite3.Connection], set[int]]
+
+
 class MethodRepository:
-    def __init__(self, database: Database, geometry: MethodGeometry):
+    def __init__(self, database: Database, geometry: MethodGeometry, archived_calibrations: ArchivedCalibrations | None = None):
         self.database = database
         self.geometry = geometry
+        self.archived_calibrations = archived_calibrations
 
     _valid_actor = staticmethod(existing_actor_id)
 
@@ -185,13 +190,17 @@ class MethodRepository:
                     }
                 )
             calibrations = []
+            archived = self.archived_calibrations(db) if self.archived_calibrations else set()
             rows = db.execute(
                 "SELECT * FROM dispersion_calibrations WHERE enabled=1 ORDER BY name"
             ).fetchall()
             for row in rows:
                 layout = layout_map.get(int(row["ccd_layout_id"]))
                 if layout is not None:
-                    calibrations.append(self._calibration_option(layout, row))
+                    option = self._calibration_option(layout, row)
+                    if row["id"] in archived:
+                        option["enabled"] = False
+                    calibrations.append(option)
             return {
                 "ccd_layouts": layouts,
                 "dispersion_calibrations": calibrations,

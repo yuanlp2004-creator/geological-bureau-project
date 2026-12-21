@@ -119,11 +119,28 @@ def fit_curve(
     xs, ys = map(list, zip(*pairs, strict=True))
     if mode != "spline":
         degree = FIT_MODES[mode]
-        matrix = [[sum(x ** (row + column) for x in xs) for column in range(degree + 1)] for row in range(degree + 1)]
-        vector = [sum(y * (x**row) for x, y in zip(xs, ys, strict=True)) for row in range(degree + 1)]
-        coefficients = [_float32(value) for value in _solve_linear(matrix, vector)]
-        coefficients += [0.0] * (4 - len(coefficients))
-        return {"kind": "polynomial", "coefficients": coefficients, "x": xs, "y": ys}
+        # 先在原坐标检查极小相对跨度。中心化后再检查主元，避免量纲主导病态判断。
+        center, scale = xs[-1] / 2 + xs[0] / 2, xs[-1] / 2 - xs[0] / 2
+        if scale <= max(abs(xs[0]), abs(xs[-1])) * math.sqrt(math.ulp(1.0)):
+            raise AnalysisError("analysis_curve_ill_conditioned", "标准点强度过于接近，无法稳定拟合")
+        scaled = [(x - center) / scale for x in xs]
+        matrix = [[math.fsum(x ** (row + column) for x in scaled) for column in range(degree + 1)]
+                  for row in range(degree + 1)]
+        vector = [math.fsum(y * (x**row) for x, y in zip(scaled, ys, strict=True)) for row in range(degree + 1)]
+        normalized = _solve_linear(matrix, vector) + [0.0] * (3 - degree)
+        # 保留原坐标系数供展示。实际计算始终使用中心化的双精度多项式，避免大数相消。
+        a, b, c, d = normalized
+        z = -center / scale
+        coefficients = [
+            ((d * z + c) * z + b) * z + a,
+            ((3 * d * z + 2 * c) * z + b) / scale,
+            (c + 3 * d * z) / scale / scale,
+            d / scale / scale / scale,
+        ]
+        if not all(math.isfinite(value) for value in coefficients + normalized):
+            raise AnalysisError("analysis_curve_ill_conditioned", "标准曲线系数超出有效范围")
+        return {"kind": "polynomial", "coefficients": coefficients, "x": xs, "y": ys,
+                "normalized": {"center": center, "scale": scale, "coefficients": normalized, "degree": degree}}
 
     count = len(xs)
     h = [xs[index + 1] - xs[index] for index in range(count - 1)]
@@ -240,6 +257,10 @@ def detector_window(center: int, width: int, point_count: int) -> tuple[int, int
     return left, right, adjusted
 
 
+def meets_peak_threshold(height: float, minimum: float, lower_peak: float, minimum_ratio: float) -> bool:
+    return height > lower_peak and height > minimum * minimum_ratio
+
+
 def find_detector_peak(
     values: list[float],
     center: int,
@@ -268,7 +289,7 @@ def find_detector_peak(
                 candidate_peak = current
                 position = index
                 found = True
-        if found and checked and not (candidate_peak > lower_peak and candidate_peak > minimum * minimum_ratio):
+        if found and checked and not meets_peak_threshold(candidate_peak, minimum, lower_peak, minimum_ratio):
             found = False
             position = max(left, min(right, center))
         peak = float(values[position])

@@ -194,6 +194,8 @@ def legacy_result(fit: dict[str, Any], intensity: float) -> tuple[float, bool]:
             result = maximum
             limited = True
     elif x < xs[0] and fit['legacy_fit_mode'] != 'linear':
+        if xs[1] == xs[0]:
+            raise AnalysisError("analysis_curve_duplicate_x", "前两个有效标准点强度相同，无法计算低于下限的样品")
         result = _float32((x - xs[0]) * (ys[1] - ys[0]) / (xs[1] - xs[0]) + ys[0])
         lower = _float32(ys[0] - 1.10 if logarithmic else ys[0] / 3)
         limited = not lower <= result <= ys[0]

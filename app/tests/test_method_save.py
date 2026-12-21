@@ -50,6 +50,171 @@ def dump(runtime):
         return list(db.iterdump())
 
 
+def test_automatic_turn_change_clears_only_affected_signals(method_client):
+    client, _, headers = method_client
+    mid = _create(client, headers)["id"]
+    url = f"/api/v1/methods/{mid}/save"
+    turns = [dict(angle_deg=angle, storage_mode="averaged", start_frame=1, end_frame=20,
+                  ccd_indices=[index], dispersion_calibration_id=1) for index, angle in enumerate([4, 17])]
+    for wave in (254, 270):
+        line = _line(wave)
+        for i, point in enumerate(line["standard_points"], 1):
+            point.update(original_intensity=100*i, adjusted_intensity=100*i, intensity_valid=True)
+        result = client.post(url, headers=headers, json={"conditions": {"angle_exposures": turns},
+                                                         "line_edit": {"input": line}})
+        assert result.is_success, result.text
+
+    def valid():
+        response = client.post(url, headers=headers, json={"conditions": {"angle_exposures": turns}})
+        assert response.is_success, response.text
+        return [[p["intensity_valid"] for p in line["standard_points"]]
+                for line in response.json()["version"]["lines"][1:]]
+    turns.reverse()
+    assert valid() == [[True]*4, [True]*4]
+    turns[0]["angle_deg"] = 33
+    assert valid() == [[True]*4, [False]*4]
+    turns[0]["ccd_indices"], turns[1]["ccd_indices"] = [0], [1]
+    assert valid() == [[False]*4, [False]*4]
+
+
+@pytest.mark.parametrize("mode", ["simple_mean", "line_interval"])
+def test_historical_turn_range_and_internal_standard_use_effective_frames(method_client, mode):
+    client, _, headers = method_client
+    mid = _create(client, headers)["id"]
+    url = f"/api/v1/methods/{mid}/save"
+    turns = [dict(angle_deg=angle, storage_mode="averaged", start_frame=1, end_frame=end,
+                  ccd_indices=[index], dispersion_calibration_id=1)
+             for index, (angle, end) in enumerate([(4, 20), (17, 8)])]
+
+    def save(line=None):
+        body = {"conditions": {"exposure_mode": mode, "angle_exposures": turns}}
+        if line:
+            for i, point in enumerate(line["standard_points"], 1):
+                point.update(original_intensity=100*i, adjusted_intensity=100*i, intensity_valid=True)
+            body["line_edit"] = {"input": line}
+        result = client.post(url, headers=headers, json=body)
+        assert result.is_success, result.text
+        return result.json()
+
+    internal = save(_line(271, line_type="internal_standard"))["changed_line_id"]
+    save(_line(254))
+    save(_line(270, exposure_start_frame=2, exposure_end_frame=6))
+    original = save(_line(255, internal_standard_mode="line", internal_standard_line_id=internal))
+    turns[1]["end_frame"] = 20
+    updated = save()
+    for index, valid in enumerate([True, mode == "line_interval", mode == "line_interval"], 2):
+        assert all(p["intensity_valid"] for p in original["version"]["lines"][index]["standard_points"])
+        points = updated["version"]["lines"][index]["standard_points"]
+        assert [p["intensity_valid"] for p in points] == [valid] * 4
+
+
+def test_duplicate_standard_identity_in_one_line_rejected_without_new_version(method_client):
+    client, runtime, headers = method_client
+    mid = _create(client, headers)["id"]
+    url = f"/api/v1/methods/{mid}"
+    line = _line(254)
+    line["standard_points"][0]["name"] = ""
+    line["standard_points"].append(dict(name=" s1 ", value=25, active=True))
+    initial = dump(runtime)
+    for endpoint, body in (("/lines", line), ("/save", {"line_edit": {"input": line}})):
+        result = client.post(url + endpoint, headers=headers, json=body)
+        assert result.status_code == 422, result.text
+        issue = result.json()["detail"]["details"]["validation_errors"][0]
+        assert issue["code"] == "standard_name_duplicate"
+        assert issue["related_field"].endswith(".0.name")
+    assert dump(runtime) == initial
+
+
+def test_wavelength_on_ccd_outside_calibrated_interval_cannot_publish(method_client):
+    client, runtime, headers = method_client
+    service = runtime.dispersion_service()
+    task = service.create_task(dict(name="标定范围", ccd_indices=[0], lines=[
+        dict(element=f"Fe{i}", wavelength_nm=250+i, ccd_index=0, actual_position=100+i*100)
+        for i in range(6)]))
+    fit = service.fit_calibration(task["id"], dict(degree=2, use_legacy_limit=True))
+    cid = service.publish_calibration(fit["id"], name="标定范围")["calibration_id"]
+    mid = _create(client, headers)["id"]
+    url = f"/api/v1/methods/{mid}"
+    saved = client.post(url + "/save", headers=headers, json={"conditions": {"dispersion_calibration_id": cid}})
+    assert saved.is_success, saved.text
+    for wave in (250, 255, 256):
+        result = client.post(url + "/lines/detect", headers=headers, json={"wavelength_nm": wave})
+        assert result.json()["detectable"] == (wave <= 255)
+    assert result.json()["reason_code"] == "wavelength_outside_calibration"
+    result = client.post(url + "/save", headers=headers, json={"line_edit": {"input": _line(256)}})
+    assert result.status_code == 422
+    assert result.json()["detail"]["details"]["validation_errors"][0]["code"] == "wavelength_outside_calibration"
+
+
+def test_archiving_calibration_preserves_bound_turn_but_blocks_new_references(method_client):
+    client, runtime, headers = method_client
+    service = runtime.dispersion_service()
+    task = service.create_task(dict(name="色散版本", ccd_indices=[0], lines=[
+        dict(element=f"Fe{i}", wavelength_nm=250+i, ccd_index=0, actual_position=100+i*100)
+        for i in range(6)]))
+    for name in ("甲", "甲", "乙"):
+        fit = service.fit_calibration(task["id"], dict(degree=2, use_legacy_limit=True))
+        published = service.publish_calibration(fit["id"], name=name)
+    assert [(row["name"], row["version"]) for row in service.get_task(task["id"])["calibrations"]] == [
+        ("乙", 1), ("甲", 2), ("甲", 1)]
+    cid = published["calibration_id"]
+    mid = _create(client, headers)["id"]
+    url = f"/api/v1/methods/{mid}"
+    lid = _create_line(client, headers, mid, _line(254))["changed_line_id"]
+    turns = [dict(angle_deg=angle, storage_mode="averaged", start_frame=1, end_frame=20,
+                  ccd_indices=[0], dispersion_calibration_id=key, line_ids=[line])
+             for angle, key, line in [(4, 1, "reference-baseline"), (17, cid, lid)]]
+    def save(**conditions):
+        return client.post(url + "/save", headers=headers, json={"conditions": conditions})
+    original = save(angle_exposures=turns, dispersion_calibration_id=cid).json()["version"]
+    service.manage_calibration(published["id"], "archive", None, None)
+    options = client.get("/api/v1/methods/options", headers=headers).json()["dispersion_calibrations"]
+    assert not next(item for item in options if item["id"] == cid)["enabled"]
+    with runtime.database.read() as db:
+        plan = runtime.methods_service().sample_plan(db, original["id"])
+    assert next(turn for turn in plan["plan"] if turn["angle_deg"] == 17)["dispersion_calibration_id"] == cid
+    assert save(sample_repeats=3).is_success
+    assert client.post(url + "/copy", headers=headers, json={"name": "副本"}).status_code == 422
+    turns[1]["angle_deg"] = 23
+    failed = save(angle_exposures=turns)
+    assert failed.status_code == 422
+    assert failed.json()["detail"]["code"] == "calibration_archived"
+    single = dict(angle_deg=17, storage_mode="averaged", start_frame=1, end_frame=20)
+    assert save(angle_exposures=[single]).is_success
+    assert save(sample_repeats=2).is_success
+    moved = save(angle_exposures=[dict(single, angle_deg=23)])
+    assert moved.status_code == 422
+    assert moved.json()["detail"]["code"] == "calibration_archived"
+    service.manage_calibration(published["id"], "restore", None, None)
+    assert save(angle_exposures=turns).is_success
+
+
+def test_signal_changes_invalidate_only_affected_standards_across_save_and_line_edit(method_client):
+    client, _, headers = method_client
+    mid = _create(client, headers)["id"]
+    url = f"/api/v1/methods/{mid}"
+    internal = _line(254, line_type="internal_standard")
+    internal_id = _create_line(client, headers, mid, internal)["changed_line_id"]
+    cu = _line(255, element="Cu", background_offset_points=20)
+    for i, point in enumerate(cu["standard_points"], 1):
+        point.update(original_intensity=100*i, adjusted_intensity=100*i, intensity_valid=True)
+    cu_id = _create_line(client, headers, mid, cu)["changed_line_id"]
+    dependent = dict(cu, element="Zn", wavelength_nm=256, actual_wavelength_nm=256,
+                     internal_standard_mode="line", internal_standard_line_id=internal_id)
+    _create_line(client, headers, mid, dependent)
+    original = _publish(client, headers, mid)["version"]
+    edited = dict(cu, internal_standard_mode="background", background_line_id="reference-baseline")
+    result = client.post(f"{url}/save", headers=headers, json={"line_edit": {"line_id": cu_id, "input": edited}})
+    assert result.is_success, result.text
+    _, _, copper, zinc = result.json()["version"]["lines"]
+    assert not any(p["intensity_valid"] for p in copper["standard_points"])
+    assert all(p["intensity_valid"] for p in zinc["standard_points"])
+    response = client.patch(f"{url}/lines/{internal_id}", headers=headers, json=dict(internal, background_offset_points=10))
+    assert response.is_success, response.text
+    assert not any(p["intensity_valid"] for p in response.json()["version"]["lines"][-1]["standard_points"])
+    assert original in client.get(f"{url}/versions", headers=headers).json()
+
+
 def test_method_save_combines_line_conditions_and_reuses_an_unchanged_version(method_client):
     client, runtime, headers = method_client
     mid = _create(client, headers)["id"]

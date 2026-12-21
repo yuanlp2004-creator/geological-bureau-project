@@ -47,11 +47,12 @@ export async function readSpectrumCatalog(
   }
   const records: SpectrumRecordSummary[] = []
   if (chosen) {
-    for (let offset = 0; ; offset += 100) {
-      const page = await service.spectrumRecords(token, sourceKind, angle, offset, search, scope, chosen.key)
+    const pageSize = chosen.key.startsWith('raw:') && chosen.record_count > 100 ? 1000 : 100
+    for (let offset = 0; ; offset += pageSize) {
+      const page = await service.spectrumRecords(token, sourceKind, angle, offset, search, scope, chosen.key, pageSize)
       if (!isCurrent()) return
       records.push(...page)
-      if (page.length < 100) break
+      if (page.length < pageSize) break
     }
   }
   const visible = viewing === 'evaporation'

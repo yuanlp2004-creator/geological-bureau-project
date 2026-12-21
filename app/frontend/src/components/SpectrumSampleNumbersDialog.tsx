@@ -10,14 +10,16 @@ const standardNames = new Set<string>()
 function currentEntries(records: SpectrumSampleNumbers['records']): AnalysisSampleNumber[] {
   const entries: AnalysisSampleNumber[] = []
   let previousNumber = 0
-  for (const { sample_name: name, sample_no: number } of records) {
+  let previousGroup: string | null | undefined
+  for (const { sample_name: name, sample_no: number, number_group: group } of records) {
     const previous = entries[entries.length - 1]
-    if (name && previous?.name === name && number === previousNumber && previous.repeats < 10) {
+    if (name && previous?.name === name && group === previousGroup && number === previousNumber && previous.repeats < 10) {
       previous.repeats++
     } else {
       entries.push({ name: name ?? '', repeats: name ? 1 : 0 })
     }
     previousNumber = number
+    previousGroup = group
   }
   while (entries.length && !entries[entries.length - 1].name) entries.pop()
   return entries

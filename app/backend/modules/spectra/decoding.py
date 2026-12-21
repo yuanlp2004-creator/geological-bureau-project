@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import struct
 from typing import Any
@@ -9,6 +10,12 @@ from typing import Any
 from ..result_matrix import ResultMatrixError, decode_result_line
 from ..wavelength import ccd_left_step, wavelength_or_none as _wave
 from .values import SpectrumViewerError, _finite, _json
+
+
+@lru_cache(maxsize=32)
+def _wavelengths(left_step, count, offset, coefficients):
+    # Only geometry is shared. Never cache measured values or integrity checks.
+    return tuple(_wave(left_step + index + offset, coefficients) for index in range(count))
 
 
 def decode_raw(
@@ -58,12 +65,13 @@ def decode_raw(
 
     def points(values: list[float] | tuple[float, ...], *, include_adc: bool = False) -> list[dict[str, Any]]:
         result = []
+        waves = _wavelengths(left_step, len(values), reference_offset_points, tuple(coefficients))
         for point_index, value in enumerate(values):
             step = left_step + point_index
             item: dict[str, Any] = {
                 "point_index": point_index,
                 "step": step,
-                "wavelength_nm": _wave(step + reference_offset_points, coefficients),
+                "wavelength_nm": waves[point_index],
                 "value": float(value),
             }
             if include_adc:

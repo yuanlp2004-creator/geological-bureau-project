@@ -83,7 +83,8 @@ try {
       }, dark)
       const list = await page.locator('.spectral-list-surface').boundingBox()
       const editor = await page.locator('.spectral-editor-surface').boundingBox()
-      const context = await page.locator('.method-context-bar').boundingBox()
+      assert.equal(await page.locator('.method-context-bar').count(), 0)
+      const context = await page.locator('.spectral-actions').boundingBox()
       assert.ok(Math.abs(list.y - editor.y) < 2, 'List and editor must start at the same height')
       assert.ok(editor.width > list.width * 1.7, 'Editor must dominate width')
       assert.ok(context.height < 170, 'Toolbar must stay compact')
@@ -95,10 +96,12 @@ try {
       await page.screenshot({ path: `${out}/methods-${width || 'desktop'}-${dark ? 'dark' : 'light'}.png` })
     }
   }
+  await page.getByRole('button', { name: '搜索与整理谱线', exact: true }).click()
   await page.getByRole('button', { name: '收起清单', exact: true }).click()
   assert.equal(await page.locator('.spectral-list-surface').isVisible(), false)
   await page.getByRole('button', { name: '展开谱线清单', exact: true }).click()
   assert.equal(await page.locator('.spectral-list-surface').isVisible(), true)
+  await page.locator('.method-editor-tabs').getByRole('button', { name: '方法管理与参数' }).click()
   await page.getByRole('button', { name: '新建方法', exact: true }).click()
   const name = `UI布局${Date.now().toString().slice(-6)}`
   await page.getByLabel('新方法名称').fill(name)

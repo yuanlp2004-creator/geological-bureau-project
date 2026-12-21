@@ -61,7 +61,28 @@ export async function checkFormFeedback(page, checks) {
   await sampleNotice.waitFor({ state: 'hidden' })
   checks.push('真实样号超长标出样品名，修改后清除标记')
 
+  const keepDraft = async () => {
+    const menu = page.locator('[data-navigation-group="data"]')
+    await menu.focus()
+    await menu.press('ArrowRight')
+    await page.getByRole('menuitem', { name: /^重新计算/ }).click()
+    const prompt = page.getByRole('alertdialog', { name: '放弃未保存的修改' })
+    await prompt.getByRole('button', { name: '继续编辑' }).click()
+    await prompt.waitFor({ state: 'hidden' })
+  }
+  await keepDraft()
+  assert.equal(await sampleName.inputValue(), 'A0001')
+  await sampleName.press('Enter')
+  const cell = page.getByRole('button', { name: '样品 1：A0001', exact: true })
+  await cell.dblclick()
+  const edit = page.getByLabel('修改样号 1', { exact: true })
+  await edit.fill('DRAFT')
+  await keepDraft()
+  assert.equal(await edit.inputValue(), 'DRAFT')
+  await edit.press('Escape')
+  assert.equal(await sampleName.inputValue(), 'A0002')
   await openDeviceSettings(page)
+  checks.push('独立样号页离开前保护手输号和表格草稿，自动预测号不拦截导航')
   const software = page.locator('.software-parameter-form')
   const darkTime = software.getByLabel('空白传输时间（秒）', { exact: true })
   const settings = /\/api\/v1\/settings$/
@@ -112,4 +133,42 @@ export async function checkFormFeedback(page, checks) {
   await directory.fill('backups')
   await backupNotice.waitFor({ state: 'hidden' })
   checks.push('维护表单直接标出空备份目录，无需提交到后端')
+
+  const backups = '/api/v1/backups'
+  const initialCount = (await call(page, backups)).length
+  let requests = 0
+  const delayed = async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const response = await route.fetch()
+    assert.equal(response.status(), 200)
+    if (++requests === 1) {
+      await new Promise(resolve => setTimeout(resolve, 8500))
+      await route.fulfill({ response })
+    } else await route.abort()
+  }
+  await page.route('**' + backups, delayed)
+  try {
+    const create = maintenance.getByRole('button', { name: '创建备份', exact: true })
+    await create.click()
+    await maintenance.locator('.maintenance-row').nth(initialCount).waitFor()
+    assert.equal(await maintenance.getByRole('alert').count(), 0)
+    await create.click()
+    await maintenance.getByRole('alert').filter({ hasText: '未能确认操作结果' }).waitFor()
+    const statusPath = '**/api/v1/maintenance/status'
+    const failStatus = route => route.fulfill({ status: 503, json: { detail: '读取维护状态失败' } })
+    await page.route(statusPath, failStatus)
+    try {
+      await maintenance.getByRole('button', { name: '刷新', exact: true }).click()
+      await maintenance.getByText('无法读取备份记录，请刷新重试', { exact: true }).waitFor()
+      assert.equal(await maintenance.locator('.maintenance-health').innerText(), '状态未知')
+      assert.equal(await maintenance.getByText('尚无备份记录', { exact: true }).count(), 0)
+      assert.ok(await maintenance.getByRole('alert').filter({ hasText: '未能确认操作结果' }).isVisible())
+    } finally { await page.unroute(statusPath, failStatus) }
+    await maintenance.getByRole('button', { name: '刷新', exact: true }).click()
+    await maintenance.locator('.maintenance-row').nth(initialCount + 1).waitFor()
+    await maintenance.getByRole('alert').waitFor({ state: 'hidden' })
+    assert.equal(requests, 2)
+    assert.equal((await call(page, backups)).length, initialCount + 2)
+  } finally { await page.unroute('**' + backups, delayed) }
+  checks.push('备份超过 8 秒可正常完成，回执丢失不重复提交，刷新失败标明未知，核对成功后才清除提示')
 }

@@ -40,6 +40,15 @@
 :root .app-shell .data-processing-recalculate .postprocessing-page { padding: 0; }
 :root .app-shell .data-processing-page.data-processing-recalculate > .hero-row { margin-bottom: 12px; }
 :root .app-shell .data-processing-recalculate .postprocessing-recalculation-surface .surface-heading { flex-wrap: wrap; gap: 8px; }
+.recalculation-pdt-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.recalculation-pdt-info .checkbox-row { overflow-wrap: anywhere; }
 .recalculation-curve-surface {
   --analysis-rule: var(--ui-border);
   height: clamp(370px, calc(100dvh - 292px), 790px);

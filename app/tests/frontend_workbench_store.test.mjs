@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildWorkbenchScopeKey, createWorkbenchStore, permissionScopeKey } from '../frontend/src/stores/workbenchStoreCore.ts'
-import { captureStatusInput, captureTaskPresentation, resolveSpectroscopyStatus } from '../frontend/src/pages/acquisition/spectroscopyStatus.ts'
+import { capturePhaseTiming, captureStatusInput, captureTaskPresentation, remainingPhaseLabel, resolveSpectroscopyStatus } from '../frontend/src/pages/acquisition/spectroscopyStatus.ts'
 
 const snapshot = {
   fileGroup: 'task:8', sourceKind: 'sample', search: '样品', angleFilter: '30',
@@ -61,6 +61,28 @@ test('session and global clearing invalidate only the corresponding snapshots an
   assert.notEqual(store.getSessionRevision(10), otherRevision)
 })
 
+test('remaining time tracks only the current phase, repeat and turn and waits for overdue frames', () => {
+  const task = { id: 1, adapter_session_id: 'run', current_repeat_index: 0, turns: { turn_index: 0 },
+    burn_frame_count: 20, burn_frames_captured: 12, burn_cycle_seconds: 2,
+    dark_frame_count: 3, dark_frames_captured: 0, dark_cycle_seconds: 0.5 }
+  const burn = capturePhaseTiming(task, 'burn')
+  assert.equal(remainingPhaseLabel(burn, 0), '剩余约 16 秒')
+  assert.equal(remainingPhaseLabel(burn, 1), '剩余约 15 秒')
+  assert.equal(remainingPhaseLabel(burn, 2), '等待收帧')
+  const fractional = capturePhaseTiming({ ...task, burn_frame_count: 62, burn_cycle_seconds: 0.14 }, 'burn')
+  assert.equal(remainingPhaseLabel(fractional, 0), '剩余约 7 秒')
+  assert.equal(remainingPhaseLabel(capturePhaseTiming(task, 'dark'), 0), '剩余约 2 秒')
+  for (const change of [{ adapter_session_id: 'retry' }, { current_repeat_index: 1 }, { turns: { turn_index: 1 } }, { burn_frames_captured: 13 }]) {
+    assert.notEqual(capturePhaseTiming({ ...task, ...change }, 'burn').key, burn.key)
+  }
+  for (const phase of ['positioning', 'pre_excitation', 'paused', 'between_repeats', 'stopping', 'failed', 'completed']) {
+    assert.equal(capturePhaseTiming(task, phase), null)
+  }
+  assert.equal(capturePhaseTiming({ ...task, burn_frames_captured: 20 }, 'burn'), null)
+  assert.equal(capturePhaseTiming({ id: 2, adapter_session_id: null, frame_count: 4, burn_frames_captured: 2,
+    dark_frame_count: 3, dark_frames_captured: 0, sampling_period_seconds: 1.5 }, 'burn').remaining, 3)
+})
+
 test('the spectroscopy status distinguishes all capture phases and terminal states', () => {
   const cases = [
     [{ status: 'draft' }, 'idle', '空闲', 'neutral'],
@@ -68,7 +90,7 @@ test('the spectroscopy status distinguishes all capture phases and terminal stat
     [{ status: 'ready', positioned: true }, 'positioned', '转角已定位', 'ready'],
     [{ status: 'pre_excitation', positioning: true }, 'positioning', '正在定位转角', 'running'],
     [{ status: 'countdown' }, 'countdown', '倒计时', 'running'],
-    [{ status: 'pre_excitation' }, 'pre_excitation', '预热', 'running'],
+    [{ status: 'pre_excitation' }, 'pre_excitation', '预激发', 'running'],
     [{ status: 'burn', positioned: true }, 'burn', '激发燃弧', 'burn'],
     [{ status: 'dark' }, 'dark', '暗电流', 'running'],
     [{ status: 'between_repeats' }, 'between_repeats', '轮次之间', 'warning'],

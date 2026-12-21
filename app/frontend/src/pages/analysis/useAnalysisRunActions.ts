@@ -1,7 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { api, type AnalysisRun } from '../../api'
-import { latestMeasurementResult, type MeasurementCalibration } from '../../api/analysis'
-import { reportInvalidNumericInput } from '../../components/NumericInput'
+import { getAnalysisSpectrum, latestMeasurementResult, type MeasurementCalibration } from '../../api/analysis'
 import type { useWorkbenchVisit } from '../../stores/workbenchStore'
 import type { useAnalysisOptions } from './useAnalysisOptions'
 
@@ -25,24 +24,44 @@ export function useAnalysisRunActions({
   const [paused, setPaused] = useState(false)
   const [calculationRunId, setCalculationRunId] = useState<number | null>(null)
   const [adjustedPosition, setAdjustedPosition] = useState<number | null>(null)
-  const [reason, setReason] = useState('人工复核峰位')
   const epoch = useRef(0)
   const mounted = useRef(false)
   const pending = useRef<Promise<unknown> | null>(null)
   const cancelIntent = useRef(false)
-  const observation = useRef<{ sample: number; line: string; displayed: () => void; finish: () => void } | null>(null)
-  const observationReady = useCallback((sample: number, line: string) => {
+  const observation = useRef<{
+    runId: number; sample: number; line: string; displayed: () => void; finish: () => void
+    read?: ReturnType<typeof getAnalysisSpectrum>
+  } | null>(null)
+  const readObservation = useCallback((runId: number, sample: number, line: string | null) => {
     const waiting = observation.current
-    if (waiting?.sample === sample && waiting.line === line) waiting.displayed()
+    if (waiting?.read && waiting.runId === runId && waiting.sample === sample && waiting.line === line) {
+      const read = waiting.read
+      waiting.read = undefined
+      return read
+    }
+    return getAnalysisSpectrum(token, runId, sample, line)
+  }, [token])
+  const observationReady = useCallback((sample: number, line: string, failed = false) => {
+    const waiting = observation.current
+    if (waiting?.sample !== sample || waiting.line !== line) return
+    if (failed) {
+      cancelIntent.current = true
+      waiting.finish()
+      setPaused(true)
+    } else waiting.displayed()
   }, [])
-  const waitForObservation = (sample: number, line: string, delay: number) => new Promise<void>(resolve => {
+  const waitForObservation = (runId: number, sample: number, line: string, delay: number) => new Promise<void>(resolve => {
     let timer: number | undefined
     const finish = () => {
       window.clearTimeout(timer)
       observation.current = null
       resolve()
     }
-    observation.current = { sample, line, finish, displayed: () => {
+    // The step has committed. Start its verified read while React updates
+    // the desk. Only a displayed observation starts the configured delay.
+    const read = getAnalysisSpectrum(token, runId, sample, line)
+    void read.catch(() => {}) // The desk handles the error unless closed or paused first.
+    observation.current = { runId, sample, line, read, finish, displayed: () => {
       timer ??= window.setTimeout(finish, delay)
     } }
   })
@@ -63,8 +82,8 @@ export function useAnalysisRunActions({
   const update = useCallback((next: AnalysisRun) => {
     onRunChange(next)
     if (next.checkpoint?.status === 'pending') {
-      setAdjustedPosition(next.checkpoint.automatic_position)
-      setManager('review')
+      setAdjustedPosition(null)
+      setManager(null)
     }
   }, [onRunChange, setManager])
 
@@ -79,7 +98,7 @@ export function useAnalysisRunActions({
     setPaused(true)
   }
 
-  const mutate = async (operation: () => Promise<AnalysisRun>, success: string, measurement?: 'advance' | 'intervene',
+  const mutate = async (operation: () => Promise<AnalysisRun>, success: string, measurement?: 'advance' | 'resume' | 'intervene',
     reportError?: (error: unknown) => void) => {
     if (pending.current) {
       onToast('上一操作仍在完成，请稍后重试')
@@ -102,21 +121,34 @@ export function useAnalysisRunActions({
     setBusy(true)
     const work = (async () => {
       const measurementOptions = measurement ? await loadOptions() : null
-      if (!valid() || (measurement && !measurementOptions) || (measurement === 'advance' && cancelIntent.current)) return false
+      if (!valid() || (measurement && (!measurementOptions || cancelIntent.current))) return false
       const preferences = measurementOptions?.preferences
+      const monitor = Boolean(preferences?.look_band && canIntervene)
       let next = await operation()
       if (!valid()) return false
-      update(next)
-      if (measurement) handleReferenceWarning(next)
-      while (measurement === 'advance' && !cancelIntent.current && !next.slow_mode && next.status === 'running' && valid()) {
-        const last = latestMeasurementResult(next.line_results)
-        if (last && preferences?.look_band && preferences.wait_time_ms > 0)
-          await waitForObservation(last.sample_position, last.line_id, preferences.wait_time_ms)
-        if (!valid() || cancelIntent.current) break
-        next = await api.stepAnalysisRun(token, next.id)
+      if (measurement !== 'resume') {
+        update(next)
+        if (measurement) handleReferenceWarning(next)
+      }
+      // Resume commits the displayed line directly. Each subsequent delay starts
+      // after the desk has loaded the matching sample, line and exposure.
+      while (measurement && valid() && !cancelIntent.current && (next.status === 'running' || next.status === 'paused')) {
+        const checkpoint = next.checkpoint?.status === 'pending' ? next.checkpoint : null
+        if ((checkpoint || next.slow_mode) && !canIntervene) {
+          onToast('当前批次需要慢进人工干预权限')
+          break
+        }
+        if (next.status === 'paused' && !checkpoint) break
+        next = await api.stepAnalysisRun(token, next.id, monitor || checkpoint
+          ? { monitor, observed_checkpoint_id: checkpoint?.id } : undefined)
         if (!valid()) return false
         update(next)
         handleReferenceWarning(next)
+        if (cancelIntent.current || !preferences?.look_band) continue
+        const observed = next.checkpoint?.status === 'pending' ? next.checkpoint
+          : next.status === 'running' ? latestMeasurementResult(next.line_results) : null
+        if (observed)
+          await waitForObservation(next.id, observed.sample_position, observed.line_id, preferences.wait_time_ms)
       }
       if (valid() && measurement && next.status === 'completed') {
         setManager(null)
@@ -126,6 +158,10 @@ export function useAnalysisRunActions({
         next = await api.recalculateAnalysisQuality(token, next.id)
         if (!valid()) return false
         update(next)
+      }
+      if (valid() && next.status === 'failed' && measurement) {
+        onToast(next.failure_message || '测量未完成，请检查测量记录')
+        return false
       }
       if (valid() && success) onToast(success)
       return valid()
@@ -164,28 +200,26 @@ export function useAnalysisRunActions({
     if (action === 'start' && !calibration) return onToast('请先校参考线（F5），再校正谱线（F6）')
     cancelIntent.current = false
     setPaused(false)
-    await mutate(() => calibration && action === 'start'
-      ? api.startAnalysisRun(token, id, calibration) : api.stepAnalysisRun(token, id), '', 'advance')
-  }
-  const intervene = async (action: 'accept' | 'discard') => {
-    if (!selected || !canIntervene) return onToast('当前账户没有人工干预权限')
-    if (action === 'accept' && !reportInvalidNumericInput(document.querySelector('.checkpoint-controls')))
-      return onToast('请先修正调整后的峰位')
-    await mutate(
-      () =>
-        api.interveneAnalysisRun(token, selected.id, {
-          action,
-          adjusted_position: action === 'accept' ? adjustedPosition : null,
-          reason
-        }),
-      '慢进检查点已处理',
-      'intervene'
-    )
+    const checkpoint = selected.checkpoint
+    if (action === 'start' && calibration) {
+      await mutate(() => api.startAnalysisRun(token, id, calibration), '', 'advance')
+    } else if (checkpoint?.status === 'pending' && adjustedPosition !== null) {
+      if (!canIntervene) return onToast('当前账户没有人工干预权限')
+      // An untouched pause stays automatic. Returning a moved marker to its
+      // original point explicitly discards the edit when measurement resumes.
+      const restored = adjustedPosition === checkpoint.automatic_position
+      await mutate(() => api.interveneAnalysisRun(token, id, {
+        action: restored ? 'discard' : 'accept',
+        checkpoint_id: checkpoint.id,
+        adjusted_position: restored ? null : adjustedPosition,
+        reason: restored ? '谱图上还原自动峰位' : '暂停测量时在谱图上手动调整峰位',
+      }), '', 'intervene')
+    } else await mutate(async () => selected, '', 'resume')
   }
 
   return {
     busy, setBusy, paused, setPaused, pause, calculationRunId, setCalculationRunId,
-    adjustedPosition, setAdjustedPosition, reason, setReason,
-    ticket, invalidate, hasPendingOperation: () => pending.current !== null, update, mutate, act, intervene, observationReady,
+    adjustedPosition, setAdjustedPosition,
+    ticket, invalidate, hasPendingOperation: () => pending.current !== null, update, mutate, act, observationReady, readObservation,
   }
 }

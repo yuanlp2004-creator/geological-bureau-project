@@ -50,6 +50,11 @@ def replay_request(database, task, turn=None, band_name=None):
                                    _emission_rate(lines.get(item["id"], item), name.strip().casefold(), task["sample_kind"]))
                                   for item in turn["lines"])
                     return MethodSignal(snapshot.content_sha256, peaks)
+                # 蒸发和指定转角预热只记录角度，按原方法版本找回该角的标定。
+                if not geometry and turn.get("multiple"):
+                    angle = next((item for item in conditions.get("angle_exposures", [])
+                                  if item.get("angle_deg") == turn.get("angle_deg")), {})
+                    conditions = {**conditions, "dispersion_calibration_id": angle.get("dispersion_calibration_id")}
                 if not geometry and conditions.get("dispersion_calibration_id"):
                     try:
                         geometry = service.bind_geometry(db, conditions).prepared_layout()

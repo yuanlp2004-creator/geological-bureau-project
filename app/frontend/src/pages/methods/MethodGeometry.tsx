@@ -1,6 +1,6 @@
 import { AnalysisUnitSelect } from '../../components/AnalysisUnitSelect'
 import {
-  Database
+  ChartSpline
 } from 'lucide-react'
 import {
   api,
@@ -55,9 +55,8 @@ export function MethodGeometry({
     >
       <div className="surface-heading">
         <div>
-          <h2>谱板参数</h2>
+          <h2><ChartSpline size={18} aria-hidden="true" />谱板参数</h2>
         </div>
-        <Database size={17} />
       </div>
       <div className="method-field-grid">
         <label className="field span-2">
@@ -71,8 +70,8 @@ export function MethodGeometry({
           >
             <option value="" disabled>请选择色散曲线</option>
             {options?.dispersion_calibrations.map((calibration) => (
-              <option key={calibration.id} value={calibration.id}>
-                {calibration.name}
+              <option key={calibration.id} value={calibration.id} disabled={!calibration.enabled}>
+                {calibration.name}{!calibration.enabled && '（已归档）'}
               </option>
             ))}
           </select>

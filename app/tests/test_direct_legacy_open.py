@@ -1,4 +1,5 @@
 """Direct workspace opening preserves originals and reuses validated snapshots."""
+import json
 import shutil
 from pathlib import Path
 
@@ -101,6 +102,52 @@ def test_invalid_file_or_missing_permissions_never_creates_formal_data(workspace
     client.headers['Authorization'] = 'Bearer ' + auth['access_token']
     assert client.get('/api/v1/legacy-migration/open-options').json() == {}
     assert client.post('/api/v1/legacy-migration/open-file', json={'path': str(path), 'purpose': 'recalculate'}).status_code == 403
+    assert client.post('/api/v1/legacy-migration/open-file', headers={'Accept': 'application/x-ndjson'},
+                       json={'path': str(tmp_path / 'private.cmt'), 'purpose': 'spectra'}).status_code == 403
+
+
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_first_cmt_preview_is_not_a_save_receipt(workspace, tmp_path, monkeypatch, corrupt):
+    client, runtime = workspace
+    source = tmp_path / 'first.cmt'
+    source.write_bytes(b'test preview')
+    url = '/api/v1/legacy-migration/open-file'
+    request = {'path': str(source), 'purpose': 'spectra'}
+    headers = {'Accept': 'application/x-ndjson'}
+
+    def read(_self, _path, _before, *, preview):
+        preview(payload('cmt'))
+        final = payload('cmt')
+        if corrupt:
+            bad = payload('cmt')['tables']['CCD_BAND'][0]
+            bad['BurnAdcs']['sha256'] = '0' * 64
+            final['tables']['CCD_BAND'].append(bad)
+        return final, {}
+
+    monkeypatch.setattr(SpectrumAccessReader, 'read', read)
+    response = client.post(url, json=request, headers=headers)
+    assert response.headers['cache-control'] == 'no-store'
+    first, final = [json.loads(line) for line in response.iter_lines()]
+    assert first['type'] == 'preview'
+    assert not {'record_ids', 'run_id', 'id'}.intersection(first['data'])
+    if corrupt:
+        assert final['type'] == 'error'
+        assert final['data']['code'] == 'spectrum_blob_hash_mismatch'
+        with runtime.database.read() as db:
+            assert not db.execute('SELECT 1 FROM spectrum_bands').fetchone()
+            assert not db.execute('SELECT 1 FROM spectrum_migration_runs').fetchone()
+            assert not db.execute("SELECT 1 FROM audit_events WHERE action='legacy_migration.open'").fetchone()
+        return
+    assert final['type'] == 'opened'
+    assert final['data']['source_sha256'] == first['data']['source_sha256']
+    identifier = final['data']['record_ids'][0]
+    detail = client.get(f'/api/v1/spectra/raw:{identifier}?ccd=0&intensity_mode=legacy_2_0_2').json()
+    assert first['data']['values'] == [point['value'] for point in detail['ccd']['points']]
+    repeated = [json.loads(line) for line in client.post(url, json=request, headers=headers).iter_lines()]
+    assert len(repeated) == 1 and repeated[0]['type'] == 'opened' and repeated[0]['data']['reused']
+    normal = client.post(url, json={**request, 'purpose': 'analysis'}, headers=headers)
+    assert normal.headers['content-type'].startswith('application/json')
+    assert normal.json()['records'][0]['layout_json'] and normal.json()['record_ids'] == [identifier]
 
 
 @pytest.mark.parametrize(('fmt', 'tab'), [('dat', 'reports'), ('pdt', 'intensity'), ('cmt', 'full-time')])
@@ -164,3 +211,46 @@ def test_recent_output_sources_survive_reopen_and_ignore_invalid_choices(workspa
     else:
         assert client.get(url).status_code == 403
         assert client.post(catalog + '/select', json={'source_id': original_id}).status_code == 403
+
+
+@pytest.mark.parametrize('purpose', ['analysis', 'full-time'])
+def test_cmt_header_does_not_expose_points_or_uncommitted_ids(workspace, tmp_path, monkeypatch, purpose):
+    client, _ = workspace
+    path = tmp_path / 'header.cmt'
+    path.write_bytes(b'first header')
+
+    def read(_self, _source, _before, *, preview):
+        preview(payload('cmt'))
+        return payload('cmt'), {}
+
+    monkeypatch.setattr(SpectrumAccessReader, 'read', read)
+    response = client.post('/api/v1/legacy-migration/open-file',
+                           json={'path': str(path), 'purpose': purpose},
+                           headers={'Accept': 'application/x-ndjson; profile=header'})
+    first, final = [json.loads(line) for line in response.iter_lines()]
+    assert first['type'] == 'header' and set(first['data']) == {'sample_name', 'band_id'}
+    assert final['type'] == 'opened' and len(final['data']['record_ids']) == 1
+    if purpose == 'analysis':
+        assert set(final['data']['records'][0]) == {'sample_name', 'sample_no', 'id'}
+    else:
+        assert 'records' not in final['data']
+
+
+def test_wdt_multiple_task_creation_rolls_back_on_bad_later_band(workspace, tmp_path, monkeypatch):
+    from backend.modules.dispersion import DispersionError
+
+    _, runtime = workspace
+    migration = runtime.spectrum_migration_service()
+    service = runtime.dispersion_service()
+    monkeypatch.setattr(SpectrumAccessReader, 'read', lambda _self, path, before: (payload(path.suffix[1:]), {}))
+    ids = []
+    for fmt in ['wdt', 'cdt']:
+        path = tmp_path / ('test.' + fmt)
+        path.write_bytes(fmt.encode())
+        run = migration.open_file(str(path), None)
+        ids.append(migration.opened_records(run['source_file']['sha256'])[0]['id'])
+    with pytest.raises(DispersionError, match='WDT'):
+        service.open_legacy_records(ids)
+    assert service.list_tasks() == []
+    first, second = service.open_legacy_records([ids[0], ids[0]])
+    assert first == second and len(service.list_tasks()) == 1

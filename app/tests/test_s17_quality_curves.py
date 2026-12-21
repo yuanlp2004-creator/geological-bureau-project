@@ -18,6 +18,7 @@ from backend.db import Database, utc_now
 from backend.modules.acquisition import AcquisitionService
 from backend.modules.analysis import AnalysisError, AnalysisService, evaluate_curve, fit_curve, repeat_statistics
 from backend.modules.analysis.curve_range import curve_range_status
+from backend.modules.analysis.control_adaptation import signal_for_value
 from backend.modules.methods import MethodService
 
 
@@ -40,7 +41,9 @@ def test_s17_seeded_acquisition_produces_distinct_standard_and_repeat_intensitie
         layout = db.execute("SELECT * FROM ccd_layouts WHERE name='default'").fetchone()
         calibration = db.execute("SELECT * FROM dispersion_calibrations WHERE name='default'").fetchone()
         coefficients = json.loads(calibration["coefficients_json"])
-        wavelength = methods._step_to_wave(900.0, coefficients)
+        # 此种子回放模板的参考峰和分析峰位于下标 758、874。第 900 点附近只有背景。
+        reference = methods._step_to_wave(758.0, coefficients)
+        wavelength = methods._step_to_wave(874.0, coefficients)
         line = {
             "id": "seeded-L1",
             "order": 0,
@@ -66,6 +69,8 @@ def test_s17_seeded_acquisition_produces_distinct_standard_and_repeat_intensitie
             "dispersion_calibration_id": calibration["id"],
             "selected_ccds": [0],
             "calculation_profile": "modern_v1",
+            "reference_wavelength_nm": reference,
+            "actual_reference_wavelength_nm": reference,
         }
         payload = {"payload_schema": "method-v2-lines", "conditions": conditions, "lines": [line]}
         now = utc_now()
@@ -132,6 +137,7 @@ def test_s17_seeded_acquisition_produces_distinct_standard_and_repeat_intensitie
     assert run["status"] == "completed"
 
     analysis_results = [item for item in run["line_results"] if item["line_id"] == "seeded-L1"]
+    assert all(item["intermediates"]["search"]["found"] for item in analysis_results)
     standards = [item["quantitative_signal"] for item in analysis_results if item["sample_position"] < 4]
     qa_repeats = [item["quantitative_signal"] for item in analysis_results if item["sample_position"] >= 4]
     assert len(set(standards)) == 4
@@ -518,6 +524,69 @@ def test_s17_four_fits_coordinates_and_failure_boundaries() -> None:
     with pytest.raises(AnalysisError) as ill_conditioned:
         fit_curve([1e12, 1e12 + 1, 1e12 + 2, 1e12 + 3], [1, 2, 3, 4], "cubic")
     assert ill_conditioned.value.code == "analysis_curve_ill_conditioned"
+
+
+@pytest.mark.parametrize("mode", ["quadratic", "cubic"])
+def test_curve_units_and_legacy_duplicate_lower_interval(tmp_path, mode):
+    for scale in (.001, 500., 12000.):
+        xs = [i * scale for i in range(1, 5)]
+        fit = fit_curve(xs, [5, 8, 11, 14], mode)
+        assert fit["x"] == xs
+        assert evaluate_curve(fit, scale * 2.5) == pytest.approx(9.5)
+    database = Database(tmp_path / "duplicate.sqlite3")
+    run_id, _ = _seed_completed_run(database, calculation_profile="legacy_2_0_2", sample_specs={
+        "S1": [100.], "S2": [100.], "S3": [300.], "S4": [400.], "N1": [90.],
+    })
+    service = Runtime(AppConfig(data_dir=tmp_path), database=database).analysis_service()
+    service.build_quality(run_id)
+    with pytest.raises(AnalysisError) as duplicate:
+        service.fit_standard_curve(run_id, "L1", {"fit_mode": mode})
+    assert duplicate.value.code == "analysis_curve_duplicate_x"
+    assert not service.run(run_id)["curves"]["lines"][0]["snapshots"]
+
+
+def test_shifted_cubic_uses_stable_coordinates_for_reports_and_inversion(tmp_path):
+    xs = [45000., 46000., 47000., 48000.]
+    ys = [.01, 1., 10., 100.]
+    def configure(payload):
+        line = payload["lines"][0]
+        line["fit_mode"] = "cubic"
+        for point, y in zip(line["standard_points"], ys, strict=True):
+            point["value"] = y
+        return payload
+
+    database = Database(tmp_path / "offset.sqlite3")
+    run_id, version = _seed_completed_run(database, payload_transform=configure,
+        sample_specs={**{f"S{i}": [x] for i, x in enumerate(xs, 1)}, "N1": [45000.], "N2": [45500.]})
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    service = runtime.analysis_service()
+    service.build_quality(run_id)
+    snapshot = service.fit_standard_curve(run_id, "L1", {"initial_only": True})["curves"]["lines"][0]["snapshots"][0]
+    fit = service.curve_evaluators([snapshot["id"]], version, "modern_v1")["L1"]["fit"]
+    assert [evaluate_curve(fit, x) for x in xs] == ys
+    assert evaluate_curve(fit, 45500.) == pytest.approx(4.065625, abs=1e-11)
+    assert evaluate_curve(fit, 47001.) == pytest.approx(10.037375512165, abs=1e-11)
+    with pytest.raises(AnalysisError, match="不单调"):
+        signal_for_value(fit, 2., "normal")
+    service.publish_standard_curve(run_id, "L1", snapshot["id"], "核对高强度")
+    service.merge_results(run_id, "核对高强度")
+    reports = runtime.reports_service()
+    report = reports.create({"analysis_run_ids": [run_id]})
+    rows = {row["sample_name"]: row for row in report["model"]["rows"]}
+    assert rows["N1"]["display_value"] == "0.01" and rows["N1"]["content_status"] == "within"
+    assert rows["N2"]["display_value"] == "4.07"
+    assert reports.confirm(report["id"])["status"] == "confirmed"
+    monotonic = fit_curve(xs, [.01, 1.01, 8.01, 27.01], "cubic")
+    assert signal_for_value(monotonic, .135, "normal") == pytest.approx(45500.)
+    log_curve = fit_curve(xs, [.01, .02, .04, .08], "cubic", "logarithmic")
+    assert signal_for_value(log_curve, .01, "logarithmic") == pytest.approx(xs[0])
+    assert signal_for_value(log_curve, .08, "logarithmic") == pytest.approx(xs[-1])
+    with pytest.raises(AnalysisError, match="超出标定区间"):
+        signal_for_value(log_curve, .08000001, "logarithmic")
+    # 超定回归保留真实残差。已保存的旧曲线缺少中心化字段，继续用原系数。
+    regression = fit_curve(xs, ys, "linear")
+    assert evaluate_curve(regression, xs[0]) != pytest.approx(ys[0])
+    assert evaluate_curve({"kind": "polynomial", "coefficients": [2., .001, 0., 0.]}, 45000.) == 47.
 
 
 def test_s17_quality_adjust_fit_publish_merge_and_print_replay(tmp_path: Path) -> None:

@@ -12,9 +12,11 @@ from backend.config import AppConfig
 from backend.db import Database, utc_now
 from backend.runtime import Runtime
 from backend.modules.acquisition import AcquisitionService, AcquisitionError
+from backend.modules.acquisition.observations import CaptureObservation
 from backend.modules.acquisition_import import AcquisitionRecordImporter, ImportedAcquisition, ImportedBand
-from backend.modules.analysis import AnalysisError, evaluate_curve, fit_curve
+from backend.modules.analysis import AnalysisError, evaluate_curve, fit_curve, method_curve_options
 from backend.modules.analysis.candidate import calculate_candidate
+from backend.modules.analysis.curves import merge_modern_lines
 from backend.modules.analysis.legacy_curves import merge_legacy_lines
 from backend.modules.analysis.rules import _base_curve_points
 from backend.modules.methods import MethodService, MethodDomainError
@@ -55,6 +57,12 @@ def test_existing_legacy_method_upgrade_preserves_source_and_published_version(t
     migration.commit(staged['id'], 1)
     with database.write() as db:
         row = db.execute('SELECT * FROM method_versions ORDER BY id LIMIT 1').fetchone()
+        # 仅从内存中的导入快照去掉后加的计算档案字段，旧存储档案仍应恢复同一批曲线。
+        imported = MethodService(database).bind_snapshots(db).by_id(row['id'], published_only=True)
+        expected = list(method_curve_options(imported))
+        imported.payload['conditions'].pop('calculation_profile', None)
+        assert imported.payload['conditions']['storage_profile'] == 'legacy_specdirect_202'
+        assert expected and list(method_curve_options(imported)) == expected
         previous = json.loads(row['payload_json'])
         previous['legacy_migration'].pop('evidence', None)
         previous['legacy_migration'].pop('modified_at', None)
@@ -112,7 +120,21 @@ def test_legacy_curve_bounds_smoothing_and_degenerate_fallback():
     assert evaluate_curve(logarithmic, 25) == pytest.approx(2.5, rel=2e-4)
     repeated = fit_curve([1, 1, 2, 2], [1, 2, 3, 4], 'cubic', calculation_profile='legacy_2_0_2')
     assert repeated['linear_fallback'] and evaluate_curve(repeated, 1.5) == pytest.approx(2.5)
+    with pytest.raises(AnalysisError, match='前两个有效标准点'):
+        evaluate_curve(repeated, .9)
     assert evaluate_curve(fit_curve(x, [1, 2, 3, 4], 'linear'), 100) == pytest.approx(10)
+
+
+def test_modern_overlap_prefers_interpolation_without_overriding_method_limits():
+    low = dict(value=10.07, valid_range_min=0, valid_range_max=1000, range_status='above', content_status='above')
+    high = dict(value=16.17, valid_range_min=0, valid_range_max=1000, range_status='within', content_status='within')
+    assert merge_modern_lines([low, high]) is high
+    assert merge_modern_lines([{**low, 'range_status': 'within'}, high]) is high
+    assert merge_modern_lines([{**low, 'content_status': 'within'}, high]) is high
+    assert merge_modern_lines([low, {**high, 'valid_range_max': 12}]) is low
+    assert merge_modern_lines([low, {**high, 'content_status': 'above'}]) is low
+    assert merge_modern_lines([high, {**high, 'value': 21}]) is high
+    assert merge_modern_lines([{**low, 'valid_range_max': 4}, {**high, 'valid_range_max': 12}])['value'] == 16.17
 
 
 def test_standards_reuse_whole_set_and_legacy_merge():
@@ -440,3 +462,19 @@ def test_two_line_intervals_recalculate_the_same_internal_standard(tmp_path):
     results = [row for row in run['line_results'] if row['line_type'] == 'analysis']
     assert [row['quantitative_signal'] for row in results] == pytest.approx([480 / 290, 3180 / 690], rel=1e-6)
     assert [row['intermediates']['exposure_interval'] for row in results] == [[1, 2], [2, 3]]
+    # 预先保存的点偏离峰顶。主内标和两个重新积分的区间均须使用本轮校线中心。
+    with database.write() as db:
+        task = db.execute('SELECT task_id FROM acquisition_samples WHERE id=?', (sample,)).fetchone()[0]
+        CaptureObservation(runtime.acquisition_service(), db, task, 0).save_positions(0, {internal_id: 801}, {}, None)
+    rid = analysis.create_run({'acquisition_sample_ids': [sample]})['id']
+    reference = analysis.calibration_preview(rid, 0, scope='reference', measurement_passes=1)
+    preview = analysis.calibration_preview(rid, 0, measurement_passes=1)
+    centers = {row['line_id']: row['measured_point'] for row in preview['positions']}
+    preview = analysis.calibration_preview(rid, 0, measurement_passes=1, search_points=centers)
+    calibrated = analysis.start(rid, calibration=dict(sample_position=0, passes=1, lines_search_points=centers,
+        lines_source_key=preview['source_key'], reference_source_key=reference['source_key']), require_calibration=True)
+    while calibrated['status'] == 'running':
+        calibrated = analysis.step(rid)
+    measured = [row for row in calibrated['line_results'] if row['line_type'] == 'analysis']
+    assert [row['intermediates']['interval_internal_standard']['peak_position'] for row in measured] == [802, 802]
+    assert [row['quantitative_signal'] for row in measured] == pytest.approx([480 / 290, 3180 / 690], rel=1e-6)

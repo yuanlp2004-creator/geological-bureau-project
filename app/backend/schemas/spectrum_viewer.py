@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class SpectrumCalibrationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope: Literal['reference', 'all']
+    method_version_id: int | None = Field(default=None, ge=1, strict=True)
     ccd: int = Field(default=0, ge=0, le=255)
     exposure_start: int | None = Field(default=None, ge=1, le=255)
     exposure_end: int | None = Field(default=None, ge=1, le=255)

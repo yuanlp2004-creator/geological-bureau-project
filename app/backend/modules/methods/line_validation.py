@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from .lines import (
     MAX_LINE_COUNT, MIN_WAVELENGTH_NM, MAX_WAVELENGTH_NM,
     DUPLICATE_WAVELENGTH_TOLERANCE_NM, MAX_ACTUAL_WAVELENGTH_OFFSET_NM, ELEMENT_MAX_GB18030_BYTES,
-    MIN_STANDARD_POINTS, MAX_STANDARD_POINTS, STANDARD_VALUE_TOLERANCE,
+    MIN_STANDARD_POINTS, MAX_STANDARD_POINTS, STANDARD_VALUE_TOLERANCE, standard_point_name,
 )
 from .units import decimal_limit, unit_scale
 from .values import valid_unit
@@ -97,6 +97,12 @@ def detect_wavelength(
             "detectable": False,
             "reason_code": "wavelength_not_on_ccd",
             "message": "波长不在当前 CCD/色散覆盖范围内",
+        }
+    if not dispersion["wavelength_min"] <= measured <= dispersion["wavelength_max"]:
+        return {
+            "detectable": False,
+            "reason_code": "wavelength_outside_calibration",
+            "message": f"实际波长超出色散标定有效范围 {dispersion['wavelength_min']:g}–{dispersion['wavelength_max']:g} nm",
         }
     ccd_index, point_index, safe = position
     selected = conditions.get("selected_ccds", [])
@@ -293,8 +299,21 @@ def validate_spectral_lines(
                 )
             else:
                 point_values: list[tuple[int, float]] = []
+                point_names: dict[str, int] = {}
                 for point_index, point in enumerate(points):
                     point_path = f"{prefix}.standard_points.{point_index}.value"
+                    if isinstance(point, dict):
+                        name = standard_point_name(point, point_index).casefold()
+                        name_path = f"{prefix}.standard_points.{point_index}.name"
+                        if not name:
+                            errors.append(_issue(name_path, "standard_name_invalid", "标准点名称不能只含空白"))
+                        elif name in point_names:
+                            errors.append({
+                                **_issue(name_path, "standard_name_duplicate", "同一谱线的标准点名称不能重复"),
+                                "related_field": f"{prefix}.standard_points.{point_names[name]}.name",
+                            })
+                        else:
+                            point_names[name] = point_index
                     value = point.get("value") if isinstance(point, dict) else None
                     if (
                         isinstance(value, bool)

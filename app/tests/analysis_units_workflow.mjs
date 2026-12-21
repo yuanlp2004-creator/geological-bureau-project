@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme, openMethodLines } from './contract_browser_support.mjs'
 import { waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 export async function checkAnalysisUnits(page, checks, output) {
@@ -18,6 +18,7 @@ export async function checkAnalysisUnits(page, checks, output) {
   method = await call(page, `/api/v1/methods/${method.id}/publish`, {})
   const original = method.published_version
   const go = async (label) => {
+    if (label === '分析谱线') return openMethodLines(page, method.id)
     await navigate(page, 'methods', label, '.methods-page')
     const picker = page.getByLabel('选择编辑方法')
     await picker.locator(`option[value="${method.id}"]`).waitFor({ state: 'attached' })
@@ -47,27 +48,35 @@ export async function checkAnalysisUnits(page, checks, output) {
   assert.equal(versions.find((version) => version.id === original.id).content_sha256, original.content_sha256)
   checks.push('方法单位可明确选择三种；保存 mg/g 同步标准值、有效范围、小数位数，原发布哈希保持')
 
+  await units.selectOption('%')
+  await saveMethod()
   host = await go('分析谱线')
   await host.locator('.spectral-line-card').filter({ has: page.locator(`strong[title="${input.element} ${input.wavelength_nm.toFixed(4)} nm"]`) }).click()
   const editor = host.locator('.spectral-editor-surface')
   const decimals = editor.locator('label.field').filter({ has: page.getByText('小数位数', { exact: true }) }).locator('input')
-  await editor.getByRole('combobox', { name: '单位', exact: true }).selectOption('%')
+  assert.equal(await editor.getByRole('combobox', { name: '单位', exact: true }).count(), 0)
+  assert.equal(await editor.getByRole('table', { name: '标准点含量 / 浓度 (%)' }).count(), 1)
+  await editor.getByLabel('关键波段', { exact: true }).check()
   for (const label of ['高级谱线参数', '优先级', '有效下限', '有效上限']) {
     assert.equal(await editor.getByText(label, { exact: true }).count(), 0)
   }
   assert.equal(await editor.getByLabel('小数位数', { exact: true }).inputValue(), '6')
+  assert.equal(await editor.getByLabel('S1 含量 / 浓度', { exact: true }).inputValue(), '0.1')
+  const type = editor.locator('select[data-line-field="line_type"]')
+  await type.selectOption('internal_standard')
+  await type.selectOption('analysis')
   assert.equal(await editor.getByLabel('S1 含量 / 浓度', { exact: true }).inputValue(), '0.1')
   let writes = 0
   const listener = (request) => { if (request.url().endsWith(`/lines/${lineId}`) && request.method() === 'PATCH') writes++ }
   page.on('request', listener)
   await decimals.fill('11')
   await decimals.blur()
-  await editor.getByRole('button', { name: '保存谱线', exact: true }).click()
+  await page.locator('.spectral-actions').getByRole('button', { name: '确定', exact: true }).click()
   assert.equal(writes, 0)
   await decimals.fill('6')
   await decimals.blur()
   const pending = page.waitForResponse((response) => response.url().endsWith(`/lines/${lineId}`) && response.request().method() === 'PATCH')
-  await editor.getByRole('button', { name: '保存谱线', exact: true }).click()
+  await page.locator('.spectral-actions').getByRole('button', { name: '确定', exact: true }).click()
   assert.equal((await pending).status(), 200)
   page.off('request', listener)
   const saved = await call(page, `/api/v1/methods/${method.id}/lines`)
@@ -75,12 +84,29 @@ export async function checkAnalysisUnits(page, checks, output) {
   assert.equal(line.unit, '%')
   assert.equal(line.standard_points[0].value, 0.1)
   assert.equal(line.priority, 37)
+  assert.equal(line.critical_band, true)
+  assert.equal(line.enabled, true)
   assert.equal(line.valid_range_min, 0.0001)
   assert.equal(line.valid_range_max, 0.5)
-  checks.push('高级谱线参数已移除；切换 % 保存换算后的有效范围，优先级保留，小数位数 11 零提交')
-  await host.locator('.spectral-list-surface').getByRole('button', { name: '添加谱线', exact: true }).click()
-  assert.equal(await editor.getByRole('combobox', { name: '单位', exact: true }).inputValue(), 'mg/g')
-  checks.push('新谱线继承方法 mg/g，默认标准值与小数位数同步缩放')
+  checks.push('仅在方法中切换 %，谱线保留换算结果和优先级，关键波段可保存，小数位数 11 零提交')
+  await host.getByRole('button', { name: '增加谱线', exact: true }).click()
+  assert.equal(await editor.getByRole('table', { name: '标准点含量 / 浓度 (%)' }).count(), 1)
+  assert.equal(await editor.getByLabel('S1 含量 / 浓度', { exact: true }).inputValue(), '0.0001')
+  await type.selectOption('positioning')
+  await type.selectOption('analysis')
+  assert.equal(await editor.getByLabel('S1 含量 / 浓度', { exact: true }).inputValue(), '0.0001')
+  checks.push('切换谱线类型再切回保留旧线标准点及按分析单位换算的新线默认值')
+  assert.equal(await editor.getByLabel('小数位数', { exact: true }).inputValue(), '6')
+  assert.equal(await editor.locator('[data-line-field="enabled"],[data-line-field="unit"]').count(), 0)
+  const added = page.waitForResponse(response => response.url().endsWith(`/methods/${method.id}/lines`) && response.request().method() === 'POST')
+  await host.locator('.spectral-actions').getByRole('button', { name: '确定', exact: true }).and(page.locator(':enabled')).click()
+  const response = await added
+  assert.ok(response.ok(), await response.text())
+  const created = await response.json()
+  const newLine = created.version.lines.find(item => item.id === created.changed_line_id)
+  assert.equal(newLine.enabled, true)
+  assert.equal(newLine.unit, '%')
+  checks.push('新增谱线默认参与分析，继承方法 %，默认标准值与小数位数同步缩放')
 
   for (const [theme, width] of [['light', 1440], ['dark', 1060]]) {
     await page.setViewportSize({ width, height: 1000 })

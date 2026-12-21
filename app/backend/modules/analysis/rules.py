@@ -8,8 +8,40 @@ from .errors import AnalysisError
 LEGACY_MAX_EXTRA_INTERVALS = 20
 
 
+_INVALID_MEASUREMENTS = {
+    "invalid_internal_standard": ("analysis_qc_internal_standard_invalid", "内标无效"),
+    "invalid_peak": ("analysis_qc_peak_missing", "分析线未找到满足方法阈值的峰"),
+}
+
+
+def _measurement_flags(intermediates: dict[str, Any]) -> dict[str, bool]:
+    """缺峰时的兼容读数只供观察。早期无寻峰记录的结果不据此推断失败。"""
+    flags = {}
+    if intermediates.get("invalid_internal_standard"):
+        flags["invalid_internal_standard"] = True
+    if (intermediates.get("search") or {}).get("found") is False:
+        flags["invalid_peak"] = True
+    return flags
+
+
+def quantitation_error(intermediates: dict[str, Any]) -> dict[str, str] | None:
+    for flag in _measurement_flags(intermediates):
+        code, message = _INVALID_MEASUREMENTS[flag]
+        return {"code": code, "message": message}
+    return None
+
+
+def _measurement_warnings(members: list[dict]) -> list[dict]:
+    warnings = []
+    for flag, (code, message) in _INVALID_MEASUREMENTS.items():
+        invalid = [str(m["repeat_index"] + 1) for m in members if m["included"] and m.get(flag)]
+        if invalid:
+            warnings.append({"code": code, "message": f"第 {'、'.join(invalid)} 次重复{message}，未计入均值，请剔除该重复或重新测量"})
+    return warnings
+
+
 def _qc_group_publishable(group: dict[str, Any]) -> bool:
-    if any(w["code"] == "analysis_qc_internal_standard_invalid" for w in group["warnings"]):
+    if any(w["code"] in {"analysis_qc_internal_standard_invalid", "analysis_qc_peak_missing"} for w in group["warnings"]):
         return False
     return group['statistics']['effective_count'] > 0 and (
         not group['warnings'] or group['warning_accepted']
@@ -78,19 +110,28 @@ def _analysis_lines(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _base_curve_points(line: dict[str, Any], groups: list[dict[str, Any]],
                        stored_points: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    by_name: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, list[dict]] = {}
     for group in groups:
         if group["line_id"] == str(line.get("id")) and group.get("sample_kind") == "standard":
-            by_name[str(group.get("sample_name") or "").strip().casefold()] = group
+            by_name.setdefault(str(group.get("sample_name") or "").strip().casefold(), []).append(group)
     points: list[dict[str, Any]] = []
     known = {str(point.get('name') or f'S{index + 1}').strip().casefold() for index, point in enumerate(line.get('standard_points') or [])}
-    selected_count = sum(name in known and group['statistics'].get('mean') is not None and group['statistics'].get('effective_count', 0) > 0 for name, group in by_name.items())
-    reuse = stored_points is not None and selected_count < 4
+    selected_count = sum(name in known and any(
+        g["statistics"].get("mean") is not None and g["statistics"].get("effective_count", 0) > 0
+        for g in matches) for name, matches in by_name.items())
+    # 有一套可用的建法/已保存强度时，本批同名标样仅供复核。没有完整曲线才用实测建线。
+    usable = sum(point.get("active", True) and point.get("adjusted_intensity") is not None
+                 and point.get("intensity_valid", True) for point in stored_points or [])
+    reuse = stored_points is not None and (usable >= 4 or selected_count < 4)
     stored = {point['name'].strip().casefold(): point for point in stored_points or []}
     for index, standard in enumerate(line.get("standard_points") or []):
         name = str(standard.get("name") or f"S{index + 1}").strip()
-        group = by_name.get(name.casefold())
-        mean = group["statistics"]["mean"] if group and not reuse else None
+        matches = by_name.get(name.casefold(), [])
+        candidates = [{"acquisition_task_id": group["acquisition_task_id"],
+                       "effective_count": group["statistics"]["effective_count"],
+                       "sample_group_position": group.get("sample_group_position")} for group in matches]
+        selected = len(matches) == 1 and not reuse
+        mean = matches[0]["statistics"]["mean"] if selected else None
         old = stored.get(name.casefold()) if reuse else None
         if old and (not old.get('intensity_valid', True) or abs(float(old.get('standard_value', old.get('value', 0))) - float(standard['value'])) * unit_scale(line.get('unit', '')) >= 1e-7):
             old = None
@@ -105,13 +146,35 @@ def _base_curve_points(line: dict[str, Any], groups: list[dict[str, Any]],
                 "adjusted_intensity": mean,
                 "original_active": bool(standard.get("active", True)),
                 "active": bool(old.get('active', True)) if old else bool(standard.get("active", True)),
-                "source": "stored_standard" if old else "current_measurement",
-                "qc_group": {
-                    "acquisition_task_id": group["acquisition_task_id"],
-                    "effective_count": group["statistics"]["effective_count"],
-                }
-                if group
-                else None,
+                "source": "stored_standard" if reuse else "current_measurement",
+                "qc_group": candidates[0] if selected else None,
+                **({"unused_qc_groups": candidates,
+                    "unused_reason": "stored_standard" if reuse else "duplicate_standard"}
+                   if candidates and not selected else {}),
             }
         )
     return points
+
+
+def check_standard_sources(points: list[dict]) -> None:
+    conflicts = [point for point in points if point.get("unused_reason") == "duplicate_standard"]
+    if conflicts:
+        names = "、".join(point["name"] for point in conflicts)
+        raise AnalysisError("analysis_standard_number_duplicate",
+                            f"标样 {names} 有多组记录，请重新选择一组谱图，或在样号表中明确合为一组重复测量",
+                            details={"standards": [{"name": p["name"], "groups": p["unused_qc_groups"]}
+                                                   for p in conflicts]})
+
+
+def method_baseline(line: dict, workspace: dict, *, method_compatible: bool = True) -> dict:
+    """旧版 RawAll 的原始强度；无建法实测值的方法使用首次建线时的完整点组。"""
+    stored = [p for p in line.get("standard_points") or [] if method_compatible and p.get("intensity_valid")]
+    original = _base_curve_points(line, [], stored)
+    if sum(p["original_active"] and p["original_intensity"] is not None for p in original) < 4:
+        original = workspace["points"]
+    return {
+        "fit_mode": line.get("fit_mode", "linear"),
+        "coordinate_type": line.get("coordinate_type", "normal"),
+        "points": [{**p, "active": p["original_active"], "adjusted_intensity": p["original_intensity"]}
+                   for p in original],
+    }

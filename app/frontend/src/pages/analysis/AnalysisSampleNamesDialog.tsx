@@ -105,6 +105,10 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
 
   const setEntry = () => {
     const name = draft.name.trim()
+    if (command !== 'entry') {
+      setError('请按回车执行样号命令，或输入有效样号。')
+      return null
+    }
     if (name && !reportInvalidNumericInput(form.current)) return null
     if (name && (draft.repeats < 1 || draft.repeats > 10 || !Number.isInteger(draft.repeats))) {
       setError('有效样号的重复摄谱次数须为 1 至 10 的整数。')
@@ -116,6 +120,18 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
     return validateCapacity(next) ? next : null
   }
 
+  const editedEntries = () => {
+    if (locked || composing.current) return null
+    return dirty ? setEntry() : entries
+  }
+
+  const selectPosition = (position: number, openMenu = false) => {
+    const next = editedEntries()
+    if (!next) return
+    move(next, position, false)
+    if (openMenu) setMenu(true)
+  }
+
   const insertBlank = () => {
     const next = [...entries]
     while (next.length < index) next.push(blankEntry())
@@ -124,8 +140,8 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
   }
 
   const remove = () => {
-    const target = Math.min(index, entries.length - 1)
-    move(entries.filter((_, position) => position !== target), target)
+    if (!entries[index]) return
+    move(entries.filter((_, position) => position !== index), index)
   }
 
   const paste = (matrix: SampleMatrix, origin: SampleCell, sequential = false) => {
@@ -158,7 +174,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
     active: cellFor(index),
     disabled: locked,
     canSelect,
-    onActivate: cell => move(entries, positionFor(cell), false),
+    onActivate: cell => selectPosition(positionFor(cell)),
     read: cell => entries[positionFor(cell)]?.name ?? '',
     onPaste: paste,
     onError: setError,
@@ -196,6 +212,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
   }
 
   const changeName = (name: string) => {
+    setError('')
     const trimmed = name.trim()
     const repeats = trimmed && analysisSampleCommand(trimmed) === 'entry' ? repeatsFor(trimmed) : 0
     setDraft({ name, repeats })
@@ -233,8 +250,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
 
   const confirm = async (event?: FormEvent) => {
     event?.preventDefault()
-    if (locked || composing.current) return
-    const next = dirty ? setEntry() : entries
+    const next = editedEntries()
     if (next) await saveEntries(next)
   }
 
@@ -264,6 +280,10 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
         : await importSam(selected.name, encoding => api.readAnalysisSampleNumbers(token, bytes, encoding))
       if (!result) return
       const next = workbook ? result.entries : result.entries.map(entry => entry.repeats ? entry : blankEntry())
+      if (!next.length) {
+        setError('文件中没有可导入的样号，原列表已保留。')
+        return
+      }
       if (next.some(entry => !entry.name && entry.repeats > 0)) {
         setError('样号文件含有未填写编号的重复记录。')
         return
@@ -276,10 +296,13 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
   }
 
   const saveSampleFile = async (format: AnalysisSampleFileFormat) => {
+    const next = editedEntries()
+    if (!next?.length) return
+    if (next !== entries) move(next, index, false)
     setFileBusy(true)
     setError('')
     try {
-      await saveFile(await api.writeAnalysisSampleNumbers(token, entries, format), `样品号.${format}`)
+      await saveFile(await api.writeAnalysisSampleNumbers(token, next, format), `样品号.${format}`)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '无法保存样号文件。')
     } finally {
@@ -306,7 +329,17 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
   // 所有格子仍参与定位与粘贴，短名单只预留少量空行。
   return <><ViewerDialog title="输入样号" onClose={onClose} closeDisabled={busy}>
     <form ref={form} className="analysis-numbering dialog-scroll-body" noValidate onSubmit={(event) => void confirm(event)}>
-      <div className="analysis-numbering-toolbar" aria-label="样号录入工具">
+      <div className="analysis-numbering-toolbar" aria-label="样号录入工具" onBlur={event => {
+        // The name and repeat inputs form one edit. Let the operator move between them.
+        if (!dirty || event.currentTarget.contains(event.relatedTarget)) return
+        const next = editedEntries()
+        if (next) {
+          // Do not close the context toolbar between pointer-down and click.
+          setEntries(next)
+          setDirty(false)
+          setError('')
+        }
+      }}>
         <label>样号输入
           <input ref={input} aria-label="样号输入" value={draft.name} maxLength={20} disabled={locked}
             {...editorComposition} onChange={event => changeName(event.target.value)}
@@ -365,7 +398,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
       </div>
       {menu && <div className="analysis-numbering-toolbar" aria-label="样号表操作">
         <button type="button" disabled={locked || bandCount(entries) >= capacity} onClick={insertBlank}>插入空样</button>
-        <button type="button" disabled={locked || !entries.length} onClick={remove}>删除样品号</button>
+        <button type="button" disabled={locked || !entries[index]} onClick={remove}>删除样品号</button>
         <button type="button" disabled={locked || !entries.length} onClick={() => { setImportedFile(false); move([], 0) }}>全部清除</button>
       </div>}
       <small className="analysis-numbering-clipboard-hint">{sampleClipboardHint}。单列名单也可粘贴到样号输入框，按顺序录入。</small>
@@ -392,10 +425,7 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
                 className={available && selection.isSelected(cell) ? 'selected' : undefined}
                 onContextMenu={event => {
                   event.preventDefault()
-                  if (!locked && available && position <= entries.length) {
-                    move(entries, position)
-                    setMenu(true)
-                  }
+                  if (!locked && available) selectPosition(position, true)
                 }}>
                 {available && <button type="button" disabled={locked} aria-label={`样号位置 ${position + 1}`}
                   {...selection.cellProps(cell)} aria-pressed={selection.isSelected(cell)}
@@ -416,8 +446,8 @@ export function AnalysisSampleNamesDialog({ token, initialEntries, capacity, rep
       <footer className="analysis-numbering-footer">
         <output className="analysis-numbering-status">谱带限制 {capacity}　谱带数量 {bandCount(entries)}　样号总数 {entries.length}　有效样数 {entries.filter(entry => entry.name).length}</output>
         {enableFiles && <div className="viewer-dialog-actions">
-          <button className="secondary-button" type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('xlsx')}>导出 Excel</button>
-          <button className="secondary-button" type="button" disabled={locked || !entries.length} onClick={() => void saveSampleFile('sam')}>保存样品号</button>
+          <button className="secondary-button" type="button" disabled={locked || !entries.length && !dirty} onClick={() => void saveSampleFile('xlsx')}>导出 Excel</button>
+          <button className="secondary-button" type="button" disabled={locked || !entries.length && !dirty} onClick={() => void saveSampleFile('sam')}>保存样品号</button>
         </div>}
         <div className="viewer-dialog-actions">
           <button type="submit" className="primary-button" disabled={locked}>确定</button>

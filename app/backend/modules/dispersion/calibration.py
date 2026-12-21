@@ -539,6 +539,9 @@ class CalibrationService:
                 return self.repository._calibration_decode(row)
             if row["state"] != "draft":
                 raise DispersionError("calibration_version_not_publishable", "当前校准版本不能发布", status_code=409)
+            # 方法的波长正反算统一使用 A、B、C。一次拟合已补前导零，三次拟合只供查看残差。
+            if len(json.loads(row["coefficients_json"])) != 3:
+                raise DispersionError("calibration_degree_not_publishable", "方法仅支持一次或二次色散曲线，请重新拟合后发布")
             points = json.loads(row["residuals_json"])
             validate_calibration_points([point["wavelength_nm"] for point in points],
                                         [point["measured_position"] for point in points])

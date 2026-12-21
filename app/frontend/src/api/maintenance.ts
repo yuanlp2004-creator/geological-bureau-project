@@ -1,6 +1,9 @@
 /** maintenance requests and models; moved without changing payloads or responses. */
 import { request } from './client'
 
+// A full copy, hash check or VACUUM can take minutes on a field database.
+const databaseTimeoutMs = 10 * 60_000
+
 export type BackupRecord = {
   id: string
   kind: string
@@ -51,17 +54,20 @@ export const maintenanceApi = {
   createBackup: (token: string, payload: { output_directory: string; filename?: string; retention_days: number }) =>
     request<Record<string, unknown>>('/api/v1/backups', {
       method: 'POST',
+      timeoutMs: databaseTimeoutMs,
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload)
     }),
   verifyBackup: (token: string, id: string) =>
     request<Record<string, unknown>>(`/api/v1/backups/${encodeURIComponent(id)}/verify`, {
       method: 'POST',
+      timeoutMs: databaseTimeoutMs,
       headers: { Authorization: `Bearer ${token}` }
     }),
   restoreRehearsal: (token: string, id: string) =>
     request<Record<string, unknown>>(`/api/v1/backups/${encodeURIComponent(id)}/restore-rehearsal`, {
       method: 'POST',
+      timeoutMs: databaseTimeoutMs,
       headers: { Authorization: `Bearer ${token}` }
     }),
   maintenanceAction: (
@@ -71,7 +77,8 @@ export const maintenanceApi = {
   ) =>
     request<Record<string, unknown>>(
       `/api/v1/${action === 'retention' ? 'backups/retention' : `maintenance/${action}`}`,
-      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload),
+        timeoutMs: action === 'reclaim' ? databaseTimeoutMs : undefined }
     ),
   helpTopics: (token: string, query = '') =>
     request<HelpTopic[]>(`/api/v1/help/topics${query ? `?q=${encodeURIComponent(query)}` : ''}`, {

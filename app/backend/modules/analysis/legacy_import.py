@@ -25,18 +25,12 @@ def _repeat_groups(rows: list[dict], geometry, lines: list[dict], conditions: di
     needed_frames = max([int(conditions.get('frame_count') or 0), *(end for _, end in intervals)])
     groups = []
     for row in rows:
-        if row["format"] not in ("cdt", "cmt") or row["sample_no"] is None or row["sample_no"] <= 0:
+        if (row["format"] not in ("cdt", "cmt") or not (row["sample_name"] or "").strip()
+                or row["sample_no"] is None or row["sample_no"] <= 0):
             raise AnalysisError(
                 "analysis_legacy_source_invalid", "仅支持已有正样号的 CDT/CMT 样品，空样和未命名记录需先核对"
             )
-        compatibility = geometry.check_legacy_layout(json.loads(row["layout_json"]), allow_drift_um=drift)
-        if compatibility.reason:
-            raise AnalysisError(
-                "analysis_legacy_geometry_mismatch",
-                "旧样品与所选方法的 CCD 布局或色散曲线差异过大",
-                details={"reason": compatibility.reason, "offset_um": compatibility.coefficient_offset_um,
-                         "allow_ccd_drift_um": drift},
-            )
+        AnalysisInputs.check_legacy_layout(geometry, json.loads(row["layout_json"]), lines, drift)
         if row['format'] == 'cdt' and intervals:
             raise AnalysisError('analysis_legacy_interval_required', '当前方法需要分时曝光，请打开保留完整帧的 CMT 样品')
         if row['format'] == 'cmt':
@@ -49,6 +43,7 @@ def _repeat_groups(rows: list[dict], geometry, lines: list[dict], conditions: di
             groups
             and groups[-1][-1]["source_sha256"] == row["source_sha256"]
             and groups[-1][-1]["sample_no"] == row["sample_no"]
+            and ("sample_no_original" in groups[-1][-1]) == ("sample_no_original" in row)
         ):
             if (
                 groups[-1][-1]["sample_name"] != row["sample_name"]
@@ -113,7 +108,11 @@ def import_legacy_sources(
     try:
         for group in groups:
             original_name = str(group[0]["sample_name"]).strip()
-            analytical_name = _analysis_name(original_name, standards, conditions.get("storage_profile"))
+            # SpecDirect stored zero-based S indices. Names explicitly assigned
+            # in the viewer already use the current method's visible numbering.
+            analytical_name = original_name if "sample_no_original" in group[0] else _analysis_name(
+                original_name, standards, conditions.get("storage_profile")
+            )
             kind = "standard" if analytical_name.casefold() in standards else "normal"
             name_mappings.append(
                 {"source_name": original_name, "analysis_name": analytical_name, "sample_kind": kind}

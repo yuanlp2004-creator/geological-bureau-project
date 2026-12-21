@@ -215,7 +215,7 @@ export function useDispersionTasks({ token, canWrite, canExecute, canReadMethods
   return {
     active, capture, setReview, screen, setScreen, createOpen, setCreateOpen, readFailed, selectedCcd, setSelectedCcd,
     bindMethodId, setBindMethodId, options, setOptions, tasks, methods, busy, setBusy, runningTask, ticket, load,
-    choose, create, deleteTask, change, control: run.control, formalTask, retryStop, series, canContinue, canRetest,
+    choose, create, deleteTask, change, control: run.control, alertDialog: run.alertDialog, formalTask, retryStop, series, canContinue, canRetest,
     retest, preliminary
   }
 }

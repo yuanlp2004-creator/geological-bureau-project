@@ -1,4 +1,4 @@
-import { Plus, Trash2 } from 'lucide-react'
+import { Plus, RotateCw, Trash2 } from 'lucide-react'
 import { type AngleExposure, type MethodConditions, type MethodOptions, type SpectralLine } from '../../api'
 import { NumericInput } from '../../components/NumericInput'
 
@@ -13,8 +13,9 @@ export function MethodAngles({ conditions, original, lines, layoutId, canWrite, 
   onChange: (angles: AngleExposure[]) => void
 }) {
   const angles = conditions.angle_exposures
+  const partial = angles.filter(row => row.start_frame !== 1 || row.end_frame !== conditions.frame_count)
   const multiple = angles.length > 1
-  const calibrations = options?.dispersion_calibrations.filter(item => item.enabled && item.ccd_layout_id === layoutId) ?? []
+  const calibrations = options?.dispersion_calibrations.filter(item => item.ccd_layout_id === layoutId) ?? []
   const manual = angles.some(angle => Array.isArray(angle.line_ids))
   const owners = new Map<string, number>()
   angles.forEach((angle, index) => {
@@ -52,8 +53,9 @@ export function MethodAngles({ conditions, original, lines, layoutId, canWrite, 
     <section className={`surface method-section method-angle-selection ${hasIssue('angle_exposures') ? 'has-errors' : ''}`}>
       <div className="surface-heading">
         <div>
-          <h2>转角与存储方式</h2>
-          <p>保存范围为全部采集帧（1–{conditions.frame_count}）。逐线曝光起止在“分析谱线”设置。</p>
+          <h2><RotateCw size={18} aria-hidden="true" />转角与存储方式</h2>
+          <p>{partial.length ? `沿用历史保存范围（${partial.map(row => `${row.angle_deg}° ${row.start_frame}–${row.end_frame} 帧`).join('，')}）。`
+            : `保存范围为全部采集帧（1–${conditions.frame_count}）。`}逐线曝光起止在“分析谱线”设置。</p>
         </div>
         {canWrite && <button className="secondary-button" onClick={add}>
           <Plus size={15} />添加角度
@@ -100,7 +102,9 @@ export function MethodAngles({ conditions, original, lines, layoutId, canWrite, 
                   value={calibration?.id ?? ''}
                   onChange={event => update(index, { dispersion_calibration_id: Number(event.target.value) })}>
                   <option value="" disabled>请选择当前布局的标定</option>
-                  {calibrations.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  {calibrations.map(item => <option key={item.id} value={item.id} disabled={!item.enabled}>
+                    {item.name}{!item.enabled && '（已归档）'}
+                  </option>)}
                 </select>
               </label>
               <div className="method-turn-ccds" role="group" aria-label={`第${index + 1}项 CCD`}

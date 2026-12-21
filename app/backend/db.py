@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +47,19 @@ def _initialization_versions(connection: sqlite3.Connection) -> set[int]:
     if 12 in versions and has_legacy_dispersion_frames(connection):
         raise sqlite3.OperationalError("legacy dispersion frames require a staged database upgrade")
     return versions
+
+
+# One bounded worker for large imports. Python joins it during normal
+# shutdown. A busy checkpoint leaves the durable WAL for SQLite to retry.
+_checkpoints = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spectrum-checkpoint")
+
+
+def _checkpoint_and_close(connection: sqlite3.Connection) -> None:
+    with closing(connection):
+        try:
+            connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("SQLite checkpoint deferred after committed import")
 
 
 class Database:
@@ -118,16 +133,29 @@ class Database:
             connection.close()
 
     @contextmanager
-    def write(self) -> Iterator[sqlite3.Connection]:
+    def write(self, *, background_checkpoint: bool = False) -> Iterator[sqlite3.Connection]:
         # SQLite WAL 允许并发读取，但应用写入仍需串行化，
         # 使跨表变更及其审计记录在同一短事务中提交。
         with self._write_lock:
             connection = self.connect()
+            handed_off = False
             try:
+                if background_checkpoint:
+                    # Connection-local. Do not change synchronous, journal mode
+                    # or the commit boundary. Only the checkpoint may run later.
+                    connection.execute("PRAGMA wal_autocheckpoint = 0")
                 yield connection
                 connection.commit()
+                if background_checkpoint:
+                    try:
+                        _checkpoints.submit(_checkpoint_and_close, connection)
+                        handed_off = True
+                    except RuntimeError:
+                        # Shutdown: close here and let SQLite checkpoint normally.
+                        pass
             except Exception:
                 connection.rollback()
                 raise
             finally:
-                connection.close()
+                if not handed_off:
+                    connection.close()

@@ -13,34 +13,50 @@ from .candidate import calculate_candidate, validate_internal_standard
 from .curve_range import curve_range_status
 from .curves import fit_standard_points, published_line_curves
 from .errors import AnalysisError
-from .inputs import calculation_profile
+from .inputs import AnalysisInputs, calculation_profile
 from .rules import _base_curve_points, _operational_lines
 
 
 def acquired_source(db, methods, version, sample_id):
+    conditions = version.payload['conditions']
+    lines = _operational_lines(version.payload)
+    inputs = AnalysisInputs(methods)
+    saved = AcquisitionService.saved_line_positions(db, sample_id)
+
     @cache
     def fallback():
-        conditions = version.payload["conditions"]
         source = AcquisitionService.sample_source_metadata(db, sample_id)
         geometry = methods.bind_geometry(db, conditions)
+        if source.get('source_format') in {'cdt', 'cmt'} and source.get('source_layout'):
+            from ..devices import DeviceService
+            inputs.check_legacy_layout(geometry, source['source_layout'], lines, DeviceService.current_ccd_drift_um(db))
         return LegacyLineLocator.for_sample(source, conditions, geometry), geometry
 
+    @cache
+    def turn_geometry(calibration_id):
+        return methods.bind_geometry(db, {**conditions, 'dispersion_calibration_id': calibration_id})
+
     def locate(line):
-        location = AcquisitionService.line_location(db, sample_id, line["id"])
+        location = inputs.line_location(db, sample_id, line)
+        relative = calculation_profile(conditions) == 'legacy_2_0_2' and line['line_type'] != 'baseline'
         if location:
-            return location["turn_index"], location["ccd_index"], location["point_index"]
+            turn = location['turn_index']
+            shift = inputs.reference_shift(db, sample_id, lines, turn_geometry(location['dispersion_calibration_id']),
+                                           location) if relative else 0
+            return turn, location["ccd_index"], location["point_index"] + shift
         legacy, geometry = fallback()
         wave = float(line.get("actual_wavelength_nm") or line["wavelength_nm"])
         position = legacy.detector(line) if legacy else geometry.locate(wave)
-        return (None, position.ccd_index, position.point) if position is not None else None
+        shift = inputs.reference_shift(db, sample_id, lines, geometry, None) if relative and not legacy else 0
+        return (None, position.ccd_index, position.point + shift) if position is not None else None
 
     def values_for(turn, ccd, interval):
         return AcquisitionService.interval_band(db, sample_id, ccd, interval, turn_index=turn)["points"]
 
-    return locate, values_for
+    return locate, values_for, saved
 
 
-def calculate_preview(db, version, locate, values_for, *, observe_frame=False):
+def calculate_preview(db, version, locate, values_for, saved_positions=None, *, observe_frame=False):
     conditions = version.payload["conditions"]
     profile = calculation_profile(conditions)
     lines = _operational_lines(version.payload)
@@ -58,6 +74,8 @@ def calculate_preview(db, version, locate, values_for, *, observe_frame=False):
         if target is None:
             raise AnalysisError("analysis_line_outside_ccd", "谱线不在该谱图的 CCD 覆盖范围内")
         turn, ccd, expected = target
+        saved = AnalysisInputs._saved_point(saved_positions or {}, identifier, ccd,
+                                            {'turn_index': turn} if turn is not None else None)
         values = values_for(turn, ccd, interval)
         if not values:
             raise AnalysisError("analysis_band_missing", "该谱图没有此谱线的有效积分强度")
@@ -67,7 +85,8 @@ def calculate_preview(db, version, locate, values_for, *, observe_frame=False):
             if not observe_frame and target.get("internal_standard_mode") == "line":
                 internal = previous.get(str(target.get("internal_standard_line_id")))
                 validate_internal_standard(target, internal, profile)
-            return calculate_candidate(target, lines, 0, position, ccd, expected, values, offsets, previous, profile, None)
+            return calculate_candidate(target, lines, 0, position, ccd, expected, values, offsets, previous, profile, None,
+                                       fixed_position=saved)
 
         try:
             measured = measure(line)

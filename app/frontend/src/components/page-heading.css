@@ -8,14 +8,14 @@
   --page-title-weight: 700;
   --page-title-line-height: 1.35;
   --page-title-icon-size: 36px;
-  --page-title-icon-bg: #edf4fc;
-  --page-title-icon-border: #c4d7ea;
-  --page-title-icon-fg: #245f93;
+  --page-title-icon-bg: #e4eeff;
+  --page-title-icon-border: #dbe8fb;
+  --page-title-icon-fg: #1c5abe;
 }
 :root[data-theme='dark'] .app-shell {
-  --page-title-icon-bg: #20364c;
-  --page-title-icon-border: #46607b;
-  --page-title-icon-fg: #a9d2ff;
+  --page-title-icon-bg: #1c3655;
+  --page-title-icon-border: #244267;
+  --page-title-icon-fg: #a8cfff;
 }
 :root .app-shell .app-page-heading { max-width: var(--page-heading-max); margin: 0 auto; padding: var(--page-heading-top) var(--page-heading-inline) 0; color: var(--ink); }
 :root .app-shell .app-page-heading-inner {

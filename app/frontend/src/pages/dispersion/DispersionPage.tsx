@@ -15,7 +15,7 @@ import { useCaptureFormFeedback } from '../acquisition/captureConnection'
 import { useDispersionTasks } from './useDispersionTasks'
 import { useDispersionLines } from './useDispersionLines'
 import { DispersionSetup } from './DispersionSetup'
-import { type Props, statusLabels } from './dispersionView'
+import { dispersionPointOrigin, type Props, statusLabels } from './dispersionView'
 import { useSpectroscopySession, type SpectroscopyMode } from '../acquisition/spectroscopySession'
 import { SpectroscopyTaskDialog } from '../acquisition/SpectroscopyTaskDialog'
 import { captureTaskPresentation, SpectroscopyTaskList } from '../acquisition/SpectroscopyTaskList'
@@ -46,10 +46,10 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   } = workspace
   const {
     lineActions, lineBar, curveActions, focusRevision, focusPoint, canInspectSaved, exposure, manualLine, setManualLine,
-    setLockedPoint, openLineMenu, moveKey, positionMenu, processingOpen, setProcessingOpen
+    setLockedPoint, openLineMenu, moveKey, positionMenu, processingOpen, setProcessingOpen, lineSelector
   } = useDispersionLines(workspace, view, token, canWrite, onToast)
   const shortcuts = useRef<HTMLDivElement>(null)
-  useButtonShortcuts(shortcuts, visible && (view === 'curve' || screen === 'capture'))
+  useButtonShortcuts(shortcuts, visible && (view === 'curve' || screen === 'capture'), view === 'curve' ? lineSelector : undefined)
   const [detailDock, setDetailDock] = useState<HTMLElement | null>(null)
   const [versionsOpen, setVersionsOpen] = useState(false)
   const fileMenu = useContextMenu<null>()
@@ -62,7 +62,11 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   const embedded = useSpectroscopySession('dispersion', runningTask
     ? `色散摄谱任务“${runningTask.name}”尚未结束，请完成或停止后切换摄谱方式。`
     : busy ? '色散摄谱操作尚未完成，请稍后切换摄谱方式。' : null)
-  const latestCalibration = active?.calibrations.find(item => item.state === 'published' && !item.archived) ?? null
+  const [bindCalibrationId, setBindCalibrationId] = useState<number | null>(null)
+  // 版本号仅在同名曲线内递增，发布时创建的目录引用才可跨名称比较。
+  const published = active?.calibrations.filter(item => item.state === 'published' && !item.archived)
+    .sort((a, b) => (b.calibration_id ?? 0) - (a.calibration_id ?? 0)) ?? []
+  const binding = published.find(item => item.id === bindCalibrationId) ?? published[0]
   const band = usePreliminaryBand(formalTask, canContinue, canWrite)
   const openCreate = async () => {
     try {
@@ -145,12 +149,12 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
   }
 
   const bind = () => {
-    if (!latestCalibration || bindMethodId === null) return
+    if (!binding || bindMethodId === null) return
     const method = methods.find((item) => item.id === bindMethodId)
     return change(
       () =>
-        api.bindDispersionCalibration(token, latestCalibration.id, bindMethodId, method?.current_version ?? undefined),
-      '色散曲线版本已绑定'
+        api.bindDispersionCalibration(token, binding.id, bindMethodId, method?.current_version ?? undefined),
+      '已登记色散曲线与方法版本的关联，原方法参数保持不变'
     )
   }
   const currentSource = sourceKey(active)
@@ -198,6 +202,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
 
   if (view === 'capture') return <div ref={shortcuts} className={`${embedded ? 'spectroscopy-mode-content' : 'page-content'} dispersion-page refined-page remaining-page`}
     data-testid="dispersion-page" data-view={view} data-stage={screen} onContextMenuCapture={openLineMenu} onKeyDown={moveKey}>
+    {workspace.alertDialog}
     {positionMenu}
     <PageFileActions target={actionsTarget}>
       {screen === 'capture' && canRetest && <button type="button" className="secondary-button" title="按原条件建立独立草稿，保留原记录，不自动激发"
@@ -255,7 +260,8 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
       {fileActions}
       {fileMenu.target && <ContextMenu target={fileMenu.target} close={fileMenu.close} label="色散文件菜单" groups={[[
         { label: '色散曲线版本管理', disabled: fileSelectionDisabled || !hasVersions || readFailed,
-          hint: readFailed ? '请先重新读取' : !hasVersions ? '当前记录暂无版本' : undefined, run: () => setVersionsOpen(true) },
+          hint: readFailed ? '请先重新读取' : !hasVersions ? '当前记录暂无版本' : undefined,
+          run: () => { setBindCalibrationId(null); setVersionsOpen(true) } },
         ...(!showCurveLines ? [{ label: '显示色散谱线列表', run: () => setShowCurveLines(true) }] : [])
       ]]} />}
       <LegacyViewingDesk>
@@ -291,7 +297,7 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
           {showCurveLines && <aside className="legacy-view-rail right spectrum-point-rail" ref={setDetailDock}><header><h2>色散谱线列表</h2><button aria-label="隐藏色散谱线列表" onClick={()=>setShowCurveLines(false)}>×</button></header>
             <div className="legacy-view-table-wrap"><table className="legacy-view-table"><thead><tr><th>谱线 / 波长</th><th>实际点位</th></tr></thead><tbody>
               {active?.lines.map(line=><tr key={line.id} data-line-id={line.id} aria-selected={manualLine===line.id}><td><button onClick={()=>{setManualLine(line.id);setSelectedCcd(line.ccd_index)}}>{line.element} {line.wavelength_nm || "待填波长"}</button></td>
-                <td>{line.located_position?.toFixed(2)??'未定位'}</td></tr>)}
+                <td>{line.located_position == null ? '未定位' : (line.located_position + dispersionPointOrigin).toFixed(2)}</td></tr>)}
             </tbody></table></div>
           </aside>}
         </div>
@@ -356,7 +362,13 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
           </li>
         ))}
       </ul>
-      {latestCalibration && <div className="dispersion-bind"><label className="field"><span>绑定已发布方法版本</span>
+      {binding && <div className="dispersion-bind">
+        <label className="field"><span>色散曲线版本</span>
+          <select aria-label="绑定色散曲线版本" value={binding.id} onChange={event => setBindCalibrationId(Number(event.target.value))}>
+            {published.map(item => <option key={item.id} value={item.id}>{item.display_name || item.name} · v{item.version}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>绑定已发布方法版本</span>
         <select aria-label="绑定已发布方法版本" value={bindMethodId ?? ''} onChange={event => setBindMethodId(Number(event.target.value))}>
           {methods.map(method => <option key={method.id} value={method.id}>{method.name} · v{method.current_version}</option>)}
         </select></label><button disabled={!canWrite || busy || bindMethodId === null} onClick={() => void bind()}>绑定修订</button></div>}

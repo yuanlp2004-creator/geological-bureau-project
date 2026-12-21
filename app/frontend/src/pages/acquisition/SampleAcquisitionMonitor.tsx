@@ -1,6 +1,7 @@
 import { useHardwareStopRetry } from '../../stores/hardwareLockStore'
 import { api, type AcquisitionTask } from '../../api'
 import { CaptureSpectrumPrint } from './CaptureSpectrumPrint'
+import { sampleNumberLabel } from '../../components/sampleNumberLabel'
 import type { DeviceCcd } from '../../api/devices'
 import { SpectrumInspector, type SpectrumViewRange } from '../../components/SpectrumInspector'
 import { stateLabel } from './acquisitionView'
@@ -16,6 +17,7 @@ import { useFixedSpectrumView } from '../../components/useFixedSpectrumView'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { CaptureMeasurement, useCaptureMeasurement } from './CaptureMeasurement'
 import { AcquisitionMonitoring } from './AcquisitionMonitoring'
+import { briefCompensation } from '../../components/SampleCompensation'
 import type { AcquisitionIntervention } from '../../api/acquisition'
 import type { SampleQueue } from '../../api/sampleQueues'
 
@@ -26,6 +28,7 @@ type PanelProps = {
   canExport: boolean
   canReadSpectra: boolean
   canReadMethods: boolean
+  canWrite: boolean
   canWriteSamples: boolean
   sampleMode: boolean
   onToast: (message: string) => void
@@ -46,7 +49,6 @@ type PanelProps = {
   canExecute: boolean
   canStart: boolean
   canPreheat: boolean
-  progressLabel: string
   ccdIndex: number
   setCcdIndex: React.Dispatch<React.SetStateAction<number>>
   selectedCcd: Pick<DeviceCcd, 'ccd_index'> | undefined
@@ -54,7 +56,7 @@ type PanelProps = {
 }
 
 export function SampleAcquisitionMonitor({
-  token, active = true, canExport, canReadSpectra, canReadMethods, onToast, finish, canFinish, inputToolbar, sampleInput,
+  token, active = true, canExport, canReadSpectra, canReadMethods, canWrite, onToast, finish, canFinish, inputToolbar, sampleInput,
   selected,
   canWriteSamples, sampleMode,
   formalTask, recordTasks = [], recordQueue, hasQueuedSample = false,
@@ -65,7 +67,6 @@ export function SampleAcquisitionMonitor({
   canExecute,
   canStart,
   canPreheat,
-  progressLabel,
   ccdIndex,
   setCcdIndex,
   selectedCcd,
@@ -79,6 +80,9 @@ export function SampleAcquisitionMonitor({
   const acquiring = running || captureStatus.status === 'stopping' || captureStatus.status === 'continuing'
   const enabled = Boolean(selected && !busy && canExecute)
   const isPreheat = selected?.sample_kind === 'preheat'
+  const retries = selected?.monitoring?.retry_limit ?? 0
+  const showRepeats = Boolean(selected && selected.repeat_count > 1 &&
+    (running || selected.status === 'paused' || selected.status === 'between_repeats'))
   const formal = isPreheat ? formalTask : selected
   const formalEnded = Boolean(formal && ['completed', 'failed', 'stopped'].includes(formal.status))
   const [sampleId, setSampleId] = useState<number | null>(null)
@@ -132,9 +136,10 @@ export function SampleAcquisitionMonitor({
   const recordNumbers = useCaptureRecordNumbers(token, group, numbered.map(sample => `sample:${sample.id}`).join(','),
     canReadSpectra, canWriteSamples, busy || acquiring || isPreheat || selected?.status === 'paused', onToast)
   const sequences = captureSequences(completed, !session && formal?.queue_id === recordQueue?.id ? recordQueue : undefined)
-  const recordName = (sample: typeof completed[number]) => {
+  const recordName = (sample: typeof completed[number], showOriginal = false) => {
     const record = recordNumbers.names.get(`sample:${sample.id}`)
-    return (record ? record.sample_name : sample.sample_name) || '未命名'
+    const name = record ? record.sample_name : sample.sample_name
+    return (showOriginal && sampleMode ? sampleNumberLabel(name, sample) : name) || '未命名'
   }
   const recordSequence = (sample: typeof completed[number]) => {
     const record = recordNumbers.names.get(`sample:${sample.id}`)
@@ -163,7 +168,7 @@ export function SampleAcquisitionMonitor({
   useEffect(() => { if (acquiring) setSampleId(null) }, [acquiring])
   const newestSampleId = completed.filter(sample => sample.task_id === formal?.id).slice(-1)[0]?.id
   useEffect(() => {
-    if (!isPreheat && newestSampleId !== undefined && ['completed', 'between_repeats'].includes(selected?.status ?? '')) setSampleId(newestSampleId)
+    if (!isPreheat && newestSampleId !== undefined && ['completed', 'between_repeats', 'stopped', 'failed'].includes(selected?.status ?? '')) setSampleId(newestSampleId)
   }, [selected?.id, selected?.status, newestSampleId, isPreheat])
   useEffect(() => {
     setBand(null); setError('')
@@ -234,6 +239,8 @@ export function SampleAcquisitionMonitor({
     (isPreheat ? selected?.burn_frame_count : plotTurn?.end_frame ?? plotTask?.burn_frame_count) ?? 1]
   const captureLines = useCaptureObservation({ token, task: plotTask, canReadMethods, active, turnIndex, ccd, ccdIndices: visibleCcds,
     chooseCcd: setCcdIndex, onToast, defaultInterval, fixedView: fixed.enabled,
+    savedRepeat: sampleMode && !measuring ? observedSample?.repeat_index : undefined,
+    canWrite: canWrite && !retryStop,
     canInspect: Boolean(active && !busy && points.length && (stableMeasurement || !acquiring && !measuring && (observed || preheatComplete && preheat))),
     readScope: stableMeasurement && measurement.scope && measurement.frame ? {
       key: `frame:${measurement.scope.repeat}:${measurement.scope.frame}:${selected?.monitoring?.state.attempt ?? 0}`,
@@ -246,6 +253,8 @@ export function SampleAcquisitionMonitor({
     } : null,
   })
   const plottedPoints = captureLines.appliedBand?.values ?? points
+  const observationAxis = captureLines.observationAxis
+  const plotDetails = pointDetails && observationAxis ? { ...pointDetails, observationAxis } : pointDetails
   const displayError = preview?.error || (!observedSample && preheatComplete ? preheatError?.key === preheatKey ? preheatError.message : '' : error)
   const recordIndex = completed.findIndex(sample => sample.id === sampleId)
   const canBrowseRecords = !busy && !acquiring && !isPreheat && !recordNumbers.recordLocked
@@ -255,11 +264,19 @@ export function SampleAcquisitionMonitor({
   const printKey = `${observedKey}:${interval?.join('-') ?? 'stored'}`
   useEffect(() => { setPrintView(undefined) }, [printKey, active, acquiring, measuring])
   const range = printView?.key === printKey ? printView.range : undefined
+  const monitoring = selected?.task_kind === 'sample' && !isPreheat ? selected.monitoring : undefined
+  const reviewing = observedSample && !measuring && !monitoring?.state.awaiting_intervention &&
+    !retryStop && (selected?.status === 'completed' || selected?.status === 'between_repeats')
+  const notice = observedSample?.compensation_notice
+  const summary = monitoring?.state.last_summary
+  const showSaved = reviewing && (observedSample.task_id !== selected.id || observedSample.id !== newestSampleId ||
+    !summary || summary === notice || monitoring?.state.status !== 'alert')
   return (
     <SpectroscopyConsole className="acquisition-monitor" commandShortcuts={active} showSimulationTransport={simulationTransport}
       inputToolbar={inputToolbar} sampleInput={sampleInput}
-      monitoring={selected?.task_kind === 'sample' && !isPreheat && selected.monitoring &&
-        <AcquisitionMonitoring key={selected.id} monitoring={selected.monitoring} enabled={enabled} intervene={intervene} />}
+      monitoring={showSaved ? notice && <div className="capture-monitoring" data-monitoring-state="alert"
+        role="status" title={notice}>{briefCompensation(notice)}</div> : selected && monitoring &&
+        <AcquisitionMonitoring key={selected.id} monitoring={monitoring} enabled={enabled} intervene={intervene} />}
       topActions={<><SpectroscopyToolButton icon="sample-input" label="录入已摄样品编号"
         disabled={!sampleMode || !recordNumbers.canEdit} onClick={recordNumbers.edit} />
         {captureLines.actions}
@@ -270,17 +287,21 @@ export function SampleAcquisitionMonitor({
       context={isPreheat ? <>
         <span>预热观察（不生成正式谱带）</span>
         <button type="button" disabled={busy || !canFinish || !formal} onClick={onShowFormalTask}>返回正式任务</button>
-      </> : angle !== undefined ? <span>{angle}°{turn?.key_band ? ' · 关键波段' : ''}
-        {awaitingTurn ? ` · 等待 ${sampleTurns?.plan[nextTurn]?.angle_deg}° 摄谱` : sampleTurns?.multiple && canStart && readyAngle ? ' · 试样摄谱将连续采集' : ''}</span> : undefined}
+      </> : (angle !== undefined || showRepeats || retries > 0) && <>
+        {angle !== undefined && <span>{angle}°{turn?.key_band ? ' · 关键波段' : ''}
+          {awaitingTurn ? ` · 等待 ${sampleTurns?.plan[nextTurn]?.angle_deg}° 摄谱` : sampleTurns?.multiple && canStart && readyAngle ? ' · 试样摄谱将连续采集' : ''}</span>}
+        {showRepeats && selected && <span>已完成 {selected.completed_repeats}/{selected.repeat_count} 重复</span>}
+        {retries > 0 && <span title="异常时仪器可能自动再次激发">自动重采最多 {retries} 次</span>}
+      </>}
       lineBar={captureLines.lineBar}
       recordTitle={selected?.task_kind === 'evaporation' ? '蒸发谱带名' : '样品编号'}
       recordValue={String(selected?.id ?? '')} recordChoices={selected ? [{ value: String(selected.id), name: selected.sample_name || selected.name }] : []}
       repeats={selected?.repeat_count}
-      viewLabel={`${measuring ? '原始燃烧帧' : observedSample ? `已保存谱带 · ${recordName(observedSample)} / ${observedSample.repeat_index + 1}` : preheatComplete ? '预热燃烧谱图 · 仅观察' : '实时谱图'}${turn ? ` · ${turn.angle_deg}°` : ''}`}
+      viewLabel={`${measuring ? '原始燃烧帧' : observedSample ? `已保存谱带 · ${recordName(observedSample, true)} / ${observedSample.repeat_index + 1}` : preheatComplete ? '预热燃烧谱图 · 仅观察' : '实时谱图'}${turn ? ` · ${turn.angle_deg}°` : ''}`}
       records={<><CaptureBandList title={!sampleMode ? '蒸发谱带' : sampleTitle}
         actions={sampleMode && recordNumbers.actions} variant={sampleMode ? 'sample' : 'band'} showReturn={sampleMode}
         emptyText={isPreheat ? '尚无正式谱带。预热仅供观察，不生成正式谱带。' : '当前任务没有已保存的正式谱带。'}
-        rows={completed.map(sample => ({ id: sample.id, name: recordName(sample), sequence: recordSequence(sample),
+        rows={completed.map(sample => ({ id: sample.id, name: recordName(sample, true), sequence: recordSequence(sample), notice: sample.compensation_notice,
           detail: sampleMode ? `重复 ${sample.repeat_index + 1} · ${selected?.turns?.multiple ? `${selected.turns.plan.length} 转角 · ` : ''}${new Set(sample.bands.map(band => band.ccd_index)).size} CCD` : undefined }))}
         selected={measuring ? null : observedSample?.id ?? null} disabled={!canBrowseRecords} onChoose={id => {
           setMeasurementOpen(false)
@@ -296,12 +317,13 @@ export function SampleAcquisitionMonitor({
       preheat={{ run: () => apply('preheat', sampleTurns ? turnIndex : undefined), enabled: enabled && canPreheat }}
       pause={{ run: () => apply('pause'), enabled: enabled && running && simulationTransport }}
       resume={{ run: () => apply('resume'), enabled: enabled && simulationTransport && selected?.status === 'paused' }}
-      stop={{ run: () => apply('stop'), required: retryStop || selected?.active_capture_id !== undefined,
+      stop={{ run: () => apply('stop'), unconfirmed: retryStop, required: retryStop || selected?.active_capture_id !== undefined,
         enabled: enabled && (retryStop || selected?.active_capture_id !== undefined
         || ['countdown', 'pre_excitation', 'burn', 'dark', 'paused', 'stopping', 'between_repeats'].includes(selected?.status ?? ''))
-        && !selected?.monitoring?.state.awaiting_intervention }}
+        && (retryStop || !selected?.monitoring?.state.awaiting_intervention) }}
+      timingTask={selected}
       progress={selected ? [
-        { label: isPreheat ? '预热进度' : '总进度', value: progressLabel, current: selected.progress, maximum: 100 },
+        { label: isPreheat ? '预热进度' : '总进度', value: `${selected.progress.toFixed(1)}%`, current: selected.progress, maximum: 100 },
         { label: '当前阶段', value: selected.last_message || stateLabel[selected.status], title: selected.last_message || stateLabel[selected.status] },
         { label: '燃烧帧 / 暗帧', value: `${selected.burn_frames_captured}/${selected.burn_frame_count} · ${selected.dark_frames_captured}/${selected.dark_frame_count}` }
       ] : []}
@@ -311,10 +333,12 @@ export function SampleAcquisitionMonitor({
         {displayError && <p role="alert">{displayError}</p>}
         {measuring && <CaptureMeasurement observation={measurement} />}
         <SpectrumInspector fitPlot iconToolbar classic captureView grayscale={Boolean(observed && !measuring)}
+          emptyHeading={sampleMode ? '暂无样品谱带' : '暂无蒸发谱带'}
           key={`${selected.id}:${turnIndex}:${ccd}:${observedSample?.id ?? 'live'}`} points={plottedPoints}
           wavelengths={measurementMatchesPlot ? captureLines.wavelengths : undefined}
+          ccdIndex={measuring ? measurement.scope?.ccd ?? ccd : ccd}
           markers={measurementMatchesPlot ? captureLines.markers : []} focusPoint={measurementMatchesPlot ? captureLines.focusPoint : null} focusRevision={captureLines.focusRevision}
-          context={{ fixed, scope: `${selected.task_kind}:${selected.method_id}:${selected.method_version}:${turnIndex}:${ccd}`, pointDetails, detailDock,
+          context={{ fixed, scope: `${selected.task_kind}:${selected.method_id}:${selected.method_version}:${turnIndex}:${ccd}`, pointDetails: plotDetails, detailDock,
             lineMenu: captureLines.lineMenu, chooseMarker: captureLines.chooseMarker }}
           ccdNavigation={{ current: ccd, indices: visibleCcds, choose: setCcdIndex }}
           label={measuring ? `CCD ${(measurement.scope?.ccd ?? ccd) + 1} 原始燃烧帧` : `CCD ${ccd + 1} ${previewKey ? '燃烧帧（本轮尚未完成）' : !observedSample && preheatComplete ? '预热燃烧谱图（仅观察）' : `${selected.task_kind === 'evaporation' ? '蒸发' : '样品'}${observedSample ? '已保存均值谱带' : '采集曲线'}`}${angle === undefined ? '' : ` · ${angle}°`}`}
@@ -333,6 +357,7 @@ export function SampleAcquisitionMonitor({
                 ...options, visible_x_axis: 'point_index', intensity_mode: 'legacy_2_0_2',
                 visible_x_min: range.xMin - 1, visible_x_max: range.xMax - 1, visible_y_min: range.yMin, visible_y_max: range.yMax,
                 ccd: observedSlot, line: 0, mode: 'mean', reference_shift: 0,
+                reference_offset_points: observationAxis?.offsetPoints,
                 selected_record_ids: [recordId], priority_record_id: recordId, frame_phase: 'burn', frame_index: 0,
                 exposure_start: interval?.[0], exposure_end: interval?.[1],
                 capture_turn_index: interval && savedBand?.storage_mode === 'averaged' ? turnIndex : undefined,

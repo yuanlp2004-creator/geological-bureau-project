@@ -1,0 +1,26 @@
+@media screen {
+  :root .app-shell .spectrum-viewer-page[data-viewing='evaporation'] .legacy-view-desk {
+    & .legacy-view-top :is(input, select):disabled {
+      background: var(--ui-soft);
+      border-color: var(--ui-border);
+    }
+
+    & .spectrum-records > header {
+      padding-inline: 10px;
+      background: var(--surface);
+      color: var(--ui-text);
+    }
+    & .spectrum-records > header h2 { font-size: 13px; line-height: 18px; }
+    & .spectrum-records > header button { width: 22px; font-size: 16px; line-height: 20px; }
+    & .spectrum-records > header button:hover { background: var(--ui-selected); color: var(--ui-accent); }
+    & .spectrum-record-list th { background: var(--ui-soft); color: var(--ui-muted); font-weight: 600; }
+    & .spectrum-record-list tr[aria-selected='false']:hover > td { background: var(--ui-soft); }
+    & .spectrum-record-list tr[aria-selected='true'] button { font-weight: 600; }
+    & .spectrum-records > .legacy-view-footer {
+      padding-inline: 10px;
+      color: var(--ui-muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+}

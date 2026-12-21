@@ -1,14 +1,26 @@
 import { runPageAction } from '../../layout/runPageAction'
-import { api, type Report, type PrinterOption } from '../../api'
+import { api, ApiError, type Report, type PrinterOption } from '../../api'
 import { PrintExportPanel, type OutputFormat } from '../../components/PrintExportPanel'
 import { reportOutputAllowed, runReportOutput } from './reportPreviewActions'
 
-export function ReportExportPanel({ token, report, printers, canWrite, canExport, pending, isCurrent, run, onConfirmed, onToast }: {
+export function ReportExportPanel({ token, report, printers, canWrite, canExport, pending, isCurrent, run, onConfirmed, closePreview, onToast }: {
   token: string; report: Report; printers: PrinterOption[]; canWrite: boolean; canExport: boolean; pending: boolean
   isCurrent: () => boolean; run: (action: () => Promise<void>) => Promise<void>
-  onConfirmed: (report: Report) => void; onToast: (message: string) => void
+  onConfirmed: (report: Report) => void; closePreview: () => void; onToast: (message: string) => void
 }) {
-  const confirm = async () => onConfirmed(await api.confirmReport(token, report.id))
+  const confirm = async () => {
+    try {
+      const confirmed = await api.confirmReport(token, report.id)
+      if (isCurrent()) onConfirmed(confirmed)
+    } catch (error) {
+      if (isCurrent() && error instanceof ApiError && error.code === 'report_results_stale') {
+        // A review in another window can invalidate an already open preview.
+        closePreview()
+        onToast(error.message)
+      }
+      throw error
+    }
+  }
   const execute = async (format: OutputFormat, printer: string) => (await runReportOutput({
     status: report.status, canWrite, canExport, isCurrent,
     confirm,

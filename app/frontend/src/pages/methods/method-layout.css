@@ -13,14 +13,6 @@
   background: var(--ui-selected);
   box-shadow: inset 3px 0 var(--ui-accent);
 }
-:root .app-shell .methods-page :is(.line-main strong, .line-main strong b) {
-  font-size: 14px;
-  color: var(--ui-text);
-}
-:root .app-shell .methods-page .line-main small {
-  font-size: 12px;
-  color: var(--ui-muted);
-}
 :root .app-shell .methods-page .method-editor {
   gap: 16px;
 }
@@ -90,7 +82,7 @@
 :root .app-shell .methods-page .numeric-grid {
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
 }
-:root .app-shell .methods-page :is(.ccd-selector label, .ccd-ranges > div, .spectral-toggle-grid > label:not(.field)) {
+:root .app-shell .methods-page :is(.ccd-selector label, .ccd-ranges > div) {
   border-color: var(--ui-border);
   background: var(--ui-soft);
 }
@@ -98,11 +90,11 @@
   border-color: var(--ui-accent);
   background: var(--ui-selected);
 }
-:root .app-shell .methods-page :is(.ccd-selector strong, .ccd-ranges strong, .spectral-toggle-grid strong) {
+:root .app-shell .methods-page :is(.ccd-selector strong, .ccd-ranges strong) {
   color: var(--ui-text);
   font-size: 13px;
 }
-:root .app-shell .methods-page :is(.ccd-selector small, .ccd-ranges span, .spectral-toggle-grid small, .rule-note) {
+:root .app-shell .methods-page :is(.ccd-selector small, .ccd-ranges span, .rule-note) {
   color: var(--ui-muted);
   font-size: 12px;
 }
@@ -116,7 +108,7 @@
 :root .app-shell .methods-page .angle-table td {
   border-color: var(--ui-border);
 }
-:root .app-shell .methods-page :is(.method-save-footer, .spectral-savebar) {
+:root .app-shell .methods-page .method-save-footer {
   padding: 12px 16px;
   gap: 12px;
   border-color: var(--ui-border);
@@ -124,7 +116,7 @@
   box-shadow: 0 4px 16px #14263b14;
   flex-wrap: wrap;
 }
-:root .app-shell .methods-page :is(.method-save-footer span, .spectral-savebar span) {
+:root .app-shell .methods-page .method-save-footer span {
   font-size: 12px;
   color: var(--ui-muted);
 }
@@ -139,8 +131,9 @@
   grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
 }
 :root .app-shell .methods-page .spectral-workbench {
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: clamp(214px, 17vw, 248px) minmax(0, 1fr);
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .methods-page :is(.spectral-filter-actions, .spectral-preview-heading) button {
   max-width: 100%;
@@ -157,8 +150,11 @@
   background: var(--ui-selected);
 }
 :root .app-shell .methods-page .spectral-list-surface {
-  position: static;
-  padding: 16px;
+  position: sticky;
+  top: 0;
+  padding: 10px;
+  --line-index: 32px;
+  --line-element: 39px;
 }
 :root .app-shell .methods-page .spectral-list-surface[hidden] {
   display: none;
@@ -166,16 +162,97 @@
 :root .app-shell .methods-page .spectral-workbench.list-collapsed {
   grid-template-columns: minmax(0, 1fr);
 }
-:root .app-shell .methods-page .spectral-heading {
+:root .app-shell .methods-page .spectral-actions {
+  grid-column: 1 / -1;
+  display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  gap: 6px;
 }
+.spectral-actions .method-actions {
+  margin-inline-start: auto;
+  align-items: center;
+}
+.spectral-method-name {
+  color: var(--ui-muted);
+  font-size: 13px;
+  max-width: clamp(105px, 14vw, 250px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.spectral-steps {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto 1fr 1fr;
+  gap: 2px;
+}
+.spectral-position, .spectral-section-toggle, .spectral-follow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--ui-text);
+  gap: 4px;
+}
+.spectral-position { min-width: 58px; font-size: 12px; font-weight: 600; border-radius: 5px; }
+.spectral-position:hover, .spectral-position[aria-expanded="true"] { background: var(--ui-selected); }
+:is(.spectral-position, .spectral-section-toggle) svg { color: var(--ui-muted); }
+:is(.spectral-position, .spectral-section-toggle)[aria-expanded="true"] svg { transform: rotate(180deg); }
+.spectral-action-separator { height: 18px; width: 1px; background: var(--ui-border); margin-inline: 5px; }
+:root .app-shell .methods-page :is(.spectral-actions, .spectral-steps) :is(.primary-button, .secondary-button) {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+@media (max-width: 1180px) {
+  :root .app-shell .methods-page .spectral-actions { gap: 4px; padding-inline: 6px; }
+  :root .app-shell .methods-page .spectral-actions :is(.secondary-button, .primary-button) {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .spectral-method-name { max-width: 112px; }
+}
+:root .app-shell .methods-page :is(.spectral-actions, .spectral-steps) > .secondary-button {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+:root .app-shell .methods-page :is(.spectral-actions, .spectral-steps) > .secondary-button:enabled:hover {
+  color: var(--ui-accent);
+  background: var(--ui-selected);
+}
+:root .app-shell .methods-page .spectral-steps > .secondary-button { min-width: 0; padding-inline: 0; }
+.spectral-list-surface .line-toolbar { align-items: center; margin-top: 6px; flex-wrap: wrap; }
+:root .app-shell .methods-page .line-toolbar .icon-button.compact {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 3px;
+}
+.spectral-line-item-row:not(:has(input)) { grid-template-columns: minmax(0, 1fr); }
+.spectral-columns:not(:has(button)) { padding-left: 2px; }
+.spectral-columns > span:last-child { text-align: right; }
+
 .spectral-search-filters {
   display: grid;
   gap: 6px;
   margin-top: 10px;
 }
-.spectral-search-field { position: relative; }
+.spectral-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.spectral-search-row button:is([aria-expanded="true"], [data-filtered]) {
+  color: var(--ui-accent);
+  background: var(--ui-selected);
+}
+.spectral-search-field { position: relative; min-width: 0; }
 .spectral-search-field svg {
   position: absolute;
   top: 50%;
@@ -226,76 +303,102 @@
 }
 .spectral-preview-heading strong { color: var(--ui-text); }
 .spectral-batch-preview p { margin: 3px 0 0; }
+.spectral-columns {
+  display: grid;
+  grid-template-columns: var(--line-index) var(--line-element) minmax(0, 1fr);
+  align-items: center;
+  margin-top: 10px;
+  padding: 4px 4px 4px 22px;
+  color: var(--ui-muted);
+  background: var(--ui-soft);
+  font-size: 12px;
+  text-align: center;
+}
+.spectral-columns button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px 0;
+  border: none;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+.spectral-columns button:last-child { justify-content: flex-end; }
+.spectral-columns button:enabled:hover { color: var(--ui-accent); }
+.spectral-columns button:disabled svg { display: none; }
 .spectral-line-item-row {
   display: grid;
-  grid-template-columns: 17px minmax(0, 1fr);
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 4px;
   align-items: center;
-  gap: 5px;
+  padding-left: 2px;
+  border-bottom: 1px solid var(--ui-border);
 }
-.spectral-line-item-row input { inline-size: 15px; block-size: 15px; margin: 0; accent-color: var(--ui-accent); }
-.spectral-line-list .spectral-list-empty { margin: 6px 0; color: var(--ui-muted); font-size: 12px; }
-:root .app-shell .methods-page .spectral-batch-preview + .spectral-line-list {
-  max-height: clamp(112px, calc(100vh - 535px), 610px);
-}
+.spectral-line-item-row input { inline-size: 14px; block-size: 14px; margin: 0; accent-color: var(--ui-accent); }
+.spectral-line-list .spectral-list-empty { margin: 12px 0; color: var(--ui-muted); font-size: 12px; }
 :root .app-shell .methods-page .spectral-line-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  max-height: clamp(112px, calc(100vh - 430px), 610px);
+  max-height: max(145px, calc(100vh - 400px - var(--list-reserve, 0px)));
   overflow-y: auto;
 }
-:root .app-shell .methods-page .spectral-editor-surface > .surface-heading {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-:root .app-shell .methods-page .spectral-editor-surface > .surface-heading > .line-toolbar {
-  margin-left: auto;
+.spectral-list-surface:has(.spectral-filter-grid) .spectral-line-list,
+.spectral-list-surface:has(.spectral-batch-preview) .spectral-line-list {
+  --list-reserve: 135px;
 }
 :root .app-shell .methods-page .spectral-list-toggle {
   font-size: 12px;
   min-height: 32px;
-  padding: 6px 9px;
+  padding: 4px;
 }
 :root .app-shell .methods-page .spectral-workbench > .auth-error {
   grid-column: 1 / -1;
 }
-:root .app-shell .methods-page .spectral-line-card {
-  min-height: 54px;
-  background: var(--ui-soft);
-  border-color: var(--ui-border);
-}
-:root .app-shell .methods-page .spectral-sortbar {
-  flex-wrap: wrap;
-  background: var(--ui-soft);
-  margin-top: 8px;
-  padding-block: 4px;
-  gap: 6px;
-}
-:root .app-shell .methods-page .spectral-sortbar :is(span, button) {
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-:root .app-shell .methods-page .spectral-sortbar button {
-  min-height: 30px;
+.spectral-line-card {
+  display: grid;
+  grid-template-columns: var(--line-index) minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 4px 5px 0;
+  border: 0;
   background: var(--surface);
-  border-color: var(--ui-control-border);
+  color: var(--ui-text);
+  font-size: 13px;
+  line-height: 1.4;
 }
-:root .app-shell .methods-page .line-badges {
-  max-width: 88px;
+.spectral-line-card:hover { background: var(--ui-soft); }
+.spectral-line-card.active { font-weight: 600; }
+.spectral-line-card strong {
+  display: grid;
+  grid-template-columns: var(--line-element) minmax(0, 1fr);
+  font-weight: inherit;
+  align-items: center;
 }
-:root .app-shell .methods-page .line-badges i {
-  font-size: 12px;
+.spectral-line-card strong span:last-child { text-align: right; }
+.spectral-line-card .line-number { font-size: 12px; color: var(--ui-muted); }
+.spectral-line-card.active .line-number { color: var(--ui-accent); }
+.spectral-line-card strong, .spectral-line-card .line-badges {
+  grid-column: 2;
+  grid-row: 1;
+}
+.spectral-line-card .line-badges {
+  justify-self: start;
+  margin-left: var(--line-element);
   color: var(--ui-muted);
-  background: var(--surface);
+  font-size: 11px;
 }
-:root .app-shell .methods-page .line-badges i.critical {
-  color: var(--ui-warning);
-  background: var(--ui-warning-bg);
+.spectral-line-card .line-badges.critical { color: var(--ui-warning); }
+.spectral-line-card .line-badges.off { color: var(--ui-danger); }
+.spectral-reference { margin-top: 10px; border-block: 1px solid var(--ui-border); }
+.spectral-reference button {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding-inline: 8px 4px;
+  background: var(--ui-soft);
 }
-:root .app-shell .methods-page .line-badges i.off {
-  color: var(--ui-danger);
-  background: var(--ui-danger-bg);
-}
+.spectral-reference strong { display: block; }
 :root .app-shell .methods-page :is(.baseline-notice, .print-fact-note) {
   font-size: 12px;
   color: var(--ui-muted);
@@ -310,14 +413,278 @@
   font-size: 12px;
   color: var(--ui-muted);
 }
-:root .app-shell .methods-page .spectral-editor-surface .spectral-form-grid input.numeric-input {
+:root .app-shell .methods-page .spectral-editor-surface :is(.spectral-form-grid,.spectral-exposure-block) input.numeric-input {
   text-align: start;
   font-variant-numeric: tabular-nums;
 }
-:root .app-shell .methods-page .spectral-exposure-block input.numeric-input { inline-size: min(100%, 16ch); }
+/* 谱线编辑：紧凑行内标签，波长、点位及成对测量参数随面板宽度排列。 */
+:root .app-shell .methods-page .spectral-editor-surface {
+  container: line-editor / inline-size;
+  padding: 10px 14px;
+  --line-control: clamp(27px, 3.3vh, 33px);
+  --point-height: clamp(21px, 2.65vh, 30px);
+}
+.spectral-identity {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 22px minmax(0, 1.12fr) minmax(145px, .77fr);
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0 14px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.spectral-identity.creating {
+  grid-template-columns: 94px repeat(2, minmax(0, 1fr)) minmax(153px, .9fr);
+  align-items: start;
+}
+.spectral-identity.creating:has([aria-label="新增谱线归属转角"]) {
+  grid-template-columns: 90px 108px repeat(2, minmax(0, 1fr)) 155px;
+}
+.spectral-identity > * { min-width: 0; }
+.spectral-direction { align-self: start; margin-top: calc(var(--line-control) / 2 - 8px); color: var(--ui-muted); }
+.spectral-element {
+  display: block;
+  text-align: center;
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--ui-accent);
+}
+.spectral-theory {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: var(--line-control);
+  font-size: 13px;
+  color: var(--ui-muted);
+}
+.spectral-theory strong { font-size: 17px; font-weight: 600; color: var(--ui-text); }
+.spectral-theory small, .spectral-actual > span:last-of-type { font-size: 12px; color: var(--ui-muted); }
+.spectral-meta {
+  display: grid;
+  gap: 6px;
+  border-inline-start: 1px solid var(--ui-border);
+  padding-inline-start: 14px;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.spectral-frame-range, .spectral-identity .detectability-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 5px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+.spectral-frame-range strong { font-weight: 550; color: var(--ui-text); }
+.spectral-identity .detectability-card span { margin: 0; }
+.spectral-point {
+  display: block;
+  color: var(--ui-muted);
+  font-size: 12px;
+  line-height: 18px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.spectral-point[title] {
+  width: fit-content;
+  min-width: 68px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ui-accent) 11%, transparent);
+  color: var(--ui-text);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.spectral-link, .spectral-checks, .spectral-checks label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.spectral-checks {
+  flex-wrap: wrap;
+  column-gap: 24px;
+  padding-inline-start: 8px;
+  color: var(--ui-text);
+  font-size: 13px;
+}
+.spectral-checks input { margin: 0; accent-color: var(--ui-accent); }
+.spectral-form-grid, .spectral-exposure-block {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 246px));
+  justify-content: space-evenly;
+  align-items: center;
+  gap: clamp(5px, .9vh, 10px) 24px;
+  padding-bottom: 13px;
+}
+.spectral-exposure-block { padding-block: 10px; border-bottom: 1px solid var(--ui-border); }
+.spectral-measure-heading {
+  display: flex;
+  align-items: center;
+  margin: 10px 0 8px;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 20px;
+}
+.spectral-editor-surface .spectral-section-toggle {
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 20px;
+}
+.spectral-section-toggle:hover { color: var(--ui-accent); }
+.spectral-measure-heading::before, .spectral-section-toggle::before {
+  content: "";
+  background: var(--ui-accent);
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  margin-right: 2px;
+}
+.spectral-link { position: relative; min-width: 0; }
+.spectral-follow {
+  color: var(--ui-accent);
+  width: 24px;
+  height: var(--line-control);
+  position: absolute;
+  left: 100%;
+  opacity: 0;
+}
+.spectral-link:is(:hover, :focus-within) .spectral-follow { opacity: 1; }
+@media (hover: none) {
+  .spectral-link .spectral-follow { opacity: 1; }
+}
+:root .app-shell .methods-page .spectral-editor-surface .field {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+}
+:root .app-shell .methods-page .spectral-identity .spectral-actual {
+  grid-template-columns: max-content minmax(0, 104px) auto;
+  gap: 6px;
+  color: var(--ui-muted);
+}
+:root .app-shell .methods-page .spectral-identity.creating .field { grid-template-columns: minmax(0, 1fr); }
+:root .app-shell .methods-page .spectral-identity.creating .spectral-actual {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.spectral-identity.creating .spectral-actual > span:first-child { grid-column: 1 / -1; }
+:root .app-shell .methods-page .spectral-form-grid .field > span:first-child,
+:root .app-shell .methods-page .spectral-exposure-block .field > span:first-child { text-align: end; padding-right: 4px; }
+:root .app-shell .methods-page .spectral-editor-surface .field > span:first-child {
+  font-size: 13px;
+  line-height: 17px;
+}
+:root .app-shell .methods-page .spectral-editor-surface .field :is(input,select) {
+  width: 100%;
+  min-width: 0;
+  height: var(--line-control);
+  min-height: var(--line-control);
+  padding-block: 2px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.spectral-editor-surface .field :is(.numeric-input-error, small),
+.spectral-identity .field .numeric-input-error { grid-column: 1 / -1; grid-row: 2; }
+.spectral-identity.creating .field .numeric-input-error { grid-row: 3; }
+:root .app-shell .methods-page .spectral-identity .spectral-actual input {
+  padding-inline: 5px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 550;
+}
+.spectral-link .field { flex: 1; }
+.spectral-editor-surface section[data-line-field="standard_points"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px 12px;
+  margin-top: 0;
+  border-top: 1px solid var(--ui-border);
+  padding-top: 10px;
+}
+.spectral-editor-surface .standard-points-title { margin: 0; padding: 0; border: none; gap: 10px; }
+.spectral-editor-surface .standard-points-wrap { grid-column: 1 / -1; grid-row: 2; margin: 0; }
+.spectral-editor-surface .standard-points-detail { grid-area: 1 / 2; justify-content: end; margin: 0; font-size: 12px; }
+@container line-editor (max-width: 695px) {
+  .spectral-identity { grid-template-columns: 46px 1fr 1.1fr 128px; gap: 7px; }
+  .spectral-identity.creating:has([aria-label="新增谱线归属转角"]) { grid-template-columns: 85px 96px repeat(2, minmax(0, 1fr)); }
+  .spectral-identity.creating .spectral-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 14px; border: 0; padding: 0; }
+  .spectral-direction { display: none; }
+  .spectral-element { font-size: 24px; }
+  .spectral-meta { padding-inline-start: 8px; }
+  .spectral-theory { gap: 4px; }
+  .spectral-theory strong { font-size: 14px; }
+  :root .app-shell .methods-page .spectral-identity .spectral-actual { column-gap: 4px; }
+  .spectral-link .spectral-follow { width: 20px; }
+  .spectral-form-grid, .spectral-exposure-block { padding-inline-end: 20px; }
+}
+@container line-editor (max-width: 595px) {
+  .spectral-identity { grid-template-columns: 39px minmax(0, 1fr) minmax(0, 1.16fr) 124px; gap: 6px; }
+  .spectral-theory, :root .app-shell .methods-page .spectral-identity .field > span:first-child { font-size: 12px; }
+  .spectral-identity .spectral-meta { padding-inline-start: 6px; }
+  .spectral-identity.creating, .spectral-identity.creating:has([aria-label="新增谱线归属转角"]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container line-editor (max-width: 600px) {
+  .spectral-editor-surface section[data-line-field="standard_points"] { grid-template-columns: minmax(0, 1fr); }
+  .spectral-editor-surface .standard-points-detail { grid-area: auto; justify-content: start; }
+}
+@media (max-height: 830px) {
+  :root .app-shell .methods-page .spectral-editor-surface { padding: 7px 10px; }
+  :root .app-shell .methods-page .spectral-workbench .icon-button.compact {
+    min-width: 28px;
+    min-height: 28px;
+    width: 28px;
+    height: 28px;
+    padding: 2px;
+  }
+  .spectral-identity { padding-block: 6px; }
+  .spectral-measure-heading { margin-block: 5px; }
+  .spectral-form-grid, .spectral-exposure-block { row-gap: 4px; padding-bottom: 7px; }
+  .spectral-exposure-block { padding-top: 7px; }
+  .spectral-editor-surface section[data-line-field="standard_points"] { padding-top: 7px; }
+}
+@media (max-height: 740px) {
+  :root .app-shell .methods-page .spectral-editor-surface {
+    --line-control: 25px;
+    --point-height: 20px;
+  }
+  .spectral-form-grid, .spectral-exposure-block { row-gap: 3px; }
+}
+@container line-editor (max-width: 545px) {
+  :root .app-shell .methods-page .standard-points-table .standard-point-value { padding-inline: 2px; }
+  .standard-points-table .standard-point-display { inset-inline: 2px; }
+}
+@container line-editor (max-width: 505px) {
+  .spectral-form-grid, .spectral-exposure-block { grid-template-columns: minmax(0, 246px); }
+  .spectral-identity, .spectral-identity.creating, .spectral-identity.creating:has([aria-label="新增谱线归属转角"]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .spectral-element { text-align: start; }
+  .spectral-identity .spectral-meta { display: flex; flex-wrap: wrap; gap: 14px; border: 0; padding: 0; }
+}
+@media (max-width: 900px) {
+  :root .app-shell .methods-page .spectral-list-surface { position: static; }
+}
+
 :root .app-shell .methods-page .detectability-card.detectable {
   color: var(--ui-success);
   background: var(--ui-success-bg);
+}
+:root .app-shell .methods-page .spectral-identity .detectability-card.detectable {
+  color: var(--ui-muted);
+  background: transparent;
+  padding: 0;
 }
 :root .app-shell .methods-page .detectability-card.undetectable {
   color: var(--ui-danger);

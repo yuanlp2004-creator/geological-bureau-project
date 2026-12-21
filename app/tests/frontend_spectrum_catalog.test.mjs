@@ -93,3 +93,18 @@ test('multi selection caps at eight, moves priority back on removal and clears o
   assert.deepEqual(state.overlayIds, [])
   assert.equal(state.multiMode, 'single')
 })
+
+
+test('large raw files read complete pages without truncating later records', async () => {
+  const calls = []
+  const service = {
+    spectrumFiles: async () => [{ key: 'raw:test', record_count: 1001 }],
+    async spectrumRecords(_token, _kind, _angle, offset, _query, _scope, group, limit) {
+      calls.push([group, offset, limit])
+      return Array.from({ length: Math.min(limit, 1001 - offset) }, (_, i) => row(1000 - offset - i))
+    },
+  }
+  const result = await read(service)
+  assert.deepEqual(calls, [['raw:test', 0, 1000], ['raw:test', 1000, 1000]])
+  assert.deepEqual(result.records.map(item => item.record_index), Array.from({ length: 1001 }, (_, i) => i))
+})

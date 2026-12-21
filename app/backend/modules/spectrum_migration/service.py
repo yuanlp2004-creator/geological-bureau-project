@@ -3,17 +3,16 @@ import hashlib
 import json
 import shutil
 import tempfile
-import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
 from ..legacy_migration import LegacyMigrationError, LegacyMigrationService
-from ...serialization import stable_json as _json
 from .parsing import SpectrumParser
 from .queries import SpectrumSources
 from .reader import SpectrumAccessReader
 from .records import _run_dict
-from .staging import SpectrumStaging
+from .staging import SpectrumStaging, copy_staged_bands, finish_commit
 from .values import SUPPORTED_FORMATS
 
 
@@ -28,9 +27,10 @@ class SpectrumMigrationService:
 
     def opened_records(self, source_sha256: str) -> list[dict]:
         with self.database.read() as db:
-            return [dict(row) for row in db.execute(
+            rows = [dict(row) for row in db.execute(
                 'SELECT id,format,sample_name,sample_no,record_index,layout_json,ignition_json '
                 'FROM spectrum_bands WHERE source_sha256=? ORDER BY record_index', (source_sha256,))]
+            return SpectrumSources(db).numbered_sources(rows)
 
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -73,7 +73,7 @@ class SpectrumMigrationService:
         names = SpectrumMigrationService.file_names(connection)
         ignition = (",ignition_json, (SELECT committed_at FROM spectrum_migration_runs "
                     "WHERE id=spectrum_bands.import_run_id) AS imported_at") if include_ignition else ""
-        return [
+        return SpectrumSources(connection).numbered_sources([
             dict(row) | {'source_filename': names.get(row['source_sha256'])}
             for row in connection.execute(
                 (
@@ -82,9 +82,20 @@ class SpectrumMigrationService:
                 ),
                 formats,
             )
-        ]
+        ])
 
     def stage(self, path_value: str, actor_user_id: int) -> dict[str, Any]:
+        return self._ingest(path_value, actor_user_id, direct=False)
+
+    def open_file(
+        self, path_value: str, actor_user_id: int, *, preview: Callable[[dict], None] | None = None
+    ) -> dict[str, Any]:
+        """Validate and save a direct open without a second durable ADC copy."""
+        return self._ingest(path_value, actor_user_id, direct=True, preview=preview)
+
+    def _ingest(
+        self, path_value: str, actor_user_id: int, *, direct: bool, preview: Callable[[dict], None] | None = None
+    ) -> dict[str, Any]:
         path = Path(path_value).expanduser()
         fmt = path.suffix.lower().lstrip(".")
         if fmt not in SUPPORTED_FORMATS:
@@ -98,125 +109,28 @@ class SpectrumMigrationService:
                 "SELECT * FROM spectrum_migration_runs WHERE fingerprint=?", (fingerprint,)
             ).fetchone()
             if existing is not None and existing["status"] == "committed":
-                result = _run_dict(existing)
+                result = _run_dict(existing, include_staging=not direct)
                 result["already_committed"] = True
                 return result
-        access, reader = self.reader.read(path, source)
+        if preview and fmt == "cmt":
+            def first_band(partial: dict) -> None:
+                records = self.parsing._normalize(partial, fmt)["_records"]
+                if records:
+                    preview({**records[0], "source_sha256": fingerprint})
+
+            access, reader = self.reader.read(path, source, preview=first_band)
+        else:
+            access, reader = self.reader.read(path, source)
         bundle_value = access.get("_streaming_bundle")
-        try:
-            after = self._source_snapshot(path)
-            if source != after:
+
+        def verify_source() -> None:
+            if source != self._source_snapshot(path):
                 raise LegacyMigrationError("spectrum_source_changed", "只读解析期间谱文件发生变化，已中止")
-            if bundle_value:
-                return self.staging._stage_streaming(access, reader, source, fmt, actor_user_id, existing)
-            normalized = self.parsing._normalize(access, fmt)
-            normalized["source_unchanged"] = True
-            public_staging = {key: value for key, value in normalized.items() if key != "_records"}
-            public_staging["parser_version"] = "s08-spectrum-2"
-            report = {
-                "phase": "staged",
-                "format": fmt,
-                "record_count": normalized["record_count"],
-                "table_counts": normalized["table_counts"],
-                "checks": normalized["checks"],
-                "issues": normalized["issues"],
-                "atomic_scope": "single_source_file",
-                "already_committed": False,
-            }
-            now = utc_now()
-            run_id = existing["id"] if existing is not None else str(uuid.uuid4())
-            try:
-                with self.database.write() as db:
-                    db.execute(
-                        "INSERT INTO spectrum_migration_runs(id, fingerprint, format, status, "
-                        "source_json, reader_json, staging_json, report_json, created_by, created_at, "
-                        "updated_at) VALUES (?, ?, ?, 'staged', ?, ?, ?, ?, ?, ?, ?) "
-                        "ON CONFLICT(fingerprint) DO UPDATE SET id=excluded.id, format=excluded.format, "
-                        "status='staged', source_json=excluded.source_json, "
-                        "reader_json=excluded.reader_json, staging_json=excluded.staging_json, "
-                        "report_json=excluded.report_json, error_code=NULL, error_message=NULL, "
-                        "created_by=excluded.created_by, updated_at=excluded.updated_at, "
-                        "committed_at=NULL",
-                        (
-                            run_id,
-                            fingerprint,
-                            fmt,
-                            _json(source),
-                            _json(reader),
-                            _json(public_staging),
-                            _json(report),
-                            actor_user_id,
-                            now,
-                            now,
-                        ),
-                    )
-                    db.execute("DELETE FROM spectrum_migration_staging_records WHERE run_id=?", (run_id,))
-                    for item in normalized["_records"]:
-                        db.execute(
-                            (
-                                "INSERT INTO spectrum_migration_staging_records(run_id, record_index, band_id, "
-                                "sample_no, sample_name, band_name, long_name, measure_time, real_ref_step, "
-                                "frame_count, ccds_per_frame, points_per_ccd, ccd_count, ccd_indices_json, "
-                                "layout_json, ignition_json, bad_frame_indices_json, mean_blob, burn_adcs_blob, "
-                                "dark_adcs_blob, mean_sha256, burn_sha256, dark_sha256, sampled_values_json, "
-                                "details_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                                "?, ?, ?, ?, ?, ?)"
-                            ),
-                            (
-                                run_id,
-                                item["record_index"],
-                                item["band_id"],
-                                item["sample_no"],
-                                item["sample_name"],
-                                item["band_name"],
-                                item["long_name"],
-                                item["measure_time"],
-                                item["real_ref_step"],
-                                normalized["layout"]["frame_count"],
-                                normalized["layout"]["ccds_per_frame"],
-                                normalized["layout"]["points_per_ccd"],
-                                normalized["layout"]["ccd_count"],
-                                _json(normalized["layout"]["ccd_indices"]),
-                                _json(normalized["layout"]),
-                                _json(normalized["ignition"]),
-                                _json(item["bad_frame_indices"]),
-                                item["mean_blob"],
-                                item["burn_adcs_blob"],
-                                item["dark_adcs_blob"],
-                                item["mean_sha256"],
-                                item["burn_sha256"],
-                                item["dark_sha256"],
-                                _json(item["sampled_values"]),
-                                _json(item["details"]),
-                            ),
-                        )
-                    db.execute(
-                        (
-                            "INSERT INTO audit_events(actor_user_id, action, target_type, target_id, "
-                            "details_json, created_at) VALUES (?, 'spectrum_migration.stage', "
-                            "'spectrum_migration', NULL, ?, ?)"
-                        ),
-                        (
-                            actor_user_id,
-                            _json(
-                                {
-                                    "run_id": run_id,
-                                    "source_sha256": fingerprint,
-                                    "format": fmt,
-                                    "record_count": normalized["record_count"],
-                                }
-                            ),
-                            now,
-                        ),
-                    )
-                    row = db.execute("SELECT * FROM spectrum_migration_runs WHERE id=?", (run_id,)).fetchone()
-                    return {**_run_dict(row), "already_committed": False}
-            except Exception as exc:
-                if isinstance(exc, LegacyMigrationError):
-                    raise
-                raise LegacyMigrationError(
-                    "spectrum_stage_failed", "谱文件暂存失败", details={"reason": str(exc)}
-                ) from exc
+
+        try:
+            return self.staging._stage_streaming(
+                access, reader, source, fmt, actor_user_id, direct=direct, verify_source=verify_source
+            )
         finally:
             if bundle_value:
                 bundle = Path(str(bundle_value)).resolve()
@@ -228,10 +142,8 @@ class SpectrumMigrationService:
     def _source_snapshot(path: Path) -> dict[str, Any]:
         try:
             stat = path.stat()
-            digest = hashlib.sha256()
             with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-                    digest.update(chunk)
+                digest = hashlib.file_digest(stream, "sha256")
         except OSError as exc:
             raise LegacyMigrationError(
                 "spectrum_source_unreadable", f"无法读取谱文件：{path}", details={"reason": str(exc)}
@@ -254,7 +166,6 @@ class SpectrumMigrationService:
                 result["already_committed"] = True
                 return result
             source = json.loads(row["source_json"])
-            staging = json.loads(row["staging_json"])
             fingerprint = row["fingerprint"]
         current = self._source_snapshot(Path(source["path"]))
         if current != source:
@@ -263,71 +174,30 @@ class SpectrumMigrationService:
                 "源文件在暂存后发生变化，请重新暂存",
                 details={"before": source, "current": current},
             )
-        now = utc_now()
         try:
             with self.database.write() as db:
+                db.execute("BEGIN IMMEDIATE")
+                latest = db.execute("SELECT * FROM spectrum_migration_runs WHERE id=?", (run_id,)).fetchone()
+                if latest is not None and latest["status"] == "committed":
+                    return {**_run_dict(latest), "already_committed": True}
+                if latest is None or latest["source_json"] != row["source_json"] or latest["updated_at"] != row["updated_at"]:
+                    raise LegacyMigrationError("spectrum_stage_changed", "暂存内容已更改，请刷新并核对后再提交", status_code=409)
                 if db.execute("SELECT 1 FROM spectrum_bands WHERE source_sha256=? LIMIT 1", (fingerprint,)).fetchone():
                     raise LegacyMigrationError(
                         "spectrum_source_already_imported", "该谱文件已由其他迁移任务提交", status_code=409
                     )
-                record_count = int(
-                    db.execute(
-                        "SELECT COUNT(*) FROM spectrum_migration_staging_records WHERE run_id=?", (run_id,)
-                    ).fetchone()[0]
-                )
-                db.execute(
-                    "INSERT INTO spectrum_bands(import_run_id, source_sha256, record_index, format, "
-                    "band_id, sample_no, sample_name, band_name, long_name, measure_time, "
-                    "real_ref_step, frame_count, ccds_per_frame, points_per_ccd, ccd_count, "
-                    "ccd_indices_json, layout_json, ignition_json, bad_frame_indices_json, "
-                    "mean_blob, burn_adcs_blob, dark_adcs_blob, mean_sha256, burn_sha256, "
-                    "dark_sha256, sampled_values_json, details_json) "
-                    "SELECT run_id, ?, record_index, ?, band_id, sample_no, sample_name, band_name, "
-                    "long_name, measure_time, real_ref_step, frame_count, ccds_per_frame, "
-                    "points_per_ccd, ccd_count, ccd_indices_json, layout_json, ignition_json, "
-                    "bad_frame_indices_json, mean_blob, burn_adcs_blob, dark_adcs_blob, mean_sha256, "
-                    "burn_sha256, dark_sha256, sampled_values_json, details_json FROM "
-                    "spectrum_migration_staging_records WHERE run_id=? ORDER BY record_index",
-                    (fingerprint, row["format"], run_id),
-                )
-                report = {
-                    **json.loads(row["report_json"]),
-                    "phase": "committed",
-                    "checks": {
-                        **json.loads(row["report_json"])["checks"],
-                        "source_unchanged": True,
-                        "atomic_commit": True,
-                        "idempotency_guarded": True,
-                    },
-                    "already_committed": False,
-                    "imported": {"spectrum_bands": record_count},
-                }
-                db.execute(
-                    (
-                        "UPDATE spectrum_migration_runs SET status='committed', report_json=?, "
-                        "error_code=NULL, error_message=NULL, updated_at=?, committed_at=? WHERE id=?"
-                    ),
-                    (_json(report), now, now, run_id),
-                )
-                db.execute(
-                    (
-                        "INSERT INTO audit_events(actor_user_id, action, target_type, target_id, "
-                        "details_json, created_at) VALUES (?, 'spectrum_migration.commit', "
-                        "'spectrum_migration', NULL, ?, ?)"
-                    ),
-                    (
-                        actor_user_id,
-                        _json({"run_id": run_id, "source_sha256": fingerprint, "record_count": record_count}),
-                        now,
-                    ),
-                )
+                report = json.loads(row["report_json"])
+                record_count = int(report["record_count"])
+                copy_staged_bands(db, run_id, fingerprint, row["format"], record_count)
+                finish_commit(db, run_id, fingerprint, actor_user_id, report, record_count)
         except Exception as exc:
             code = exc.code if isinstance(exc, LegacyMigrationError) else "spectrum_commit_failed"
             message = exc.message if isinstance(exc, LegacyMigrationError) else str(exc)
             with self.database.write() as db:
                 db.execute(
-                    "UPDATE spectrum_migration_runs SET status='failed', error_code=?, error_message=?, updated_at=? WHERE id=?",
-                    (code, message[:1000], utc_now(), run_id),
+                    "UPDATE spectrum_migration_runs SET status='failed', error_code=?, error_message=?, updated_at=? "
+                    "WHERE id=? AND status!='committed' AND updated_at=?",
+                    (code, message[:1000], utc_now(), run_id, row["updated_at"]),
                 )
             if isinstance(exc, LegacyMigrationError):
                 raise

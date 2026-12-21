@@ -70,12 +70,11 @@ export function AnalysisReportDialog({ token, run, canWrite, canExport, onClose,
       if (!next) {
         // Reopening the same merge should reuse its report. Other batches or
         // revised results with the same number receive a new server version.
-        const recent = (await api.reports(token)).find(item => item.report_number === reportNumber
-          && item.source_run_ids.length === 1 && item.source_run_ids[0] === run.id)
+        const [recent] = await api.reports(token, { reportNumber, singleRunId: run.id, limit: 1 })
         if (!current()) return
-        if (recent) {
+        if (recent?.report_number === reportNumber && recent.source_run_ids.length === 1 && recent.source_run_ids[0] === run.id) {
           const existing = await api.report(token, recent.id)
-          if (matchesAnalysisReport(existing, run)) next = existing
+          if (existing.id === recent.id && existing.report_number === reportNumber && matchesAnalysisReport(existing, run)) next = existing
         }
         if (!current()) return
         if (!next) {

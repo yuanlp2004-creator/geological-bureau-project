@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from typing import Any
 
 from ...db import Database
@@ -15,6 +16,31 @@ from ..wavelength import ccd_left_step, wavelength_or_none as _wave
 from .catalog import SpectrumCatalog
 from .decoding import decode_raw, decode_result_matrix
 from .values import SpectrumViewerError, _json, parse_record_id
+
+
+def checked_legacy_locator(db, methods, layout, conditions, *, lines, label, error_code) -> LegacyLineLocator:
+    """Use the same CCD and dispersion limits for drawing, peak finding and preview."""
+    from ..devices import DeviceService
+    from ..methods import MethodDomainError
+
+    try:
+        geometry = methods.bind_geometry(db, conditions)
+    except MethodDomainError as exc:
+        raise SpectrumViewerError(error_code, f'当前方法 {label} 的色散布局不可用。{exc.message}',
+                                  status_code=422) from exc
+    check = geometry.check_legacy_layout(layout, allow_drift_um=DeviceService.current_ccd_drift_um(db),
+                                         allow_subset=True, lines=lines)
+    if check.reason:
+        reason = {
+            'ccd_layout': 'CCD 参数不同',
+            'dispersion_missing': '缺少色散曲线',
+            'dispersion_slope': '色散曲线斜率超限',
+            'dispersion_offset': '色散曲线偏移超限',
+        }[check.reason]
+        raise SpectrumViewerError(error_code,
+            f'当前方法 {label} 与该记录的 CCD 或色散布局不相容（{reason}），请打开适用的已发布方法。',
+            status_code=422, details={'reason': check.reason})
+    return LegacyLineLocator(layout, conditions)
 
 
 def _sample_band_frames(snapshot: dict, band: dict, phase: str) -> list[dict]:
@@ -91,6 +117,7 @@ class SpectrumRecords:
         exposure_end: int | None,
         snapshot: dict | None = None,
         intensity_mode: str = 'stored',
+        reference_offset_points: int = 0,
     ) -> dict[str, Any]:
         from ..acquisition import AcquisitionService, AcquisitionError
 
@@ -129,11 +156,17 @@ class SpectrumRecords:
                     legacy = LegacyLineLocator.for_sample(source, conditions, locator)
                     if legacy:
                         source_layout, saved_offset = legacy.layout, legacy.offset
+                    elif sample['task_kind'] == 'evaporation' and not source_layout:
+                        source_layout = locator.prepared_layout()
                     for item in version.print_version()['lines']:
                         wave = item.get('actual_wavelength_nm') or item['wavelength_nm']
                         position = legacy.detector(item) if legacy else locator.locate(wave)
                         observation_lines.append({key:item.get(key) for key in ('id','element','line_type','wavelength_nm','exposure_start_frame','exposure_end_frame')} |
                             {'ccd_index':position.ccd_index if position else None, 'point_index':int(round(position.point)) if position else None})
+        # The evaporation workbench can temporarily move its reference line.
+        # Keep the original detector index and integration frames for every output.
+        if sample['task_kind'] == 'evaporation':
+            saved_offset += reference_offset_points
         if not 0 <= ccd < len(bands):
             raise SpectrumViewerError(
                 "spectrum_ccd_invalid", "CCD 超出实际采集布局", status_code=422, details={"ccd_count": len(bands)}
@@ -189,11 +222,14 @@ class SpectrumRecords:
         return {
             "id": f"sample:{identifier}",
             "kind": "sample",
+            "intensity_mode": intensity_mode if exposure and phase == "burn" else "stored",
             "format": "acquisition",
             "source_sha256": sample["result_sha256"],
+            **({"compensation_notice": sample["compensation_notice"]} if sample.get("compensation_notice") else {}),
             "record_index": identifier,
             "observation_lines": [line for line in observation_lines if line.get('turn_index') == band.get('turn_index')],
             "sample_name": sample["sample_name"],
+            "sample_name_original": sample.get("sample_name_original"),
             **({'band_name': sample['capture_band_name']} if sample.get('capture_band_name') is not None else {}),
             **{key: sample[key] for key in ('task_id', 'task_name', 'task_kind', 'repeat_index', 'method_id', 'method_version')},
             "storage_mode": band['storage_mode'],
@@ -232,6 +268,7 @@ class SpectrumRecords:
         verify_source: bool = False,
         reference_offset_points: int = 0,
         method_version_id: int | None = None,
+        connection=None,
     ) -> dict[str, Any]:
         if intensity_mode not in {'stored','legacy_2_0_2'}:
             raise SpectrumViewerError('spectrum_intensity_mode_invalid','强度显示口径无效',status_code=422)
@@ -251,10 +288,11 @@ class SpectrumRecords:
                 exposure_start=exposure_start,
                 exposure_end=exposure_end,
                 intensity_mode=intensity_mode,
+                reference_offset_points=reference_offset_points,
             )
             with self.database.read() as db:
                 return SpectrumCatalog.numbered_record(db, result)
-        with self.database.read() as db:
+        with (self.database.read() if connection is None else nullcontext(connection)) as db:
             if kind == "raw":
                 interval = exposure_start is not None or exposure_end is not None
                 legacy_mean = intensity_mode == 'legacy_2_0_2' and detail != 'frame'
@@ -263,17 +301,32 @@ class SpectrumRecords:
                 if row is None:
                     raise SpectrumViewerError("spectrum_record_not_found", "Spectrum record was not found")
                 from ..postprocessing import prepared_working_layout
-                working_layout = prepared_working_layout(self.database, row['source_sha256'])
+                working_layout = prepared_working_layout(self.database, row['source_sha256'], connection=db)
                 notice = None
                 observation_lines = None
                 if method_version_id and row['format'] in {'cmt', 'cdt', 'edt'}:
                     from ..methods import MethodService
-                    method = MethodService(self.database).bind_snapshots(db).by_id(method_version_id, published_only=True)
-                    if method:
-                        layout = working_layout or _json(row['layout_json'], {})
-                        legacy = LegacyLineLocator(layout, method.payload['conditions'])
+                    methods = MethodService(self.database)
+                    method = methods.bind_snapshots(db).by_id(method_version_id, published_only=True)
+                    observation_lines = []
+                    legacy = None
+                    if method is None or method.method.status == 'deleted':
+                        notice = '所选方法版本不可用。'
+                    else:
+                        layout = (working_layout or _json(row['layout_json'], {})) | {
+                            'ccd_count': row['ccd_count'], 'points_per_ccd': row['points_per_ccd']
+                        }
+                        try:
+                            legacy = checked_legacy_locator(db, methods, layout, method.payload['conditions'],
+                                lines=method.print_version()['lines'],
+                                label=f'「{method.method.name}」', error_code='spectrum_calibration_layout_incompatible')
+                        except SpectrumViewerError as exc:
+                            notice = exc.message
+                    if legacy is None:
+                        reference_offset_points = 0
+                        notice += '仅显示文件谱图，未套用当前方法的谱线和校正。'
+                    else:
                         reference_offset_points += legacy.offset
-                        observation_lines = []
                         for line_item in method.print_version()['lines']:
                             if not line_item['enabled']:
                                 continue
@@ -303,6 +356,7 @@ class SpectrumRecords:
                 )
                 if observation_lines is not None:
                     result["observation_lines"] = observation_lines
+                    result["method_compatible"] = legacy is not None
                 if notice:
                     result["method_notice"] = notice
                 return SpectrumCatalog.numbered_record(db, result)
@@ -337,7 +391,8 @@ class SpectrumRecords:
                     raise SpectrumViewerError('spectrum_frame_integrity_failed', exc.message, status_code=409) from exc
                 raise SpectrumViewerError(exc.code, exc.message, status_code=exc.status_code) from exc
             record = self._sample(identifier, ccd=ccd, detail='summary', phase='burn', frame=0,
-                                  exposure_start=None, exposure_end=None, snapshot=snapshot)
+                                  exposure_start=None, exposure_end=None, snapshot=snapshot,
+                                  reference_offset_points=reference_offset_points)
         else:
             from ..postprocessing import prepared_working_layout
 
@@ -383,7 +438,10 @@ class SpectrumRecords:
             raise SpectrumViewerError("spectrum_frame_integrity_failed", message, status_code=409) from exc
         if not trace:
             raise SpectrumViewerError("spectrum_frames_unavailable", "该记录只有均值，没有原始积分明细", status_code=409)
-        result = {"record_id": record_id, "sample_name": record.get("sample_name") or record.get("band_name") or record_id,
+        with self.database.read() as db:
+            record = SpectrumCatalog.numbered_record(db, record)
+        name = record.get("sample_name") or (record.get("band_name") if record.get("sample_no") != 0 else None)
+        result = {"record_id": record_id, "sample_name": name or record_id,
                   "ccd_index": record["ccd"]["index"],
                   "source_sha256": record["source_sha256"],
                   "pre_excitation_seconds": ignition.get("pre_burn"),

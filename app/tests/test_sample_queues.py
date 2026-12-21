@@ -60,6 +60,66 @@ def test_old_standard_names_empty_samples_and_invalid_import(tmp_path: Path) -> 
     assert service.list() and [queue["name"] for queue in service.list()] == ["standards"]
 
 
+def test_import_requires_matching_revision_for_name_collision_and_edited_hash_hit(tmp_path):
+    database = Database(tmp_path / 'samples.sqlite3')
+    database.initialize()
+    service = SampleQueueService(database)
+    existing = service.create('QA', [{'pre_name': 'KEEP-01', 'repeats': 2}, {'pre_name': 'KEEP-02', 'repeats': 1}], None)
+    queue_id = existing['id']
+    content = b'D001\t1\r\nD002\t1\r\n'
+    for empty in (b'', b'  \n', b'\xef\xbb\xbf'):
+        with pytest.raises(SampleQueueError) as rejected:
+            service.import_bytes(empty, None, 'QA')
+        assert rejected.value.code == 'sam_empty'
+        assert service.get(queue_id) == existing
+
+    def preview(name, same_source):
+        with pytest.raises(SampleQueueError) as conflict:
+            service.import_bytes(content, None, name)
+        assert conflict.value.code == 'queue_import_confirmation_required'
+        details = conflict.value.details
+        assert details['queue_id'] == queue_id and details['same_source'] == same_source
+        assert details['differences'][0]['incoming']['name'] == 'D001'
+        return details['revision']
+
+    version = preview('QA', False)
+    assert service.get(queue_id) == existing
+    imported = service.import_bytes(content, None, 'QA', replace_revision=version)
+    assert [item['pre_name'] for item in imported['items']] == ['D001', 'D002']
+    edited = service.update(queue_id, [{'pre_name': 'OTHER', 'repeats': 1}], None)
+    old_version = preview('OTHER', True)
+    assert service.get(queue_id) == edited
+    newer = service.update(queue_id, [{'pre_name': 'NEWER', 'repeats': 3}], None)
+    with pytest.raises(SampleQueueError) as stale:
+        service.import_bytes(content, None, 'OTHER', replace_revision=old_version)
+    assert stale.value.code == 'queue_import_changed' and service.get(queue_id) == newer
+    reloaded = service.import_bytes(content, None, 'OTHER', replace_revision=preview('OTHER', True))
+    assert [item['pre_name'] for item in reloaded['items']] == ['D001', 'D002']
+    assert service.import_bytes(content, None, 'another') == reloaded
+    with database.read() as db:
+        assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='sample_queue.sam_import'").fetchone()[0] == 2
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+
+
+def test_reimport_of_workbook_after_edits_does_not_return_unrelated_queue_values(tmp_path):
+    database = Database(tmp_path / 'samples.sqlite3')
+    database.initialize()
+    service = SampleQueueService(database)
+    original = service.create('draft', [{'pre_name': 'D001', 'repeats': 2}], None)
+    content, _ = service.export_workbook(original['id'])
+    imported = service.import_workbook(content, None, 'draft', 'draft.xlsx', None)
+    edited = service.update(imported['id'], [{'pre_name': 'OTHER', 'repeats': 1}], None)
+    with pytest.raises(SampleQueueError) as conflict:
+        service.import_workbook(content, None, 'OTHER', 'OTHER.xlsx', None)
+    assert conflict.value.code == 'queue_import_confirmation_required'
+    assert service.get(imported['id']) == edited
+    result = service.import_workbook(content, None, 'OTHER', 'OTHER.xlsx', None,
+                                     replace_revision=conflict.value.details['revision'])
+    assert result['id'] == imported['id'] != original['id']
+    assert result['items'][0]['pre_name'] == 'D001' and result['items'][0]['repeats'] == 2
+    assert service.get(original['id']) == original
+
+
 def test_post_acquisition_rename_preserves_spectrum_hash_and_audits(tmp_path: Path) -> None:
     database = Database(tmp_path / "samples.sqlite3")
     database.initialize()

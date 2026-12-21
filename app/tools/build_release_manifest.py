@@ -18,6 +18,7 @@ if str(APP_ROOT) not in sys.path:
 
 from backend.migrations import SCHEMA_VERSION
 from tools.runtime_resources import RESOURCE_MANIFEST, load_runtime_resources
+from backend.resources.legacy_reader import STREAM_NAME, STREAM_SOURCE
 
 
 REPO_ROOT = APP_ROOT.parent
@@ -145,6 +146,9 @@ def validate_sidecar_build(sidecar: Path, sidecar_metadata: Path) -> dict[str, A
         or sidecar_build.get("resources") != expected_resources
     ):
         raise RuntimeError("sidecar runtime resource metadata is missing or stale")
+    reader = sidecar_build.get("spectrum_reader", {})
+    if reader.get("name") != STREAM_NAME or reader.get("source_sha256") != sha256(STREAM_SOURCE):
+        raise RuntimeError("sidecar spectrum reader build metadata is missing or stale")
     return sidecar_build
 
 

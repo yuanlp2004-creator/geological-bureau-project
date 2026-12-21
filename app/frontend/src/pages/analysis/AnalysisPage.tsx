@@ -5,8 +5,6 @@ import {
   BarChart3,
   ListChecks,
   ShieldAlert,
-  StepForward,
-  X,
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, ApiError, savePdfFile, type AnalysisCurveSnapshot, type AnalysisRun } from '../../api'
@@ -14,10 +12,9 @@ import { reportInvalidNumericInput } from '../../components/NumericInput'
 import { PreviewFrame } from '../../components/PreviewFrame'
 import type { AnalysisSampleNumber } from '../../api/analysis'
 import { AnalysisCurves } from './AnalysisCurves'
-import { currentCurveFit, curveQcIsCurrent, hasCurrentMergedResults, nextReviewLine, qcGroupBlocksPublishing } from './standardCurveModel'
+import { currentCurveFit, curveQcIsCurrent, hasCurrentMergedResults, nextReviewLine, qcGroupBlocksPublishing, qcGroupReviewed } from './standardCurveModel'
 import { AnalysisReportDialog } from './AnalysisReportDialog'
 import { AnalysisCalculationDialog } from './AnalysisCalculationDialog'
-import { AnalysisIntervention } from './AnalysisIntervention'
 import { AnalysisQuality } from './AnalysisQuality'
 import { AnalysisRawResults } from './AnalysisRawResults'
 import { IntensityOutput } from './IntensityOutput'
@@ -28,15 +25,15 @@ import { AnalysisSamples } from './AnalysisSamples'
 import { AnalysisStandards } from './AnalysisStandards'
 import { active, AnalysisView, Props, statusLabels } from './analysisView'
 import { useWorkbenchVisit } from '../../stores/workbenchStore'
-import { availableId, restoreAnalysisSelection } from '../../stores/workbenchRestore'
+import { restoreAnalysisSelection } from '../../stores/workbenchRestore'
 import { useAnalysisOptions } from './useAnalysisOptions'
 import { AnalysisSetup, useAnalysisSetup } from './AnalysisSetup'
 import { useAnalysisRunActions } from './useAnalysisRunActions'
 import { standardCurveLineLabel } from './StandardCurveWorkspace'
 
 function canReview(run: AnalysisRun | null) {
-  return Boolean(run && run.status !== 'draft' && (run.status === 'completed' || run.status === 'failed'
-    || run.checkpoint?.status === 'pending' || run.line_results.length || run.failure_code || run.failure_message))
+  return Boolean(run && run.status !== 'draft' && !active.has(run.status)
+    && (run.status === 'completed' || run.status === 'failed' || run.line_results.length || run.failure_code || run.failure_message))
 }
 
 export function AnalysisPage(props: Props) {
@@ -67,7 +64,9 @@ function AnalysisWorkspace({
   onToast
 }: Props) {
   const { data: options, error: optionsError, loadOptions, saveOutputDefaults } = useAnalysisOptions(token)
-  const [runs, setRuns] = useState<AnalysisRun[]>([])
+  const [runs, setRuns] = useState<Pick<AnalysisRun, 'id' | 'name' | 'status'>[]>([])
+  const [beforeRunId, setBeforeRunId] = useState<number>()
+  const [switchingRun, setSwitchingRun] = useState(false)
   const [runsError, setRunsError] = useState<string | null>(null)
   const [selected, setSelected] = useState<AnalysisRun | null>(null)
   useEffect(() => { if (selected) onCurrentRunChange?.(selected) }, [selected, onCurrentRunChange])
@@ -79,6 +78,9 @@ function AnalysisWorkspace({
   const [requestedManager, setManager] = useState<'setup' | 'review' | null>(null)
   const manager = requestedManager === 'review' && !canReview(selected) ? null : requestedManager
   const [checkingLine, setCheckingLine] = useState<string | null>(null)
+  const attemptedInitialFits = useRef(new Set<string>())
+  const [pendingInitialFit, setPendingInitialFit] = useState<string | null>(null)
+  const [initialFitErrors, setInitialFitErrors] = useState<Record<string, string>>({})
   const [output, setOutput] = useState<'history' | 'report' | null>(null)
   const [spectrumRevision, setSpectrumRevision] = useState(0)
   const visit = useWorkbenchVisit('analysis', { userId, permissionsKey, methodVersionId }, token)
@@ -93,14 +95,15 @@ function AnalysisWorkspace({
 
   const updateRun = useCallback((next: AnalysisRun) => {
     setSelected(next)
+    const summary = { id: next.id, name: next.name, status: next.status }
     setRuns(current => current.some(item => item.id === next.id)
-      ? current.map(item => item.id === next.id ? next : item)
-      : [next, ...current])
+      ? current.map(item => item.id === next.id ? summary : item)
+      : [summary, ...current].sort((a, b) => b.id - a.id))
   }, [])
   const {
     busy, setBusy, paused, setPaused, pause, calculationRunId, setCalculationRunId,
-    adjustedPosition, setAdjustedPosition, reason, setReason,
-    ticket, invalidate, hasPendingOperation, update, mutate, act, intervene, observationReady,
+    adjustedPosition, setAdjustedPosition,
+    ticket, invalidate, hasPendingOperation, update, mutate, act, observationReady, readObservation,
   } = useAnalysisRunActions({
     token, visit, selected, canExecute, canIntervene, canQuality, loadOptions, onRunChange: updateRun, setManager, onToast,
   })
@@ -117,12 +120,16 @@ function AnalysisWorkspace({
     const request = visit.beginLoad()
     const valid = () => current() && request.valid()
     setRunsError(null)
+    setSwitchingRun(false)
     setBusy(true)
     try {
-      const nextRuns = await api.analysisRuns(token)
+      const nextRuns = await api.analysisRunSummaries(token)
       if (!valid()) return
       const runIds = nextRuns.map(run => run.id)
-      let id = availableId(runIds, request.peek()?.selectedRunId)
+      // 离开页面前选中的旧批次可能不在首页。按 ID 单取详情，不能用它推进分页游标。
+      const restoredId = request.peek()?.selectedRunId
+      if (restoredId && !runIds.includes(restoredId)) runIds.push(restoredId)
+      let id: number | undefined = restoredId ?? runIds[0]
       let detail: AnalysisRun | null = null
       while (id !== undefined) {
         try {
@@ -140,6 +147,7 @@ function AnalysisWorkspace({
       restoreDraft(snapshot?.picker)
       const restored = restoreAnalysisSelection(snapshot, runIds, detail, externalView.current)
       setRuns(nextRuns.filter(run => runIds.includes(run.id)))
+      setBeforeRunId(nextRuns.length === 50 ? nextRuns[nextRuns.length - 1].id : undefined)
       setSpectrumRevision(value => value + 1)
       if (detail) update(detail)
       else setSelected(null)
@@ -161,18 +169,33 @@ function AnalysisWorkspace({
     void load()
   }, [load])
 
-  const choose = async (run: AnalysisRun) => {
+  const loadEarlierRuns = async () => {
+    if (!beforeRunId || busy || hasPendingOperation()) return
+    await runPageAction(onToast, '无法读取更早批次', () => api.analysisRunSummaries(token, beforeRunId), page => {
+      setBeforeRunId(page.length === 50 ? page[page.length - 1].id : undefined)
+      if (!page.length) return onToast('已到最早的分析批次')
+      setRuns(current => {
+        const loaded = new Set(current.map(run => run.id))
+        return [...current, ...page.filter(run => !loaded.has(run.id))].sort((a, b) => b.id - a.id)
+      })
+    }, { isCurrent: ticket(), setBusy })
+  }
+
+  const choose = async (run: Pick<AnalysisRun, 'id'>) => {
     if (busy || hasPendingOperation()) return
     invalidate()
-    setManager(null)
-    setOutput(null)
-    onViewChange('raw')
-    setSelected(run)
-    setPaused(false)
-    setPreview(null)
-    setBusy(false)
     const valid = ticket()
-    return runPageAction(onToast, '无法读取分析批次', () => api.analysisRun(token, run.id), update, { isCurrent: valid })
+    return runPageAction(onToast, '无法读取分析批次', () => api.analysisRun(token, run.id), detail => {
+      setManager(null)
+      setOutput(null)
+      onViewChange('raw')
+      setPaused(false)
+      setPreview(null)
+      update(detail)
+    }, { isCurrent: valid, setBusy: pending => {
+      setBusy(pending)
+      setSwitchingRun(pending)
+    } })
   }
 
   const curveAction = (
@@ -224,11 +247,6 @@ function AnalysisWorkspace({
     }
   }
 
-  const checkpoint = selected?.checkpoint?.status === 'pending' ? selected.checkpoint : null
-  const chart = checkpoint?.spectrum_window ?? []
-  const maxValue = Math.max(1, ...chart.map((point) => point.value))
-  const minPoint = chart[0]?.point_index ?? 0
-  const span = Math.max(1, (chart[chart.length - 1]?.point_index ?? minPoint + 1) - minPoint)
   const requestedView = selected ? (viewByRun[selected.id] ?? (selected.status === 'completed' && initialView === 'raw' ? 'curve' : initialView)) : initialView
   // Historical links to the retired results and quality views return to the curve.
   const currentView = selected?.status !== 'completed' || !selected.curves.lines.length ? 'raw'
@@ -275,10 +293,32 @@ function AnalysisWorkspace({
   const lineIndex = selected?.curves.lines.findIndex((line) => line.line_id === curveLine?.line_id) ?? -1
   const fit = curveLine && currentCurveFit(curveLine, selected?.quality.latest_snapshot?.id)
   const lineSaved = Boolean(fit && fit.id === curveLine?.active_curve_snapshot_id)
+  const qcId = selected?.quality.latest_snapshot?.id
+  const initialFitKey = lineKey && qcId != null ? JSON.stringify([lineKey, qcId]) : null
+  useEffect(() => {
+    if (!initialFitKey || !selected || !curveLine || busy || !canCurve || currentView !== 'curve'
+        || checkingLine === lineKey || !qcGroups.length || pendingReviewCount || fit
+        || curveLine.workspace.adjustment_set_id != null || curveQcIsCurrent(shownSnapshot, qcId)
+        || attemptedInitialFits.current.has(initialFitKey)) return
+    attemptedInitialFits.current.add(initialFitKey)
+    setPendingInitialFit(initialFitKey)
+    void mutate(() => api.fitAnalysisCurve(token, selected.id, curveLine.line_id, {
+      initial_only: true, reason: '进入谱线复核时生成初始标准曲线',
+    }), '', undefined, error => {
+      const message = error instanceof Error ? error.message : '请检查标准点后重新拟合'
+      setInitialFitErrors(current => ({ ...current, [initialFitKey]: message }))
+    }).finally(() => setPendingInitialFit(current => current === initialFitKey ? null : current))
+  }, [initialFitKey, selected, curveLine, busy, canCurve, currentView, checkingLine, lineKey,
+    qcGroups.length, pendingReviewCount, fit, shownSnapshot, qcId, mutate, token])
+
   const changeView = (view: AnalysisView) => {
     if (!selected) return
     setViewByRun((current) => ({ ...current, [selected.id]: view }))
     onViewChange(view)
+  }
+  const openReview = () => {
+    changeView(selected?.status === 'completed' ? 'curve' : 'raw')
+    setManager('review')
   }
   const nextLineDisabled = busy || !selected || !fit?.publishable || pendingReviewCount > 0 ||
     (!canCurve && (!lineSaved || (!nextReviewLine(selected, lineIndex) && !hasCurrentMergedResults(selected))))
@@ -323,7 +363,7 @@ function AnalysisWorkspace({
     return mutate(() => api.createAnalysisRun(token, {
       name: selected.name, acquisition_sample_ids: ids,
       method_version_id: selected.method_version_id, calculation_profile: selected.calculation_profile,
-      slow_mode: selected.slow_mode, intervention_timeout_seconds: selected.intervention_timeout_seconds,
+      slow_mode: false,
       ...(numbering ? { sample_numbering: numbering } : { sample_names: ids.map(() => '') })
     }), numbering ? '当前分析副本的样品编号已保存' : '当前分析副本的样品编号已清除')
   }
@@ -338,12 +378,11 @@ function AnalysisWorkspace({
   const managerContent = manager === 'review' && selected && (
     <div className={`analysis-manager${standardCurveView ? ' standard-curve-manager' : ''}`}>
       <section className="surface analysis-detail">
-        {selected.curves.lines.some(
-          (line) =>
-            line.active_curve_snapshot_id &&
-            !curveQcIsCurrent(line.snapshots.find((snapshot) => snapshot.id === line.active_curve_snapshot_id),
-              selected.quality.latest_snapshot?.id)
-        ) && <div className="auth-error">质控已变化，请重新拟合，再按“下一谱线”确认结果。</div>}
+        {standardCurveView && activeSnapshot && !curveQcIsCurrent(activeSnapshot, qcId) && (
+          <p className="analysis-curve-message" role="status">
+            {fit ? '本线质控已变化，请按「下一谱线」确认新曲线。' : '本线质控已变化，请复核新的拟合结果。'}
+          </p>
+        )}
         {!standardCurveView && <div className="analysis-status-row">
           <div>
             <h2>{selected.name}</h2>
@@ -351,20 +390,6 @@ function AnalysisWorkspace({
             <p>
               {selected.method_name} v{selected.method_version} · <span title={selected.calculation_profile}>{calculationProfileLabel(selected.calculation_profile)}</span>
             </p>
-          </div>
-          <div className="analysis-actions">
-            {selected.status === 'running' && (
-              <button className="primary-button" onClick={() => void act('step')} disabled={busy || !canExecute}>
-                <StepForward size={15} />
-                推进一条谱线
-              </button>
-            )}
-            {canExecute && active.has(selected.status) && (
-              <button className="secondary-button danger" onClick={() => void act('cancel')}>
-                <X size={16} aria-hidden="true" />
-                取消
-              </button>
-            )}
           </div>
         </div>}
         {(selected.failure_code || selected.failure_message) && (
@@ -375,22 +400,6 @@ function AnalysisWorkspace({
               <span>{selected.failure_message}</span>
             </div>
           </div>
-        )}
-        {checkpoint && (
-          <AnalysisIntervention
-            checkpoint={checkpoint}
-            chart={chart}
-            minPoint={minPoint}
-            span={span}
-            maxValue={maxValue}
-            adjustedPosition={adjustedPosition}
-            setAdjustedPosition={setAdjustedPosition}
-            reason={reason}
-            setReason={setReason}
-            intervene={intervene}
-            busy={busy}
-            canIntervene={canIntervene}
-          />
         )}
         {currentView === 'raw' && (
           <div className="analysis-measurement-content">
@@ -411,6 +420,13 @@ function AnalysisWorkspace({
               () => api.recalculateAnalysisQuality(token, selected.id), '已完成重复性统计'
             )}>重新统计</button>}
           </div>
+        )}
+        {standardCurveView && initialFitKey && !fit && (
+          pendingInitialFit === initialFitKey
+            ? <p className="analysis-curve-message" role="status">正在生成初始标准曲线…</p>
+            : initialFitErrors[initialFitKey] && <p className="analysis-curve-message auth-error" role="alert">
+                无法生成初始曲线。{initialFitErrors[initialFitKey]}
+              </p>
         )}
         {currentView !== 'raw' && (
           <div className="analysis-review-content">
@@ -436,7 +452,7 @@ function AnalysisWorkspace({
                     adjustments={adjustments} busy={busy || Boolean(pendingReviewCount)}
                     canCurve={canCurve} curveAction={curveAction} />
                 }}
-                repeatability={pendingReviewCount
+                repeatability={pendingReviewCount || qcGroups.some(qcGroupReviewed)
                   ? { pending: pendingReviewCount, check: () => setCheckingLine(lineKey) } : undefined}
                 next={{ disabled: nextLineDisabled, action: () => void nextLine() }}
               />
@@ -465,8 +481,18 @@ function AnalysisWorkspace({
             <ListChecks size={16} aria-hidden="true" />选择谱图
           </button>
           <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="analysis" label="打开样品文件" disabled={!canExecute || busy || active.has(selected?.status ?? '')} onOpened={setup.openLegacy} />
-          <select aria-label="选择分析批次" value={selected?.id ?? ''} disabled={busy || active.has(selected?.status ?? '')} onChange={event => { const run = runs.find(item => item.id === Number(event.target.value)); if (run) void choose(run) }}>
-            <option value="">选择分析批次</option>{runs.map(run => <option key={run.id} value={run.id}>{run.name} · {statusLabels[run.status]}</option>)}
+          {!manager && canReview(selected) && <button type="button" className="secondary-button" disabled={busy} onClick={openReview}>
+            {selected?.status === 'completed' ? '显示结果' : '查看测量记录'}
+          </button>}
+          <select aria-label="选择分析批次" value={selected?.id ?? ''} disabled={busy || active.has(selected?.status ?? '')} onChange={event => {
+            if (event.target.value === 'earlier') return void loadEarlierRuns()
+            const run = runs.find(item => item.id === Number(event.target.value))
+            if (run) void choose(run)
+          }}>
+            <option value="">选择分析批次</option>{runs.map(run => <option key={run.id} value={run.id}>#{run.id} · {run.name} · {
+              selected?.id === run.id && active.has(run.status) ? (busy && !paused ? '分析中' : '测量已暂停') : statusLabels[run.status]
+            }</option>)}
+            {beforeRunId && <option value="earlier">加载更早批次…</option>}
           </select></div>
       </section>
       {!manager && runsFailure}
@@ -478,19 +504,21 @@ function AnalysisWorkspace({
         sampleNamesOptionsStatus={!options && optionsStatus} onRequestSampleNames={requestOptions}
         repeatDefaults={options?.method_versions.find(method => method.method_version_id === selected?.method_version_id)?.repeat_defaults}
         onSaveSampleNames={saveSampleNames} onShowRail={() => setRailCollapsed(false)}
-        onReview={canReview(selected) ? () => { changeView(selected?.status === 'completed' ? 'curve' : 'raw'); setManager('review') } : undefined}
-        busy={busy} paused={paused} railCollapsed={railCollapsed} followSample={options?.preferences?.look_band} onHideRail={() => setRailCollapsed(true)}
+        onReview={canReview(selected) ? openReview : undefined} reviewOpen={manager === 'review'}
+        busy={busy} switchingRun={switchingRun} paused={paused} railCollapsed={railCollapsed} followSample={options?.preferences?.look_band} onHideRail={() => setRailCollapsed(true)}
         onViewMerges={selected?.curves.merges.length ? () => setOutput('history') : undefined}
         onReport={canReport && currentMerge?.results.length ? () => setOutput('report') : undefined}
         onToast={onToast} onPrepare={setup.openPicker}
-        onStart={calibration => { if (checkpoint) { changeView('raw'); setManager('review') } else void act(selected?.status === 'draft' ? 'start' : 'step', calibration) }}
-        onPause={pause} onObservationReady={observationReady}
+        onStart={calibration => void act(selected?.status === 'draft' ? 'start' : 'step', calibration)}
+        canIntervene={canIntervene} adjustedPosition={adjustedPosition} onAdjust={setAdjustedPosition}
+        onPause={pause} onObservationReady={observationReady} readObservation={readObservation}
         onClose={async () => {
           const valid = ticket()
           if (selected && active.has(selected.status) && !await act('cancel')) return
           if (!valid()) return
           invalidate()
           setSelected(null)
+          setSwitchingRun(false)
           setManager(null)
           onCurrentRunChange?.(null)
           setPreview(null)
@@ -529,11 +557,7 @@ function AnalysisWorkspace({
           canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute}
           onClose={() => setCalculationRunId(null)}
           onDefaultsSaved={saveOutputDefaults}
-          onConfirm={() => {
-            setCalculationRunId(null)
-            changeView('curve')
-            setManager('review')
-          }}
+          onConfirm={() => { setCalculationRunId(null); openReview() }}
         />
       )}
       {preview && (

@@ -1,17 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircle2, FolderOpen, X } from 'lucide-react'
-import { request } from '../api/client'
+import { request, requestRaw } from '../api/client'
+import { readCmtOpen, type CmtPreview, type LegacyOpened } from '../api/cmtOpening'
 
-export type LegacyOpened = {
-  format: string; run_id: string; reused: boolean; source_sha256: string
-  method_ids: number[]; record_ids: number[]; task_ids?: number[]
-  records?: Array<{id: number; sample_name: string; sample_no: number; layout_json: string; ignition_json: string}>
-}
+export type { LegacyOpened } from '../api/cmtOpening'
 export type OpenPurpose = 'methods' | 'spectra' | 'analysis' | 'dispersion' | 'evaporation' | 'recalculate' | 'reports' | 'intensity' | 'edt-conversion' | 'full-time' | 'batch-methods' | 'batch-spectra' | 'batch-results'
 
 type OpenLegacyFileProps = {
   token: string; purpose: OpenPurpose; label?: string; disabled?: boolean; multiple?: boolean
   onOpened: (result: LegacyOpened, path: string) => void | Promise<void>; onBusyChange?: (busy: boolean) => void
+  onCmtPreview?: (preview: CmtPreview | null) => void
 }
 
 type OpenOptions = 'loading' | 'denied' | 'error' | string[]
@@ -28,7 +26,8 @@ export function OpenLegacyFile(props: OpenLegacyFileProps) {
 }
 
 function LegacyFileControl({ token, purpose, label = '打开文件', disabled = false, multiple = false,
-  onOpened, onBusyChange }: OpenLegacyFileProps) {
+  onOpened, onBusyChange, onCmtPreview }: OpenLegacyFileProps) {
+  const [progress, setProgress] = useState('')
   const [options, setOptions] = useState<OpenOptions>('loading')
   const [attempt, setAttempt] = useState(0)
   const [expanded, setExpanded] = useState(false)
@@ -74,15 +73,27 @@ function LegacyFileControl({ token, purpose, label = '打开文件', disabled = 
       setStatus('')
       for (const selected of paths) {
         if (current !== generation.current) return
-        const result = await request<LegacyOpened>('/api/v1/legacy-migration/open-file', {
-          method: 'POST', timeoutMs: 300000, headers: {Authorization: `Bearer ${token}`},
+        const stream = ((onCmtPreview && purpose === 'spectra') || purpose === 'analysis' || purpose === 'full-time') && /\.cmt$/i.test(selected)
+        const response = await requestRaw('/api/v1/legacy-migration/open-file', {
+          method: 'POST', timeoutMs: 300000,
+          headers: { Authorization: `Bearer ${token}`, ...(stream && { Accept: purpose === 'spectra' ? 'application/x-ndjson' : 'application/x-ndjson; profile=header' }) },
           body: JSON.stringify({path: selected, purpose})
         })
+        const result: LegacyOpened = stream ? await readCmtOpen(response, data => {
+          if (current !== generation.current) return
+          setExpanded(false)
+          onCmtPreview?.(data)
+        }, (name, band) => {
+          if (current !== generation.current) return
+          setExpanded(false)
+          setProgress(`已读到首条样品 ${name || '谱带 ' + band}，正在校验完整文件…`)
+        }) : await response.json()
         if (current !== generation.current) return
         try {
           const end = Math.max(selected.lastIndexOf('/'), selected.lastIndexOf('\\'))
           if (end >= 0) localStorage.setItem('geospectrum.last-open-directory', selected.slice(0, end + 1))
         } catch { /* optional browser preference */ }
+        setProgress('')
         saved++
         await onOpened(result, selected)
         completed++
@@ -90,11 +101,13 @@ function LegacyFileControl({ token, purpose, label = '打开文件', disabled = 
       }
       if (current === generation.current) { setExpanded(false); setPath('') }
     } catch (failure) {
+      if (current === generation.current) onCmtPreview?.(null)
       if (current === generation.current) setError(`${saved ? `已保存 ${saved} 个文件；后续处理未完成：` : ''}${typeof failure === 'string' ? failure : failure instanceof Error ? failure.message : '打开失败'}`)
     } finally {
       if (current === generation.current) {
         const finish = releaseBusy.current
         releaseBusy.current = null
+        setProgress('')
         setBusy(false)
         finish?.()
       }
@@ -130,6 +143,7 @@ function LegacyFileControl({ token, purpose, label = '打开文件', disabled = 
     </div>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     </div>}
-    {status && <small role="status" className="file-open-status" title={status}><CheckCircle2 size={14}/><span>{status}</span></small>}
+    {progress && <small role="status" className="legacy-open-panel file-open-progress" title={progress}>{progress}</small>}
+    {status && !progress && <small role="status" className="file-open-status" title={status}><CheckCircle2 size={14}/><span>{status}</span></small>}
   </div>
 }

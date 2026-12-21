@@ -152,7 +152,8 @@ export const workspacePages: Record<Page, PageRegistration> = {
   postprocessing: dataProcessing('postprocessing'),
   reports: dataProcessing('reports'),
   samples: {
-    render: ({ token, onToast, sampleEntryRequest }) => <SampleQueuePage token={token} onToast={onToast} entryRequest={sampleEntryRequest} />
+    render: ({ token, onToast, sampleEntryRequest, registerDirtyGuard }) =>
+      <SampleQueuePage token={token} onToast={onToast} entryRequest={sampleEntryRequest} registerDirtyGuard={registerDirtyGuard} />
   },
   acquisition: deviceDebug,
   'mercury-calibration': deviceDebug,

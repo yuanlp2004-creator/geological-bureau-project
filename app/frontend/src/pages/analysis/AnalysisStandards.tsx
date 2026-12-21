@@ -65,12 +65,13 @@ export function AnalysisStandards({
           </label>
           <button
             className="primary-button"
-            disabled={busy || !canCurve || !control || controlValue <= 0}
+            disabled={busy || !canCurve || !currentFit || !control || controlValue <= 0}
             onClick={() =>
               curveAction(
                 curveLine.line_id,
                 {
                   action: 'adapt_control',
+                  base_snapshot_id: snapshot?.id,
                   control_task_id: control?.acquisition_task_id,
                   control_sample_group_position: control?.sample_group_position,
                   control_value: controlValue,
@@ -84,13 +85,16 @@ export function AnalysisStandards({
           </button>
         </div>
         <p>
-          用当前曲线反算给定含量的信号，按管理样实测信号与该信号的倍率修正整组标准强度；保存后重新拟合、复核并发布。
+          {currentFit ? '按当前曲线适配整组标准强度，管理样回算通过后保存。保存后请重新拟合并复核发布。' : '请先拟合当前曲线，再进行管理样适配。'}
         </p>
       </>}
       {adaptation && (
         <p>
           已保存适配 #{adaptation.id}：{adaptation.snapshot.sample_name} · 倍率{' '}
           {adaptation.snapshot.factor.toFixed(6)}
+          {typeof adaptation.snapshot.verified_value === 'number' && <>
+            {' '}· 给定 {adaptation.snapshot.target_value} · 回算 {adaptation.snapshot.verified_value.toFixed(curveLine.decimal_places)} {curveLine.unit}
+          </>}
         </p>
       )}
       <h3>标准点原始强度与修正集</h3>

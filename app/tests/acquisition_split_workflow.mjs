@@ -202,6 +202,15 @@ async function delayedDispersionCoordinate(page) {
     assert.notEqual((await response.json()).point_index, 100)
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     assert.match(await readout.textContent(), target)
+    const added = page.waitForResponse(reply => post(endpoint + '/line-points')(reply.request()))
+    await button(host, '增加谱线').click()
+    const responseLine = await added
+    assert.equal(responseLine.status(), 201)
+    const line = await responseLine.json()
+    assert.equal(line.ccd_index, 0)
+    assert.equal(line.located_position, 100)
+    await host.locator(`tr[data-line-id="${line.id}"]`).getByText('101.00', { exact: true }).waitFor()
+    await host.locator(`[data-marker-key="${line.id}-located"][data-marker-position="101"]`).waitFor({ state: 'attached' })
   } finally {
     release()
     await page.unroute(pattern, delayed)

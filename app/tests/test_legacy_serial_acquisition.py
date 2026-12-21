@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import struct
 import sys
 import threading
@@ -13,13 +14,14 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.db import Database
+from backend.db import Database, utc_now
 from backend.config import AppConfig
 from backend.modules.devices import DeviceError, DeviceService, SerialAcqAdapter, validate_profile
 from backend.modules.devices import serial_acq
 from backend.modules.acquisition import AcquisitionService, AcquisitionError
 from backend.modules.dispersion import DispersionService, DispersionError
 from backend.runtime import Runtime
+from tests.test_sample_turn_integration import seed as seed_sample_method
 
 
 def transfer(value: int) -> bytes:
@@ -293,6 +295,10 @@ def test_real_sample_and_evaporation_save_without_ui_polling_and_without_seed_ch
         assert row["severity"] == "info" and details["channel"] == "communication"
         assert details["task_id"] == task["id"] and details["transport"] == "serial"
         assert details["byte_length"] == 24579
+        assert details["receive"]["headers"] == [0, 0, 0]
+        assert details["receive"]["chunks"] > 1 and details["receive"]["empty_reads"] == 0
+        assert details["receive"]["first_read_ms"] <= details["receive"]["duration_ms"]
+        assert len(details["receive"]["sha256"]) == 64 and "communication" not in details
         assert details["receive_start_ms"] <= details["receive_end_ms"] <= details["stored_ms"]
         assert "ccds" not in details and "points" not in details
     assert "信号收到" in rows[1]["message"] and "第 2 次" in rows[1]["message"]
@@ -434,7 +440,7 @@ def test_short_frame_publishes_failure_after_serial_cleanup(database, wire_facto
             allow_close.set()
         wait_for(lambda: service.get_task(task_id)["status"] == "failed")
         assert wire.closed
-        assert wire.buffer_requests == ([(64 * 1024, 4096)] if kind == "dispersion" else [])
+        assert wire.buffer_requests == ([(64 * 1024, 4096)] if kind in {"dispersion", "sample"} else [])
         assert len(service.frames(task_id)) == 1
         stop = service.stop_task if kind == "dispersion" else service.stop
         if stop_confirmed:
@@ -495,6 +501,297 @@ def test_short_frame_publishes_failure_after_serial_cleanup(database, wire_facto
     assert details["receive_start_ms"] <= details["receive_end_ms"]
 
 
+@pytest.mark.parametrize("late_tail", [True, False], ids=["delayed", "missing"])
+def test_sample_transfer_19_completes_schedule_without_restarting(database, wire_factory, late_tail):
+    # The field report shows 23,250 of 24,579 bytes at cycle 19 of 20.
+    # The instrument receives the dark period after the penultimate burn.
+    # A real late frame must take precedence over the 119 that interpolation would give.
+    payload = transfer(999)
+
+    class SampleWire(Wire):
+        empty_at = None
+
+        def read(self, count):
+            if not self.payload and self.empty_at is None:
+                self.empty_at = time.monotonic()
+            if late_tail and self.empty_at and not self.payload and len(self.writes) == 1:
+                if time.monotonic() - self.empty_at >= 1.15:
+                    self.payload.extend(payload[23250:])
+            return super().read(count)
+
+        def write(self, data):
+            if data == b"\x08":
+                self.payload.extend(transfer(120) + transfer(65000) + transfer(10))
+            return super().write(data)
+
+    wire = SampleWire([*(transfer(101 + i) for i in range(18)), payload[:23250]])
+    wire_factory[0].append(wire)
+    profile = serial_profile(database)
+    runtime = Runtime(AppConfig(data_dir=database.path.parent), database=database)
+    service = runtime.acquisition_service()
+    task_id = service.create_task(dict(name="tail", task_kind="sample", device_profile_id=profile["id"],
+        ccd_indices=[0], burn_frame_count=20, dark_frame_count=1, pre_excitation_seconds=0,
+        sampling_period_seconds=2, burn_cycle_seconds=2, dark_cycle_seconds=2,
+        anomaly_policy="stop", retry_limit=1))["id"]
+    try:
+        service.start(task_id)
+        wait_for(lambda: service.get_task(task_id)["status"] in {"completed", "failed", "stopped"}, timeout=10)
+        result = service.get_task(task_id)
+        frames = service.frames(task_id, evidence=True, include_points=True)
+        assert wire.closed and runtime.active_serial_captures() == []
+        assert wire_factory[1] == [wire]
+        assert wire.writes == [bytes.fromhex("f0000816f0"), b"\x08", b"\x00"]
+        assert len(frames) == 21
+        assert [(r["phase"], r["frame_index"], r["points"][0]) for r in frames[19:]] == [
+            ("burn", 19, 120), ("dark", 0, 10)]
+        assert result["monitoring"]["state"]["retry_count"] == 0
+    finally:
+        runtime.messages.close()
+    stages = {row["details"]["event_type"]: row for row in stage_logs(runtime)}
+    assert "measurement_ended" in stages and "stop_waiting" not in stages and "communication_fault" not in stages
+    warning = stages["frame_tail_received" if late_tail else "frame_gap"]
+    assert warning["severity"] == "warning" and "第 19 次" in warning["message"] and "23250" in warning["message"]
+    assert result["status"] == "completed" and result["completed_repeats"] == 1
+    sample_id = result["samples"][0]["id"]
+    expected = ((sum(range(101, 121)) + (880 if late_tail else 0)) / 20 - 10) / 2
+    assert service.band(sample_id, include_points=True)[0]["mean_points"] == [expected] * 2048
+    if late_tail:
+        assert frames[18]["points"] == [999] * 2048 and frames[18]["raw_transfer_sha256"] == hashlib.sha256(payload).hexdigest()
+        assert "补偿" not in result["last_message"]
+        assert len(transfer_logs(runtime)) == 21
+    else:
+        assert "燃烧第 19 帧" in result["last_message"] and "补偿" in result["last_message"]
+        assert [r["accepted"] for r in frames] == [1] * 18 + [0, 1, 1]
+        assert frames[18]["damaged"] and frames[18]["points_count"] == 0 and "points" not in frames[18]
+        assert frames[18]["raw_byte_length"] == 23250
+        assert frames[18]["raw_transfer_sha256"] == hashlib.sha256(payload[:23250]).hexdigest()
+        derived = service.frames(task_id, include_points=True)[18]
+        assert derived['compensated'] and derived['points'] == [119] * 2048
+        assert [row["decision"] for row in result["monitoring"]["decisions"]] == ["warn", "correct", "accept"]
+        assert len(transfer_logs(runtime)) == 20
+
+
+@pytest.mark.parametrize("missing,actual", [(42, 24537), (47, 24532), (1329, 23250)])
+def test_default_sample_short_burn_publishes_verified_compensation(tmp_path, wire_factory, missing, actual):
+    database, method = seed_sample_method(tmp_path, multiple=False)
+    with database.write() as db:
+        payload = json.loads(db.execute("SELECT payload_json FROM method_versions WHERE method_id=? AND version=2",
+                                        (method,)).fetchone()[0])
+        conditions = payload["conditions"]
+        conditions.update(sampling_period_seconds=1, frame_count=3)
+        conditions["angle_exposures"][0]["end_frame"] = 3
+        db.execute("INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at)"
+                   " VALUES (?,3,'published',?,'[]',?)", (method, json.dumps(payload), utc_now()))
+
+    # After the penultimate burn the device receives the dark period command.
+    # Release the remaining data only then, so it cannot complete the truncated transfer.
+    class SecondBurnGapWire(Wire):
+        def write(self, data):
+            if data == b"\x04":
+                self.payload.extend(transfer(104) + transfer(65000) + transfer(10))
+            return super().write(data)
+
+    truncated = transfer(50000)[:-missing]
+    wire = SecondBurnGapWire([transfer(101), truncated])
+    wire_factory[0].append(wire)
+    profile = serial_profile(database)
+    runtime = Runtime(AppConfig(data_dir=database.path.parent), database=database)
+    service = runtime.acquisition_service()
+    try:
+        task = service.create_task(dict(name=f"第2帧缺{missing}字节", task_kind="sample", device_profile_id=profile["id"],
+            method_id=method, method_version=3, repeat_count=1))
+        assert (task["monitoring"]["anomaly_policy"], task["monitoring"]["retry_limit"]) == ("warn", 0)
+        service.start(task["id"])
+        wait_for(lambda: service.get_task(task["id"])["status"] in {"completed", "failed", "stopped"}, timeout=10)
+        result = service.get_task(task["id"])
+        assert wire.closed and not wire.payload and runtime.active_serial_captures() == []
+        assert wire_factory[1] == [wire] and wire.writes == [bytes.fromhex("f0000405f0"), b"\x04", b"\x00"]
+        assert result["status"] == "completed" and result["failure_code"] is None
+        assert "燃烧第 2 帧" in result["last_message"]
+        assert result["completed_repeats"] == 1 and result["result_sha256"]
+        assert result["samples"][0]["bands"] and len(service.frames(task["id"])) == 4
+        sample_id = result["samples"][0]["id"]
+        notice = result["samples"][0]["compensation_notice"]
+        with database.read() as db:
+            choices = {row["id"]: row.get("compensation_notice") for row in service.analysis_sample_options(db)}
+            assert choices[sample_id] == notice and all(not note for key, note in choices.items() if key != sample_id)
+            assert service.analysis_sample_inputs(db, [sample_id])[sample_id]["completed_and_finalized"]
+        from backend.modules.spectrum_viewer import SpectrumViewerService
+        listed = SpectrumViewerService(database).list(kind='sample')
+        assert [r["id"] for r in listed if r.get("compensation_notice")] == [f"sample:{sample_id}"]
+        viewed = SpectrumViewerService(database).get(f"sample:{sample_id}", detail='frame', frame=1)
+        assert viewed['compensation_notice'] == notice
+        assert '逐点平均补偿' in viewed['compensation_notice']
+        assert [p['value'] for p in viewed['frame_detail']['ccd']['points']] == [102] * 2048
+        snapshot = service.spectrum_snapshot(sample_id, include_frames=True)
+        assert snapshot['bands'][0]['mean_points'][0] == pytest.approx((101 + 102 + 104) / 3 - 10)
+        assert snapshot['frames'][1]['compensated']
+        assert result["monitoring"]["state"]["retry_count"] == 0
+        decisions = result["monitoring"]["decisions"]
+        assert [d["decision"] for d in decisions] == ["warn", "correct", "accept"]
+        assert decisions[1]['observed']['source_indices'] == [0, 2]
+        assert decisions[1]['observed']['point_hashes']['0']['derived'] == snapshot['frames'][1]['points_sha256']
+        frames = service.frames(task["id"], evidence=True, include_points=True)
+        assert len(frames) == 4 and all(row["attempt"] == 0 for row in frames)
+        assert [row["accepted"] for row in frames] == [1, 0, 1, 1]
+        assert [(r["phase"], r["frame_index"], r["points"][0]) for r in frames if not r["damaged"]] == [
+            ("burn", 0, 101), ("burn", 2, 104), ("dark", 0, 10)]
+        gap = frames[1]
+        assert gap["damaged"] and gap["points_count"] == 0 and "points" not in gap
+        assert gap["raw_byte_length"] == actual and gap["raw_transfer_sha256"] == hashlib.sha256(truncated).hexdigest()
+    finally:
+        runtime.messages.close()
+    stages = {row["details"]["event_type"]: row for row in stage_logs(runtime)}
+    assert "measurement_ended" in stages and "stop_waiting" not in stages and "communication_fault" not in stages
+    warning = stages["frame_gap"]
+    assert warning["severity"] == "warning" and "第 2 次" in warning["message"]
+    assert f"应收 24579 字节，实收 {actual} 字节" in warning["message"]
+    assert len(transfer_logs(runtime)) == 3
+
+
+def test_sample_short_dark_preserves_later_dark(database, wire_factory):
+    profile = serial_profile(database)
+    service = AcquisitionService(database)
+    wire = Wire([transfer(100), transfer(65000), transfer(9)[:23250]], stop_replies=[transfer(10)])
+    wire_factory[0].append(wire)
+    task_id = service.create_task(dict(name="dark tail", device_profile_id=profile["id"], ccd_indices=[0],
+        burn_frame_count=1, dark_frame_count=2, pre_excitation_seconds=0))["id"]
+    service.start(task_id)
+    wait_for(lambda: service.get_task(task_id)["status"] == "completed")
+    frames = service.frames(task_id, phase="dark", include_points=True)
+    assert wire.closed and len(frames) == 2 and frames[0]["compensated"]
+    assert frames[0]["points"] == frames[1]["points"] == [10] * 2048
+    assert service.frames(task_id, phase="dark", evidence=True)[0]['damaged']
+    sample_id = service.get_task(task_id)["samples"][0]["id"]
+    assert service.band(sample_id, include_points=True)[0]['mean_points'] == [90] * 2048
+    assert wire.writes == [bytes.fromhex("f0000404f0"), b"\x04", b"\x00"]
+
+
+def test_short_first_frame_full_interval_repeats_are_independent(database, wire_factory):
+    service = AcquisitionService(database)
+    queue = service.sample_queues.create('补偿', [{'pre_name': 'A001', 'repeats': 2}], None)
+    task_id = service.create_task(dict(name='短收重复', task_kind='sample', device_profile_id=serial_profile(database)['id'],
+        queue_id=queue['id'], queue_item_id=queue['items'][0]['id'], storage_mode='full_interval',
+        ccd_indices=[0, 1], burn_frame_count=2, dark_frame_count=0, pre_excitation_seconds=0))['id']
+    for repeat, value in enumerate((60000, 61000)):
+        # With two burns and no dark, the second burn is the independent final transfer.
+        payload = (b'\x00' + struct.pack('<4096H', *([value, value + 1] * 2048))) * 3
+        wire = Wire([transfer(23)[:-47]], stop_replies=[payload])
+        wire_factory[0].append(wire)
+        service.start(task_id)
+        wait_for(lambda: service.get_task(task_id)['status'] in {'between_repeats', 'completed', 'failed'})
+        result = service.get_task(task_id)
+        assert result['status'] == ('between_repeats' if repeat == 0 else 'completed'), result['last_message']
+        assert result['completed_repeats'] == repeat + 1 and wire.closed
+        assert len(wire.writes) == 2 and wire.writes[-1] == b'\x00'
+        sample_id = result['samples'][repeat]['id']
+        snapshot = service.spectrum_snapshot(sample_id, include_frames=True)
+        assert '第 2 帧复制补偿' in snapshot['sample']['compensation_notice']
+        assert len(snapshot['bands']) == 2
+        for band in snapshot['bands']:
+            rows = [r for r in snapshot['frames'] if r['ccd_index'] == band['ccd_index']]
+            assert rows[0]['compensated'] and rows[0]['points'] == rows[1]['points'] == band['mean_points']
+            assert band['storage_mode'] == 'full_interval'
+            assert band['burn_sha256'] == hashlib.sha256(struct.pack('<4096H', *(rows[1]['points'] * 2))).hexdigest()
+        assert {b['mean_points'][0] for b in snapshot['bands']} == {value, value + 1}
+        assert bool(service.sample_queues.get(queue['id'])['items'][0]['spectrum_hash']) is bool(repeat)
+    assert len(wire_factory[1]) == 2
+
+
+@pytest.mark.parametrize('failure', ['burn_and_dark', 'single_burn', 'short_final'])
+def test_unrecoverable_gap_preserves_raw_evidence_without_publish_or_retry(database, wire_factory, failure):
+    class GapWire(Wire):
+        def write(self, data):
+            if data == b'\x04' and failure == 'burn_and_dark':
+                self.payload.extend(transfer(103) + transfer(65000) + transfer(15)[:-47])
+            return super().write(data)
+
+    darks = {'burn_and_dark': 2, 'single_burn': 1, 'short_final': 0}[failure]
+    first = transfer(9)[:-42]
+    reply = transfer(12)[:-47] if failure == 'short_final' else transfer(12)
+    wire = GapWire([first], stop_replies=[reply])
+    wire_factory[0].append(wire)
+    service = AcquisitionService(database)
+    task_id = service.create_task(dict(name=failure, task_kind='sample', device_profile_id=serial_profile(database)['id'],
+        ccd_indices=[0], burn_frame_count=1 if failure == 'single_burn' else 2, dark_frame_count=darks,
+        pre_excitation_seconds=0, anomaly_policy='stop', retry_limit=1))['id']
+    service.start(task_id)
+    wait_for(lambda: service.get_task(task_id)['status'] in {'failed', 'stopped', 'completed'}, timeout=12)
+    result = service.get_task(task_id)
+    assert result['status'] == 'failed' and result['completed_repeats'] == 0
+    assert not result['samples'][0]['bands'] and not service.frames(task_id)
+    assert len(wire_factory[1]) == 1 and sum(data.startswith(b'\xf0') for data in wire.writes) == 1
+    assert wire.writes.count(b'\x00') == 1 and wire.closed
+    assert not any(d['decision'] in {'correct', 'retry', 'accept'} for d in result['monitoring']['decisions'])
+    evidence = service.frames(task_id, evidence=True, include_points=True)
+    assert evidence[0]['damaged'] and evidence[0]['raw_transfer_sha256'] == hashlib.sha256(first).hexdigest()
+    assert all(not r['accepted'] for r in evidence)
+    if failure == 'burn_and_dark':
+        assert [(r['phase'], r['frame_index']) for r in evidence if r['damaged']] == [('burn', 0), ('dark', 0)]
+    sample_id = result['samples'][0]['id']
+    with database.read() as db:
+        assert sample_id not in {row['id'] for row in service.analysis_sample_options(db)}
+        assert not service.analysis_sample_inputs(db, [sample_id])[sample_id]['completed_and_finalized']
+    with pytest.raises(AcquisitionError, match='已完成采集样品不存在'):
+        service.spectrum_snapshot(sample_id)
+
+
+def test_stop_with_pending_gap_cannot_publish_or_shift_observation(database, wire_factory, monkeypatch):
+    service = AcquisitionService(database)
+    task_id = service.create_task(dict(name='manual stop', task_kind='sample', device_profile_id=serial_profile(database)['id'],
+        ccd_indices=[0], burn_frame_count=4, dark_frame_count=0, pre_excitation_seconds=0))['id']
+    wire = Wire([transfer(101), transfer(900)[:-47]], stop_replies=[transfer(0)])
+    wire_factory[0].append(wire)
+    monkeypatch.setattr(SerialAcqAdapter, '_wait_until',
+                        lambda self, deadline: not self._missing_tail or not self._cancel.wait(5))
+    service.start(task_id)
+    wait_for(lambda: service.get_task(task_id)['burn_frames_captured'] == 2)
+    with database.read() as db:
+        assert service.measurement_frames(db, task_id, 0, 0, include_points=True)[0] == []
+    result = service.stop(task_id)
+    assert result['status'] == 'stopped' and not result['samples'][0]['bands']
+    evidence = service.frames(task_id, evidence=True)
+    assert len(evidence) == 2 and evidence[1]['damaged'] and evidence[1]['raw_byte_length'] == 24532
+    assert wire.closed and wire.writes.count(b'\x00') == 1
+
+
+def test_compensation_requires_every_point_of_neighbour(database, wire_factory, monkeypatch):
+    service = AcquisitionService(database)
+    task_id = service.create_task(dict(name='bad neighbour', task_kind='sample', device_profile_id=serial_profile(database)['id'],
+        ccd_indices=[0], burn_frame_count=2, dark_frame_count=0, pre_excitation_seconds=0))['id']
+    wire = Wire([transfer(12)[:-47]], stop_replies=[transfer(100)])
+    wire_factory[0].append(wire)
+    parse = SerialAcqAdapter._parse
+    def truncated(self, payload):
+        result = parse(self, payload)
+        result['ccds'][0]['points'].pop()
+        return result
+    monkeypatch.setattr(SerialAcqAdapter, '_parse', truncated)
+    service.start(task_id)
+    wait_for(lambda: service.get_task(task_id)['status'] in {'completed', 'failed'})
+    failed = service.get_task(task_id)
+    assert failed['failure_code'] == 'sample_frame_gap' and not failed['samples'][0]['bands']
+    frames = service.frames(task_id, evidence=True)
+    assert frames[0]['damaged'] and frames[1]['points_count'] == 2047
+    assert [d['decision'] for d in failed['monitoring']['decisions']] == ['warn']
+
+
+def test_sample_final_short_transfer_cannot_confirm_stop(wire_factory):
+    wire = Wire([transfer(100), transfer(101)[:23250]])
+    adapter = connected(wire_factory, wire)
+    adapter.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=2, dark_seconds=0,
+                            dark_count=0, correlation_id="short-final", sample_capture=True)
+    adapter.begin_capture()
+    with pytest.raises(DeviceError) as error:
+        adapter.wait_for_capture_end()
+    assert error.value.code == "serial_frame_incomplete" and error.value.details["actual"] == 23250
+    assert not adapter.diagnostics()["stop_confirmed"]
+    with pytest.raises(DeviceError) as stop:
+        adapter.disconnect(correlation_id="short-final")
+    assert stop.value.code == "serial_stop_unconfirmed" and wire.closed
+    assert wire.writes == [bytes.fromhex("f0000403f0"), b"\x00"]
+
+
 def test_serial_finalization_failure_after_disconnect_preserves_frame(database, wire_factory, monkeypatch):
     profile = serial_profile(database)
     service = AcquisitionService(database)
@@ -514,6 +811,66 @@ def test_serial_finalization_failure_after_disconnect_preserves_frame(database, 
     assert failed["failure_message"] == "cannot publish spectrum"
     assert not failed["samples"][0]["bands"] and failed["result_sha256"] is None
     assert service.frames(task["id"], include_points=True)[0]["points"][0] == 345
+
+
+def test_start_at_serial_repeat_commit_waits_only_for_the_monitor(database, wire_factory, monkeypatch):
+    service = AcquisitionService(database)
+    wires = [Wire([transfer(500)]), Wire([transfer(600)])]
+    wire_factory[0].extend(wires)
+    task_id = service.create_task(dict(name="handoff", device_profile_id=serial_profile(database)["id"],
+        ccd_indices=[0], repeat_count=2, burn_frame_count=1, dark_frame_count=0, pre_excitation_seconds=0))["id"]
+    published, release = threading.Event(), threading.Event()
+    read_task, context = service.repository._task_dict, service.repository._context
+    caller = threading.current_thread()
+
+    def hold_result(*args, **kwargs):
+        result = read_task(*args, **kwargs)
+        if threading.current_thread() is not caller and result["status"] == "between_repeats":
+            published.set()
+            assert release.wait(6)
+        return result
+
+    def on_start(*args, **kwargs):
+        snapshot = context(*args, **kwargs)
+        if threading.current_thread() is caller and published.is_set() and not release.is_set():
+            assert snapshot[0]["status"] == "between_repeats" and wires[0].closed
+            assert service._task_locks[task_id].locked() and len(wire_factory[1]) == 1
+            release.set()
+        return snapshot
+
+    monkeypatch.setattr(service.repository, "_task_dict", hold_result)
+    monkeypatch.setattr(service.repository, "_context", on_start)
+    try:
+        service.start(task_id)
+        assert published.wait(6)
+        service.start(task_id)
+        assert release.is_set()
+    finally:
+        release.set()
+    wait_for(lambda: service.get_task(task_id)["status"] == "completed")
+    assert len(wire_factory[1]) == 2 and all(w.closed for w in wires)
+    assert service.get_task(task_id)["completed_repeats"] == 2
+
+
+def test_start_cannot_queue_behind_user_control_or_a_changed_repeat(database, monkeypatch):
+    service = AcquisitionService(database)
+    task_id = service.create_task(dict(name="guard", repeat_count=3))["id"]
+    with service._control_scope(task_id), pytest.raises(AcquisitionError, match="正在执行"):
+        service.start(task_id)
+    monitor = service._control_scope(task_id, serial_step=True)
+    monitor.__enter__()
+    indices = iter((1, 2))
+
+    def next_state(*args):
+        index = next(indices)
+        if index == 1:
+            monitor.__exit__(None, None, None)
+        return {"status": "between_repeats", "current_repeat_index": index}, None, None
+
+    monkeypatch.setattr(service.repository, "_context", next_state)
+    with pytest.raises(AcquisitionError, match="轮次已变化"):
+        service.start(task_id)
+    assert not service._task_locks[task_id].locked() and not service._adapters
 
 
 def test_real_repeat_waits_for_manual_start_and_preheat_creates_no_band(database, wire_factory):

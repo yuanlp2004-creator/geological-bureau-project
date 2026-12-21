@@ -1,16 +1,17 @@
-import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useContext, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Database, RefreshCw } from 'lucide-react'
 import { api, type PostProcessingRun } from '../../api'
 import { SectionHeading } from '../../components/SectionHeading'
 import { PageFileActions } from '../../components/PageFileActions'
 import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { ConfirmationContext } from '../../components/ActionConfirmation'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { useWorkbenchVisit, type WorkbenchIdentity } from '../../stores/workbenchStore'
 import { recalculationIsDirty, type RegisterDirtyGuard } from '../../layout/navigationGuard'
 import { StandardCurveWorkspace, standardCurveLineLabel } from '../analysis/StandardCurveWorkspace'
 import { pdtConfirmation } from './pdtConfirmation'
 import { RecalculationSettings } from './RecalculationSettings'
-import { availableSnapshots, changeSelection, curvesByLine, initialSelection } from './recalculationSelection'
+import { availableSnapshots, changeSelection, curvesByLine, initialSelection, pdtStatus, selectPdt, unloadedChoices, type SelectionChange } from './recalculationSelection'
 import { useRecalculationCatalog, type Restored } from './useRecalculationCatalog'
 import { useRecalculationCurves } from './useRecalculationCurves'
 import { MatrixExport, RecentRecalculations, type MatrixTarget } from './RecalculationOutput'
@@ -60,6 +61,7 @@ export function PostProcessingPage({
   const setupButton = useRef<HTMLButtonElement>(null)
   const wasSetupOpen = useRef(false)
   const recalculateFeedback = useFormFeedback()
+  const confirm = useContext(ConfirmationContext)
 
   const initialize = useCallback((saved: Restored | null, defaultMethod?: number) => {
     if (!saved) {
@@ -74,7 +76,7 @@ export function PostProcessingPage({
     setTarget(current => ({ ...current, format, filename }))
     setSetupOpen(setupOpen)
   }, [])
-  const { ready, options, runs, refresh } = useRecalculationCatalog({ visit, active, token, onToast, onInitialize: initialize })
+  const { ready, options, runs, refresh, pagination } = useRecalculationCatalog({ visit, active, token, onToast, onInitialize: initialize })
 
   useLayoutEffect(() => {
     if (!setupOpen && wasSetupOpen.current) setupButton.current?.focus()
@@ -86,6 +88,21 @@ export function PostProcessingPage({
   const allowOlderMethod = confirmationRecords.length > 0 && confirmedSelection === selectionKey
   useLayoutEffect(() => { setConfirmedSelection(undefined) }, [selectionKey, visit])
   const availableCurves = useMemo(() => availableSnapshots(options, selection), [options, selection])
+  const pdt = pdtStatus(options, selection)
+  const unloaded = unloadedChoices(options, selection)
+  const missingChoices = unloaded.sources.length > 0 || unloaded.curves.length > 0
+  const focusResult = Number(selectedSources.find(id => id.startsWith('result:'))?.split(':')[1]) || undefined
+  const selectedMethod = options.methods.find(method => method.method_version_id === methodVersionId)
+  const configure = (action: SelectionChange) => {
+    if (action.type === 'sources' || action.type === 'profile' || action.type === 'method') {
+      const next = changeSelection(selection, action)
+      setViewedId(undefined)
+      change({ type: 'restore', selection: selectPdt(options, next, action.type === 'sources') })
+    } else change(action)
+  }
+  const emptyMessage = pdt.issue || (pdt.pdtOnly
+    ? '未找到可用曲线，请核对方法中已保存的标准点强度或在样品分析中拟合曲线'
+    : '请选择有可用曲线的目标方法和计算模式')
   const byLine = curvesByLine(availableCurves)
   const viewedCurve = availableCurves.find((curve) => curve.id === viewedId)
     ?? availableCurves.find((curve) => selectedCurves.includes(curve.id)) ?? availableCurves[0]
@@ -94,7 +111,7 @@ export function PostProcessingPage({
     setViewedId(curve.id)
     change({ type: 'curve', curve, available: availableCurves })
   }
-  const { details, draft, drafts, draftPending, workspace, curveError, fitting, fitDraft, adjustDraft, restoreDraft } =
+  const { details, draft, drafts, draftPending, workspace, curveError, fitting, fitDraft, adjustDraft, restoreDraft, clearDrafts } =
     useRecalculationCurves({ active, token, selection, curveId, editable: canExecute && !working, onToast })
   const busy = working || fitting
 
@@ -118,7 +135,7 @@ export function PostProcessingPage({
   useLayoutEffect(() => () => { pendingBatch.current = null }, [active, visit])
 
   const recalculate = async () => {
-    if (busy || !canExecute) return
+    if (busy || !canExecute || missingChoices || pdt.issue) return
     const missing = [!selectedSources.length && 'source_record_ids', !methodVersionId && 'method_version_id',
       !selectedCurves.length && 'curve_snapshot_ids'].filter((value): value is string => typeof value === 'string')
     if (missing.length) {
@@ -149,8 +166,8 @@ export function PostProcessingPage({
       if (batch.status === 'completed') {
         changeTarget({ exportBatch: `recalc:${batch.id}` })
       }
-      onToast(batch.status === 'completed' ? '重算已完成，导出来源已选中本批次' : '重算已阻断，请查看批次诊断')
-      await refresh()
+      onToast(batch.status === 'completed' ? '重算已完成' : '重算已阻断，请查看批次诊断')
+      await refresh(undefined, true)
     } catch (error) {
       if (request !== pendingBatch.current) return
       recalculateFeedback.report(error, '重算失败', {
@@ -165,21 +182,34 @@ export function PostProcessingPage({
   const [recalculateActionsTarget, setRecalculateActionsTarget] = useState<HTMLDivElement | null>(null)
   const refreshActions = <PageFileActions target={view === 'recalculate' ? recalculateActionsTarget : actionsTarget} hidden={!active}>
     <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="recalculate" label="打开强度文件" disabled={busy || !ready} onOpened={async result => {
-      if (!await refresh()) return
-      change({ type: 'opened', ids: result.record_ids.map(id => `result:${id}`) })
+      if (dirty && !await confirm?.({ title: '切换强度文件', message: '当前重算曲线有未提交的草稿，切换文件将放弃这些调整。', confirmLabel: '放弃并切换' })) return
+      const catalog = await refresh(result.record_ids[0])
+      if (!catalog) return
+      clearDrafts()
+      const next = changeSelection(initialSelection, { type: 'opened', ids: result.record_ids.map(id => `result:${id}`) })
+      const opened = selectPdt(catalog, next, true)
+      change({ type: 'restore', selection: opened })
+      if (pdtStatus(catalog, opened).issue || !opened.selectedCurves.length) setSetupOpen(true)
+      setViewedId(undefined)
+      setConfirmedSelection(undefined)
+      recalculateFeedback.clear()
       setSourceQuery('')
     }}/>
 
     <span className="postprocessing-count-pill"><Database size={14}/>{options.sources.length} 条源记录</span>
-    <button className="secondary-button" disabled={busy} onClick={() => void refresh()}><RefreshCw size={15}/>刷新数据</button>
+    <button className="secondary-button" disabled={busy} onClick={() => void refresh(focusResult)}><RefreshCw size={15}/>刷新数据</button>
   </PageFileActions>
   const executeButton = <button type="button" className="primary-button postprocessing-recalculate-button"
-    disabled={!canExecute || !selectedSources.length || !selectedCurves.length || busy || draftPending}
+    disabled={!canExecute || !selectedSources.length || !selectedCurves.length || busy || draftPending
+      || missingChoices || !!pdt.issue || (confirmationRecords.length > 0 && !allowOlderMethod)}
     onClick={() => void recalculate()}>执行精确重算</button>
   const samplePreview = (lastBatch?.result?.sources ?? []).flatMap((source) => (source.lines ?? [])
     .filter((line) => line.curve_snapshot_id === curveId)
-    .map((line) => ({ sample_name: line.sample_name, calculated_value: line.calculated_value, intensity: line.quantitative_signal })))
-  const nextCurve = viewedCurve && [...byLine.values()][[...byLine.keys()].indexOf(viewedCurve.line_id) + 1]
+    .map((line) => ({ ...line, intensity: line.quantitative_signal,
+      sample_name: line.repeat_index == null ? line.sample_name : `${line.sample_name} [${line.repeat_index}]` })))
+  const orderedLines = [...byLine.values()]
+  if (pdt.pdtOnly) orderedLines.reverse()
+  const nextCurve = viewedCurve && orderedLines[orderedLines.findIndex(line => line.line_id === viewedCurve.line_id) + 1]
   return (
     <div
       className="page-content postprocessing-page refined-page remaining-page"
@@ -200,6 +230,17 @@ export function PostProcessingPage({
             <div ref={setRecalculateActionsTarget} className="page-file-actions-slot" />
           </div>
           {!setupOpen && <FormFeedback feedback={recalculateFeedback} />}
+          {view === 'recalculate' && ready && missingChoices && !setupOpen &&
+            <div role="status">部分已选记录或曲线未加载，请在重算设置中加载更早的数据或取消对应选择。</div>}
+          {view === 'recalculate' && pdt.pdtOnly && selectedMethod && !pdt.issue && <div className="recalculation-pdt-info">
+            <strong>{selectedMethod.name} · v{selectedMethod.version}</strong>
+            <span>旧版兼容</span>
+            {confirmationRecords.length > 0 && <label className="checkbox-row">
+              <input type="checkbox" disabled={busy} checked={allowOlderMethod}
+                onChange={event => setConfirmedSelection(event.target.checked ? selectionKey : undefined)} />
+              {confirmationRecords.join('、')}，已核对方法修改，允许重算
+            </label>}
+          </div>}
 
           {view === 'recalculate' && <div className="recalculation-curve-surface">
             {details && workspace && viewedCurve ? <StandardCurveWorkspace key={viewedCurve.id} line={details} workspace={workspace}
@@ -208,12 +249,13 @@ export function PostProcessingPage({
               canEdit={canExecute && !busy} adjust={adjustDraft} fit={() => void fitDraft(viewedCurve.id, workspace)}
               samplePreview={samplePreview}
               status={lastBatch?.status === 'completed' ? '重算已完成，请查看数据预览'
-                : lastBatch?.status === 'blocked' ? '重算已阻断，请查看批次诊断' : draft ? '本次重算草稿已拟合' : `曲线快照 #${viewedCurve.id}`}
+                : lastBatch?.status === 'blocked' ? lastBatch.result?.blocked?.[0]?.message || '重算已阻断，请查看批次诊断'
+                : draft ? '本次重算草稿已拟合' : viewedCurve.curve_source === 'method_standards' ? '按方法标准点拟合' : `曲线快照 #${viewedCurve.id}`}
               toolbar={<>
                 <button type="button" disabled={busy || !nextCurve} onClick={() => nextCurve && setViewedId(nextCurve.id)}>下一谱线</button>
                 <select aria-label="重算谱线和曲线版本" disabled={busy} value={viewedCurve.id} onChange={(event) => setViewedId(Number(event.target.value))}>
                   {availableCurves.map((curve) => <option key={curve.id} value={curve.id}>
-                    {curve.element && curve.wavelength_nm != null ? standardCurveLineLabel({element: curve.element, wavelength_nm: curve.wavelength_nm}) : curve.line_id} · #{curve.id}
+                    {curve.element && curve.wavelength_nm != null ? standardCurveLineLabel({element: curve.element, wavelength_nm: curve.wavelength_nm}) : curve.line_id} · {curve.curve_source === 'method_standards' ? '方法标准点' : `#${curve.id}`}
                   </option>)}
                 </select>
                 <label><input type="checkbox" checked={selectedCurves.includes(viewedCurve.id)} disabled={busy}
@@ -221,11 +263,11 @@ export function PostProcessingPage({
                 {draft && <button type="button" disabled={busy} onClick={restoreDraft}>恢复曲线快照</button>}
                 {executeButton}
               </>}
-            /> : <div className="postprocessing-empty">{curveError || (viewedCurve ? '正在读取标准曲线…' : '请选择有可用曲线的目标方法和计算模式')}</div>}
+            /> : <div className="postprocessing-empty">{curveError || (viewedCurve ? '正在读取标准曲线…' : emptyMessage)}</div>}
           </div>}
 
           {view === 'recalculate' && setupOpen && <RecalculationSettings
-            options={options} selection={selection} change={change}
+            options={options} selection={selection} change={configure} emptyMessage={emptyMessage} pagination={pagination} unloaded={unloaded}
             availableCurves={availableCurves} toggleCurve={toggleCurve}
             sourceQuery={sourceQuery} setSourceQuery={setSourceQuery}
             confirmation={{ records: confirmationRecords, checked: allowOlderMethod,

@@ -29,7 +29,7 @@ export const helpIllustrations: Record<string, ReturnType<typeof picture>> = {
   'sample-capture': picture('sample-capture', 1160, 710),
   'sample-input': picture('sample-input', 1160, 762),
   'sample-numbers': picture('sample-numbers', 1138, 400),
-  'sample-setup': picture('sample-setup', 440, 406),
+  'sample-setup': picture('sample-setup', 440, 500),
   'save-as': picture('save-as', 1168, 97),
   'settings': picture('settings', 1168, 276),
   'spectral-lines': picture('spectral-lines', 830, 285),

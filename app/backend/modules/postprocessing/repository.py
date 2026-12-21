@@ -7,11 +7,14 @@ import sqlite3
 import struct
 from typing import Any
 from ..acquisition import SampleQueries
+from ..analysis import method_curve_options
+from ..legacy_migration import LegacyMigrationService
 from ..methods import MethodService
 from ..spectrum_migration import SpectrumSources
 from ...db import Database
 from ..result_migration import ResultSources
 from .errors import PostProcessingError
+from .pdt import pdt_candidates
 from .serialization import _sha
 
 
@@ -54,6 +57,8 @@ class PostProcessingRepository:
     def edt_records(self, limit: int | None = 200, source_sha256: str | None = None) -> list[dict[str, Any]]:
         with self.database.read() as db:
             maximum = max(1, min(int(limit), 500)) if limit is not None else None
+            if source_sha256 and (maximum is None or maximum > 200):
+                db.execute('PRAGMA mmap_size = 1073741824')
             rows = SpectrumSources(db).full_time_index(source_sha256, maximum)
         return [
             {
@@ -109,6 +114,10 @@ class PostProcessingRepository:
                 status_code=409,
                 details={"phase": phase, "expected": expected, "actual": len(blob)},
             )
+        digest = row[f"{phase}_sha256"]
+        if digest and _sha(blob) != digest:
+            raise PostProcessingError("postprocessing_frame_integrity", "原始积分哈希不符，不能读取该区间",
+                                      status_code=409, details={"phase": phase})
         frames: list[list[list[int]]] = []
         stride = ccd_count * points
         for frame_index in range(count):
@@ -186,10 +195,17 @@ class PostProcessingRepository:
                 ).fetchall()
             ]
 
-    def recalculation_options(self, limit: int, curves: list[dict[str, Any]]) -> dict[str, Any]:
+    def recalculation_options(self, limit: int, curves: list[dict[str, Any]], *, page: str = 'all',
+                              before_result: int | None = None, before_sample: int | None = None,
+                              focus_result: int | None = None) -> dict[str, Any]:
         maximum = max(1, min(int(limit), 500))
+        cursors = {}
+        if len(curves) > maximum:
+            curves = curves[:maximum]
+            cursors['next_curve'] = curves[-1]['id']
         with self.database.read() as db:
             reader = self.methods.bind_snapshots(db)
+            published = reader.published()
             methods = [
                 {
                     "method_version_id": item.version_id,
@@ -198,11 +214,26 @@ class PostProcessingRepository:
                     "name": item.method.name,
                     "legacy_modified_at": (item.payload.get("legacy_migration") or {}).get("modified_at"),
                 }
-                for item in reader.published()
+                for item in published
             ]
             sources: list[dict[str, Any]] = []
-            for row in ResultSources(db).latest(maximum):
+            imports = {}
+            results = ResultSources(db)
+            pdt_rows = results.pdt_page(maximum + 1, before_result) if page in {'all', 'results'} else []
+            if len(pdt_rows) > maximum:
+                pdt_rows = pdt_rows[:maximum]
+                cursors['next_result'] = pdt_rows[-1]['id']
+            if focus_result is not None and all(row['id'] != focus_result for row in pdt_rows):
+                opened = results.pdt_header(focus_result)
+                if opened is None:
+                    raise PostProcessingError('postprocessing_result_not_found', '打开的 PDT 已不可用，请刷新后重试', status_code=404)
+                pdt_rows.insert(0, opened)
+            for row in pdt_rows:
                 payload = json.loads(row["payload_json"] or "{}")
+                legacy_id = payload.get("method_legacy_id")
+                if legacy_id is not None and legacy_id not in imports:
+                    imports[legacy_id] = LegacyMigrationService.method_candidates(db, legacy_id)
+                imported = imports.get(legacy_id, ())
                 sources.append(
                     {
                         "id": self._id("result", row["id"]),
@@ -210,17 +241,23 @@ class PostProcessingRepository:
                         'format':row['format'],
                         "label": f"{str(row['format']).upper()} 结果 #{row['id']}",
                         "source_sha256": row["source_sha256"],
-                        "method_id": payload.get("method_target_id"),
-                        "method_match_status": payload.get("method_match_status"),
+                        "method_id": None if len(imported) > 1 else payload.get("method_target_id"),
+                        "method_match_status": "ambiguous" if len(imported) > 1 else payload.get("method_match_status"),
+                        **pdt_candidates(payload, published, imported),
                         "measure_time": payload.get("measure_time"),
                     }
                 )
-            for row in SampleQueries(db).latest(maximum):
+            samples = SampleQueries(db).recalculable(maximum + 1, before_id=before_sample) if page in {'all', 'samples'} else []
+            if len(samples) > maximum:
+                samples = samples[:maximum]
+                cursors['next_sample'] = samples[-1]['id']
+            for row in samples:
                 sources.append(
                     {
                         "id": self._id("sample", row["id"]),
                         "kind": "sample",
-                        "label": row["sample_name"],
+                        "label": row["sample_name"] or "",
+                        "original_name": row["sample_name_original"],
                         "task_id": row["task_id"],
                         "repeat_index": row["repeat_index"],
                         "source_sha256": row["result_sha256"],
@@ -228,7 +265,10 @@ class PostProcessingRepository:
                         "measure_time": row["measure_time"],
                     }
                 )
-            versions = reader.by_ids([item["method_version_id"] for item in curves])
+            linked = {vid for source in sources for vid in source.get("pdt_versions", [])}
+            versions = {item.version_id: item for item in published}
+            curves = [*curves, *(option for item in published if item.version_id in linked
+                                 for option in method_curve_options(item))]
             lines = {version_id: {str(line["id"]): line for line in (version.payload.get("lines") or []) if "id" in line}
                      for version_id, version in versions.items()}
             curves = [
@@ -242,7 +282,7 @@ class PostProcessingRepository:
                 for item in curves
                 if item["method_version_id"] in versions
             ]
-        return {"methods": methods, "sources": sources, "curve_snapshots": curves}
+        return {"methods": methods, "sources": sources, "curve_snapshots": curves, **cursors}
 
     @staticmethod
     def _recalc_dict(row: sqlite3.Row) -> dict[str, Any]:

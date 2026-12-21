@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getAnalysisSpectrum, type AnalysisRun, type AnalysisSpectrum as SpectrumData } from '../../api/analysis'
 import { previewDailyCalibration, saveDailyCalibration, type CalibrationPreview } from '../../api/analysis'
 import { SpectrumPlot, type SpectrumPlotCursor } from '../../components/SpectrumPlot'
+import { displayIntensity, spectrumCoordinate } from '../../components/spectrumCoordinates'
 import { limitSpectrumRange, stepSpectrumRange, ZOOM_IN, ZOOM_OUT, type SpectrumAxis } from '../../components/spectrumZoom'
 import { NumericInput } from '../../components/NumericInput'
 import { SpectrumPointDetails } from '../../components/SpectrumPointDetails'
@@ -139,8 +140,9 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
           setFocus({ ccd: line.ccd_index, point: result?.peak_position ?? line.point })
         }}>{line.element} {line.wavelength_nm.toFixed(3)} nm</button>)}
       </div>
-      <SpectrumPlot curves={[{ id: 'analysis', label: data!.sample_name, color: '#1570a6', priority: true,
-        data: points.map(/* 真实点值映射为绘图坐标。 */ (value, index) => ({ x: index + 1, y: value, point: { point_index: index, value } })) }]}
+      <SpectrumPlot wavelengthAxis curves={[{ id: 'analysis', label: data!.sample_name, color: '#1570a6', priority: true,
+        data: points.map((value, index) => ({ x: index + 1, y: value,
+          point: { point_index: index, value, wavelength_nm: band?.wavelengths_nm?.[index] } })) }]}
         xStart={view.xMin} xEnd={view.xMax} yStart={view.yMin} yEnd={view.yMax} tool={tool} cursor={cursor}
         locked={locked} onCursor={setCursor} onToggleLock={/* 切换十字线锁定。 */ () => setLocked(!locked)}
         onBoxSelect={value=>{setRange(limitSpectrumRange(value, full));setTool('crosshair')}}
@@ -149,9 +151,9 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
           xMin: view.xMin - x * (view.xMax - view.xMin), xMax: view.xMax - x * (view.xMax - view.xMin),
           yMin: view.yMin + y * (view.yMax - view.yMin), yMax: view.yMax + y * (view.yMax - view.yMin)
         })} xAxisLabel="CCD 点位 (1 起)" yAxisLabel="强度 (ADC)" />
-      <label className="field">读取点位 <NumericInput min={1} max={points.length} value={point} onValueChange={(value) => { setPoint(value); setCursor(null) }} /></label>
-      <output aria-label="任意点强度">CCD{ccd + 1} · 点位 {point} · 强度 {points[point - 1]?.toFixed(6) ?? '点位无效'}</output>
-      {cursor && <output>十字线点位 {cursor.datum.x} · 强度 {cursor.datum.y.toFixed(6)}</output>}
+      <label className="field">读取点位 <NumericInput min={1} max={points.length} value={point} onValueChange={(value) => { setPoint(value); setCursor(null); setLocked(false) }} /></label>
+      <output aria-label="任意点强度" title={points[point - 1]?.toString()}>{spectrumCoordinate(ccd, point, band?.wavelengths_nm?.[point - 1])} · 强度 {points[point - 1] == null ? '点位无效' : displayIntensity(points[point - 1])}</output>
+      {cursor && <output>十字线{spectrumCoordinate(ccd, cursor.datum.x, cursor.datum.point.wavelength_nm)} · 强度 {displayIntensity(cursor.datum.y)}</output>}
       {data?.acquisition_sample_id && observation.count > 0 && <SpectrumPointDetails token={token} recordId={`sample:${data.acquisition_sample_id}`}
         ccd={ccd} point={cursor?.datum.point.point_index ?? point - 1} onToast={onToast}
         analysis={{ runId: run.id, samplePosition: sample, bandPosition }} />}

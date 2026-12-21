@@ -21,16 +21,23 @@ class SpectrumCatalog:
         query: str = "", scope: str = "all", group: str = "",
     ) -> list[dict[str, Any]]:
         with self.database.read() as db:
+            # Large records have their angle after the frame buffers. Map a
+            # bounded window on this read connection only, never on a writer.
+            if group.startswith('raw:') and limit > 200:
+                db.execute('PRAGMA mmap_size = 1073741824')
             rows = self._catalog_rows(
                 db, scope=scope, kind=kind, query=query, angle_deg=angle_deg, group=group,
-                limit=max(1, min(int(limit), 200)), offset=max(0, offset),
+                limit=max(1, min(int(limit), 1000)), offset=max(0, offset),
             )
+            from ..acquisition import AcquisitionService
             records = []
+            sample_rows = {}
             for row in rows:
                 record = {key: row[key] for key in ('id', 'kind', 'format', 'source_sha256', 'sample_name', 'band_name')}
                 if row['kind'] != 'result':
                     record['angle_deg'] = row['angle']
                 if row['kind'] == 'sample':
+                    sample_rows[row['sort_id']] = record
                     record.update(task_id=row['task_id'], task_name=row['task_name'], task_kind=row['task_kind'])
                     collection = _json(row['collection'], None)
                     if collection:
@@ -41,6 +48,8 @@ class SpectrumCatalog:
                     record['task_name'] = row['task_name']
                 record.update(_json(row['summary'], {}))
                 records.append(record)
+            for sample_id, message in AcquisitionService.sample_compensations(db, list(sample_rows)).items():
+                sample_rows[sample_id]['compensation_notice'] = message
             return records
 
     @staticmethod
@@ -64,6 +73,7 @@ class SpectrumCatalog:
                                     (identifier, name, _json(names, []), band, digest)).casefold(), deterministic=True)
 
         branches = []
+        candidates = []
         page = limit is not None
         params = {'term': term, 'angle': angle_deg, 'group': group, 'limit': limit, 'offset': offset}
         if page:
@@ -71,6 +81,8 @@ class SpectrumCatalog:
             params['offset'] = min(offset, 2**63 - 1)
 
         def add(source, prefix, rank, *, where=(), summary, **fields):
+            if group.startswith('raw:') and prefix != 'raw':
+                return
             record_kind = 'raw' if prefix == 'dispersion' else prefix
             columns = {
                 'id': f"'{prefix}:' || id", 'sort_id': 'id', 'kind': f"'{record_kind}'", 'rank': str(rank),
@@ -93,7 +105,7 @@ class SpectrumCatalog:
                     match = f"""({match} OR EXISTS(SELECT 1 FROM json_each(turn_bands_json) b
                         WHERE abs(json_extract(b.value, '$.angle_deg') - :angle) <= 0.000001))"""
                 filters.append(match)
-            if term:
+            if term and not (prefix == 'raw' and group.startswith('raw:') and term in group[4:].casefold()):
                 values = ', '.join(columns[key] for key in ('id', 'sample_name', 'sample_names', 'band_name', 'source_sha256'))
                 filters.append(f'instr(catalog_search({values}), :term) > 0')
             if prefix == 'raw' and group.startswith('raw:'):
@@ -107,22 +119,23 @@ class SpectrumCatalog:
                 filters.append(f'({keys})')
             fields_sql = ', '.join(f'{columns[key]} AS {key}' for key in output)
             restriction = ' WHERE ' + ' AND '.join(filters) if filters else ''
-            # A global page cannot use a row below offset+limit within any one source.
-            # Keep each indexed ID scan bounded before the cross-source merge.
-            bound = ' ORDER BY sort_id DESC LIMIT :source_limit' if page else ''
-            branches.append(f'SELECT * FROM (SELECT {fields_sql} FROM {source}{restriction}{bound})')
+            if page:
+                # Keep the merge narrow. Reading details_json can traverse every
+                # overflow page of a full-time band even when no BLOB is returned.
+                candidates.append(f"""SELECT * FROM (
+                    SELECT id AS sort_id, '{record_kind}' AS kind, {rank} AS rank
+                    FROM {source}{restriction} ORDER BY sort_id DESC LIMIT :source_limit)""")
+                restriction = f' WHERE id IN (SELECT sort_id FROM page_ids WHERE rank = {rank})'
+            branches.append(f'SELECT {fields_sql} FROM {source}{restriction}')
 
         if kind in {'all', 'raw'}:
             details = "CASE WHEN json_valid(details_json) THEN details_json END"
             ignition = "CASE WHEN json_valid(ignition_json) THEN ignition_json END"
-            numbered = "n.record_key = 'raw:' || raw_band.id"
-            number = f'(SELECT number_position FROM spectrum_viewer_sample_numbers n WHERE {numbered})'
-            name = f'(SELECT number_name FROM spectrum_viewer_sample_numbers n WHERE {numbered})'
             add(f'{SpectrumSources.index_sql(include_summary=page)} raw_band', 'raw', 0, where=("format='edt'",) if scope == 'evaporation' else (),
-                sample_name=f'CASE WHEN {number} IS NULL THEN sample_name ELSE {name} END',
+                sample_name='sample_name',
                 band_name="coalesce(nullif(band_name, ''), long_name)",
                 angle=f"catalog_angle(json_extract({details}, '$.angle_deg'))",
-                summary=f"""json_object('record_index', record_index, 'band_id', band_id, 'sample_no', coalesce({number}, sample_no),
+                summary=f"""json_object('record_index', record_index, 'band_id', band_id, 'sample_no', sample_no,
                     'measure_time', measure_time, 'frame_count', frame_count,
                     'burn_count', coalesce(json_extract({ignition}, '$.burn_count'), 0),
                     'ccd_count', ccd_count, 'points_per_ccd', points_per_ccd,
@@ -148,13 +161,10 @@ class SpectrumCatalog:
             prepared_name = f"json_extract({collection}, '$.name')"
             turn_group = "json_extract(capture_turn_json, '$.group')"
             angle = "json_extract(capture_turn_json, '$.angle_deg')"
-            numbered = "n.record_key = 'sample:' || sample.id"
-            number = f'(SELECT number_position FROM spectrum_viewer_sample_numbers n WHERE {numbered})'
-            name = f'(SELECT number_name FROM spectrum_viewer_sample_numbers n WHERE {numbered})'
             add(f'({AcquisitionService.spectrum_index_sql()}) sample', 'sample', 2,
                 where=("task_kind='evaporation'",) if scope == 'evaporation' else (),
                 format="'acquisition'", source_sha256='result_sha256', task_id='task_id', task_name='task_name',
-                sample_name=f'CASE WHEN {number} IS NULL THEN sample_name ELSE {name} END',
+                sample_name='sample_name',
                 task_kind='task_kind', file_group_name=prepared_name,
                 collection=collection, turn_group=turn_group, turn_index="json_extract(capture_turn_json, '$.turn_index')",
                 file_key=f"coalesce({prepared_key}, 'evaporation:' || {turn_group}, 'task:' || task_id)",
@@ -162,7 +172,8 @@ class SpectrumCatalog:
                     THEN catalog_turn_name(coalesce(capture_band_name, nullif(sample_name, ''), task_name), {angle})
                     ELSE capture_band_name END""",
                 angle=angle,
-                summary=f"""json_object('record_index', id, 'repeat_index', repeat_index, 'sample_no', {number},
+                summary="""json_object('record_index', id, 'repeat_index', repeat_index, 'sample_no', number_position,
+                    'sample_name_original', sample_name_original, 'number_group', number_group,
                     'storage_mode', storage_mode, 'method_id', method_id,
                     'method_version', method_version, 'measure_time',
                     coalesce(nullif(json_extract(simulator_json, '$.measure_time'), ''), completed_at),
@@ -190,8 +201,14 @@ class SpectrumCatalog:
                     'dark', json(iif(dark_frame_count > 0, 'true', 'false'))))""")
         if not branches:
             return ()
-        bound = ' LIMIT :limit OFFSET :offset' if page else ''
-        return db.execute(' UNION ALL '.join(branches) + ' ORDER BY sort_id DESC, kind, rank' + bound, params)
+        order = ' ORDER BY sort_id DESC, kind, rank'
+        statement = ' UNION ALL '.join(branches) + order
+        if page:
+            # Numeric IDs may coincide across sources. Rank identifies the source
+            # even when dispersion and raw rows share the same public kind.
+            keys = ' UNION ALL '.join(candidates) + order + ' LIMIT :limit OFFSET :offset'
+            statement = f'WITH page_ids AS ({keys}) {statement}'
+        return db.execute(statement, params)
 
     @staticmethod
     def file_group(record: dict) -> str:
@@ -209,20 +226,20 @@ class SpectrumCatalog:
         # queue row was prepared first. Never infer batch membership from a display name.
         index = AcquisitionService.spectrum_index_sql(sample_session=True)
         rows = db.execute(f"""SELECT sample.id, sample.task_id, sample.queue_item_id, sample.sample_name,
-                numbered.number_position, numbered.number_name
+                sample.number_position, sample.number_group, sample.capture_name
             FROM ({index}) sample
-            LEFT JOIN spectrum_viewer_sample_numbers numbered ON numbered.record_key='sample:' || sample.id
             ORDER BY sample.id LIMIT 1001""", {'sample_session_id': identifier})
         sequence = {}
         records = []
         for row in rows:
             key = ('row', row['queue_item_id']) if row['queue_item_id'] is not None else ('task', row['task_id'])
-            name = row['sample_name'] or None
+            name = row['capture_name'] or None
             number = sequence.setdefault(key, len(sequence) + 1) if name else (0 if row['queue_item_id'] is not None else -1)
             # An explicit clear is a saved override, even though its number is zero.
             if row['number_position'] is not None:
-                name, number = row['number_name'], row['number_position']
-            records.append({'record_id': f"sample:{row['id']}", 'sample_name': name, 'sample_no': number})
+                name, number = row['sample_name'], row['number_position']
+            records.append({'record_id': f"sample:{row['id']}", 'sample_name': name, 'sample_no': number,
+                            'number_group': row['number_group'] or f"{key[0]}:{key[1]}"})
         return records
 
     def _sample_number_snapshot(self, db, group: str) -> dict:
@@ -231,14 +248,21 @@ class SpectrumCatalog:
             raise SpectrumViewerError('spectrum_numbering_group_invalid', '所选谱文件不能录入样号', status_code=422)
         if prefix == 'session':
             records = self._session_numbers(db, identifier)
+        elif prefix == 'raw':
+            rows = SpectrumSources(db).numbering_rows(identifier)
+            if any(row['format'] not in {'cdt', 'cmt'} for row in rows):
+                raise SpectrumViewerError('spectrum_numbering_group_invalid', '所选谱文件不能录入样号', status_code=422)
+            records = [{'record_id': f"raw:{row['id']}", 'sample_name': row['name'] or None, 'sample_no': row['number'],
+                        'number_group': row['origin']}
+                       for row in rows]
         else:
-            kind = 'raw' if prefix == 'raw' else 'sample'
-            rows = list(self._catalog_rows(db, scope='all', kind=kind, query='', angle_deg=None, group=group, limit=1001))
-            if any(row['format'] not in {'cdt', 'cmt'} if kind == 'raw' else row['task_kind'] != 'sample' for row in rows):
+            rows = list(self._catalog_rows(db, scope='all', kind='sample', query='', angle_deg=None, group=group, limit=1001))
+            if any(row['task_kind'] != 'sample' for row in rows):
                 raise SpectrumViewerError('spectrum_numbering_group_invalid', '所选谱文件不能录入样号', status_code=422)
             summaries = [(row, json.loads(row['summary'])) for row in rows]
             summaries.sort(key=lambda item: (item[0]['task_id'] or 0, item[1].get('repeat_index', item[1]['record_index']), item[0]['sort_id']))
-            records = [{'record_id': row['id'], 'sample_name': row['sample_name'] or None, 'sample_no': summary.get('sample_no') or 0}
+            records = [{'record_id': row['id'], 'sample_name': row['sample_name'] or None, 'sample_no': summary.get('sample_no') or 0,
+                        'number_group': summary.get('number_group') or f"task:{row['task_id']}"}
                        for row, summary in summaries]
         if not records:
             raise SpectrumViewerError('spectrum_numbering_group_missing', '当前没有已保存的样品记录', status_code=404)
@@ -279,26 +303,34 @@ class SpectrumCatalog:
                 raise SpectrumViewerError('spectrum_numbering_capacity', '样号重复次数超过已保存记录数', status_code=422)
             updates = [(record['record_id'], *(numbers[index] if index < len(numbers) else (None, 0)))
                        for index, record in enumerate(records) if not preserve_remaining or index < len(numbers)]
-            db.executemany(
-                """INSERT INTO spectrum_viewer_sample_numbers(record_key,number_name,number_position) VALUES(?,?,?)
-                   ON CONFLICT(record_key) DO UPDATE SET number_name=excluded.number_name,number_position=excluded.number_position""",
-                updates,
-            )
-            records = ([{'record_id': key, 'sample_name': name, 'sample_no': number} for key, name, number in updates]
-                       + records[len(updates):])
+            if group.startswith('raw:'):
+                # Raw overrides only store a position. Never coalesce a new
+                # prefix with a preserved tail even if their names coincide.
+                if preserve_remaining:
+                    reserved = {item['sample_no'] for item in records[len(updates):]}
+                    available = (n for n in range(1, len(records) + 1) if n not in reserved)
+                    positions = {n: next(available) for n in range(1, sample_no + 1)}
+                    updates = [(key, name, positions.get(n, 0)) for key, name, n in updates]
+                SpectrumSources(db).save_numbers(updates)
+            else:
+                from ..acquisition import AcquisitionService
+                AcquisitionService.save_capture_numbers(db, group, [
+                    (int(key.removeprefix('sample:')), name, number) for key, name, number in updates
+                ])
             db.execute(
                 """INSERT INTO audit_events(actor_user_id,action,target_type,target_id,details_json,created_at)
                    VALUES (?,'spectrum.sample_numbers.save','spectrum',NULL,?,?)""",
                 (actor_user_id, json.dumps({'file_group': group, 'record_count': len(records), 'updated_records': len(updates), 'sample_count': sample_no}), utc_now()),
             )
-            return {'records': records, 'revision': self._sample_numbers_revision(records)}
+            return self._sample_number_snapshot(db, group)
 
     @staticmethod
     def numbered_record(db, result: dict) -> dict:
-        numbering = db.execute(
-            'SELECT number_name, number_position FROM spectrum_viewer_sample_numbers WHERE record_key = ?',
-            (result['id'],),
-        ).fetchone()
+        if result['id'].startswith('sample:'):
+            from ..acquisition import AcquisitionService
+            numbering = AcquisitionService.capture_number(db, int(result['id'].removeprefix('sample:')))
+        else:
+            numbering = SpectrumSources(db).saved_number(result['id'])
         return result if numbering is None else {
             **result, 'sample_name': numbering['number_name'], 'sample_no': numbering['number_position'],
         }

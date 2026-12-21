@@ -14,6 +14,7 @@ if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 from backend.migrations import SCHEMA_VERSION
+from backend.resources.legacy_reader import STREAM_SOURCE, build_spectrum_reader
 from tools.runtime_resources import RESOURCE_MANIFEST, RESOURCE_ROOT, load_runtime_resources, sha256
 
 
@@ -40,6 +41,7 @@ def main() -> int:
     ]
     with tempfile.TemporaryDirectory(prefix="geospectrum-sidecar-") as temporary:
         output_root = Path(temporary)
+        spectrum_reader = build_spectrum_reader(output_root)
         command = [
             sys.executable,
             "-m",
@@ -61,6 +63,8 @@ def main() -> int:
             "uvicorn",
             "--hidden-import",
             "serial.serialwin32",
+            "--add-binary",
+            f"{spectrum_reader}{os.pathsep}backend/resources/legacy_reader",
             *add_data_arguments,
             str(APP_ROOT / "backend" / "sidecar_entry.py"),
         ]
@@ -91,6 +95,12 @@ def main() -> int:
                     "resource_schema_version": resource_manifest["schema_version"],
                     "resource_manifest_sha256": sha256(RESOURCE_MANIFEST),
                     "resources": resources,
+                    "spectrum_reader": {
+                        "name": spectrum_reader.name,
+                        "source_sha256": sha256(STREAM_SOURCE),
+                        "sha256": sha256(spectrum_reader),
+                        "bytes": spectrum_reader.stat().st_size,
+                    },
                 },
                 ensure_ascii=False,
                 indent=2,

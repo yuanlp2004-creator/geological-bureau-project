@@ -106,7 +106,9 @@ TABLE_GROUPS = {
     "methods": ("method_", "methods", "ccd_layouts", "dispersion_calibrations"),
     "postprocessing": ("postprocessing_",), "reports": ("report_", "reports"),
     "result-migration": ("result_",), "sample-queues": ("sample_queue",),
-    "spectrum-migration": ("spectrum_migration_", "spectrum_bands"),
+    # v38 moved live capture labels to acquisition. Overrides of imported
+    # bands belong to SpectrumSources despite the original v36 table name.
+    "spectrum-migration": ("spectrum_migration_", "spectrum_bands", "spectrum_viewer_sample_numbers"),
     "spectrum-viewer": ("spectrum_viewer_",), "auth": ("roles", "role_", "permissions", "user"),
 }
 SHARED_TABLES = {"app_metadata", "app_settings", "audit_events", "runtime_events", "schema_migrations", "sqlite_sequence"}
@@ -145,6 +147,8 @@ def test_sql_uses_the_owning_modules_tables(sources, tmp_path):
 
 
 def test_boundary_checks_cover_local_imports_and_quoted_sql():
+    assert table_owner("spectrum_viewer_sample_numbers") == "spectrum-migration"
+    assert table_owner("acquisition_sample_numbers") == "acquisition"
     tree = ast.parse("def run():\n    from ..analysis.repository import AnalysisRepository")
     assert list(imports(tree, "backend.modules.reports")) == ["backend.modules.analysis.repository"]
     assert SQL_TABLE.findall('SELECT * FROM "methods" m JOIN [analysis_runs] a ON a.id=m.id') == [

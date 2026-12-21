@@ -37,6 +37,15 @@ export type PreparedImportInput = {
 }
 
 export type PostProcessingRecalculationOptions = Contract.PostProcessingRecalculationOptions
+export type RecalculationPage = {
+  page?: 'results' | 'samples' | 'curves'
+  before_result?: number
+  before_sample?: number
+  before_curve?: number
+  method_version_id?: number
+  calculation_profile?: string
+  focus_result?: number
+}
 
 export type RecalculationCurveDraft = Pick<AnalysisCurveSnapshot, 'fit_mode' | 'coordinate_type'> & {
   points: Array<Pick<AnalysisCurvePoint, 'point_index' | 'active' | 'adjusted_intensity'>>
@@ -68,10 +77,13 @@ export const postprocessingApi = {
     request<Contract.PostProcessingRecords>('/api/v1/postprocessing/edt-records', {
       headers: { Authorization: `Bearer ${token}` }
     }),
-  postprocessingRecalculationOptions: (token: string) =>
-    request<PostProcessingRecalculationOptions>('/api/v1/postprocessing/recalculation-options', {
+  postprocessingRecalculationOptions: (token: string, page: RecalculationPage = {}) => {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(page)) if (value != null) query.set(key, String(value))
+    return request<PostProcessingRecalculationOptions>('/api/v1/postprocessing/recalculation-options' + (query.size ? '?' + query : ''), {
       headers: { Authorization: `Bearer ${token}` }
-    }),
+    })
+  },
   postprocessingRecalculationCurve: (token: string, snapshotId: number) =>
     request<RecalculationCurveDetail>(`/api/v1/postprocessing/recalculation-curves/${snapshotId}`, {
       headers: { Authorization: `Bearer ${token}` }

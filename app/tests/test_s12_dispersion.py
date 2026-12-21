@@ -24,6 +24,52 @@ def test_s12_polynomial_fit_reproduces_golden_probe() -> None:
     assert _evaluate(coefficients, 265.0) == pytest.approx(0.08 * 265.0**2 + 5.5 * 265.0 - 4200.0, abs=1e-7)
 
 
+def test_cubic_residuals_are_available_but_only_method_compatible_fits_can_publish(tmp_path):
+    database = Database(tmp_path / "degree.sqlite3")
+    database.initialize()
+    service = DispersionService(database)
+    task = service.create_task(dict(name="拟合阶数", ccd_indices=[0], lines=[
+        dict(element=f"Fe{i}", wavelength_nm=250+i, ccd_index=0, actual_position=100+i*100)
+        for i in range(6)]))
+    fit = service.fit_calibration(task["id"], {"degree": 3})
+    assert not fit["publishable"] and len(fit["coefficients"]) == 4
+    assert _evaluate(fit["coefficients"], 254) == pytest.approx(500)
+    with pytest.raises(DispersionError) as error:
+        service.publish_calibration(fit["id"])
+    assert error.value.code == "calibration_degree_not_publishable"
+    for degree in (1, 2):
+        draft = service.fit_calibration(task["id"], {"degree": degree})
+        assert draft["publishable"]
+        saved = service.publish_calibration(draft["id"])
+        assert len(saved["coefficients"]) == 3
+        assert _evaluate(saved["coefficients"], 254) == pytest.approx(500)
+
+
+def test_next_dispersion_band_keeps_turn_reference_and_adjusted_gap(tmp_path):
+    database = Database(tmp_path / "next.sqlite3")
+    database.initialize()
+    service = DispersionService(database)
+    turn = dict(group="a"*32, angle_deg=17, turn_index=0, multiple=False,
+                reference_coefficients=[0, 100, -24900, .01, 250, 260])
+    source = service.create_task(dict(name="下一带", ccd_indices=[0], frame_count=2, pre_excitation_seconds=0),
+                                 capture_turn=turn)
+    tid = source["id"]
+    service.start_task(tid)
+    service.pause_task(tid)
+    service.resume_task(tid)
+    for _ in range(10):
+        if service.step_task(tid)["status"] == "completed":
+            break
+    service.add_line(tid, dict(element="Fe", wavelength_nm=254, ccd_index=0, actual_position=501))
+    adjusted = service.update_gap(tid, 0, 9800)
+    following = service.next_band(tid, "下一带2")
+    assert following["ccd_layout_id"] == adjusted["ccd_layout_id"]
+    assert following["condition"]["original_layout_id"] == source["ccd_layout_id"]
+    line, = following["lines"]
+    assert line["expected_position"] == service.coordinate(following["id"], 254)["point_index"] == 500
+    assert line["saved_position"] is None and line["located_position"] is None
+
+
 def test_native_dispersion_pdf_uses_selected_ccd_frames_and_visible_range(dispersion_client):
     from backend.modules.dispersion import DispersionService
 

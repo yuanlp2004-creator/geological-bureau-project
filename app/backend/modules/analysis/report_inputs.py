@@ -9,7 +9,24 @@ from typing import Any
 
 from ..methods import MethodService
 from .repository import AnalysisRepository
+from .curve_sources import CurveSources
 from .curve_range import annotate_merged_results
+
+
+def _sample_number_history(snapshot: dict) -> dict[str, list[dict]]:
+    """Use only the names frozen in this run, never the current acquisition labels."""
+    history: dict[str, list[dict]] = {}
+    for item in snapshot.get('samples') or []:
+        if not isinstance(item, dict) or 'sample_name_original' not in item:
+            continue
+        if item['sample_name_original'] == item.get('capture_name') == item.get('name'):
+            continue
+        group = item.get('sample_group_position')
+        key = f'group:{group}' if group is not None else f"task:{item.get('acquisition_task_id')}"
+        history.setdefault(key, []).append({
+            'id': item['id'], 'sample_name_original': item['sample_name_original'], 'capture_name': item.get('capture_name'),
+        })
+    return history
 
 
 @dataclass(frozen=True)
@@ -62,6 +79,7 @@ class AnalysisReportReader:
                 "id", "name", "status", "method_version", "method_version_id", "calculation_profile", "result_sha256", "created_at", "completed_at"
             )},
             "method_name": method.name,
+            "sample_number_history": _sample_number_history(json.loads(row["input_snapshot_json"])),
         }
 
     def latest_results(self, run_id: int) -> ReportResultSnapshot:
@@ -74,6 +92,8 @@ class AnalysisReportReader:
         if merge is None:
             return ReportResultSnapshot(quality, None, [], [], [], "[]")
         curve_ids = json.loads(merge["curve_snapshot_ids_json"])
+        run = db.execute("SELECT method_version_id, calculation_profile FROM analysis_runs WHERE id=?", (run_id,)).fetchone()
+        sources = CurveSources(db, run, self.method_payload(run["method_version_id"]))
         active_ids = [
             row[0] for row in db.execute("SELECT curve_snapshot_id FROM analysis_active_curves WHERE run_id=?", (run_id,))
         ]
@@ -81,7 +101,8 @@ class AnalysisReportReader:
         fits = {}
         for identifier in curve_ids:
             row = db.execute(
-                "SELECT run_id, line_id, qc_snapshot_id, fit_json, coordinate_type FROM analysis_curve_snapshots WHERE id=?", (identifier,)
+                "SELECT run_id, line_id, qc_snapshot_id, fit_json, coordinate_type, points_json, diagnostics_json "
+                "FROM analysis_curve_snapshots WHERE id=?", (identifier,)
             ).fetchone()
             if row is None:
                 curves.append(None)
@@ -89,7 +110,7 @@ class AnalysisReportReader:
             current_ids = AnalysisRepository._current_line_qc_ids(db, run_id, row['line_id'], qc) if qc else []
             fits[identifier] = (json.loads(row['fit_json']), row['coordinate_type'])
             curves.append({key: row[key] for key in ('run_id', 'line_id', 'qc_snapshot_id')}
-                          | {'qc_current': row['qc_snapshot_id'] in current_ids})
+                          | {'qc_current': row['qc_snapshot_id'] in current_ids and sources.accepts(row)})
         return ReportResultSnapshot(quality, int(merge["id"]), curve_ids, active_ids, curves, merge["results_json"], fits)
 
     def method_payload(self, version_id: int) -> dict[str, Any]:

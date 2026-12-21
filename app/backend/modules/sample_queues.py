@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from itertools import zip_longest
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,26 @@ class SampleQueueService:
         rows = db.execute("SELECT * FROM sample_queue_items WHERE queue_id=? ORDER BY position", (queue_id,)).fetchall()
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def pending(item) -> bool:
+        # 旧表按谱带展开时 0 次占一格，但预录采集跳过它，不能自动激发。
+        return not item["spectrum_hash"] and item["repeats"] > 0
+
+    @classmethod
+    def _status(cls, items, previous: str) -> str:
+        acquired = any(item["spectrum_hash"] for item in items)
+        if not any(cls.pending(item) for item in items):
+            return "completed" if acquired else "draft"
+        return "ready" if acquired or previous != "draft" else "draft"
+
+    @classmethod
+    def _refresh_status(cls, db, queue_id: int, now: str) -> str:
+        previous = db.execute("SELECT status FROM sample_queues WHERE id=?", (queue_id,)).fetchone()[0]
+        items = db.execute("SELECT spectrum_hash, repeats FROM sample_queue_items WHERE queue_id=?", (queue_id,)).fetchall()
+        status = cls._status(items, previous)
+        db.execute("UPDATE sample_queues SET status=?, updated_at=? WHERE id=?", (status, now, queue_id))
+        return status
+
     def get(self, queue_id: int) -> dict[str, Any]:
         with self.database.read() as db:
             queue = db.execute("SELECT * FROM sample_queues WHERE id=?", (queue_id,)).fetchone()
@@ -61,6 +82,7 @@ class SampleQueueService:
             option = db.execute("SELECT name_length FROM sample_queue_options WHERE queue_id=?", (queue_id,)).fetchone()
             result["name_length"] = int(option[0]) if option else 10
             result["items"] = self._items(db, queue_id)
+            result["status"] = self._status(result["items"], result["status"])
             result["record_count"] = len(result["items"])
             result["expanded_bands"] = sum(item["expanded_bands"] for item in result["items"])
             return result
@@ -122,7 +144,7 @@ class SampleQueueService:
                 (queue_id, limit),
             )
             self._replace_items(db, queue_id, normalized_items, now)
-            db.execute("UPDATE sample_queues SET updated_at=? WHERE id=?", (now, queue_id))
+            self._refresh_status(db, queue_id, now)
             self._audit(db, actor, "sample_queue.update", queue_id, {"record_count": len(normalized_items)})
         return self.get(queue_id)
 
@@ -239,15 +261,7 @@ class SampleQueueService:
             "UPDATE sample_queue_items SET spectrum_hash=?, updated_at=? WHERE id=?",
             (fingerprint, now, item_id),
         )
-        remaining = connection.execute(
-            "SELECT COUNT(*) FROM sample_queue_items WHERE queue_id=? AND spectrum_hash IS NULL",
-            (queue_id,),
-        ).fetchone()[0]
-        queue_status = "completed" if remaining == 0 else "ready"
-        connection.execute(
-            "UPDATE sample_queues SET status=?, updated_at=? WHERE id=?",
-            (queue_status, now, queue_id),
-        )
+        queue_status = self._refresh_status(connection, queue_id, now)
         self._audit(
             connection,
             actor,
@@ -268,7 +282,7 @@ class SampleQueueService:
             self._assert_removable(db, row)
             db.execute("DELETE FROM sample_queue_items WHERE id=?", (item_id,))
             self._renumber(db, queue_id)
-            db.execute("UPDATE sample_queues SET updated_at=? WHERE id=?", (now, queue_id))
+            self._refresh_status(db, queue_id, now)
             self._audit(
                 db, actor, "sample_queue.item.delete", item_id, {"queue_id": queue_id, "pre_name": row["pre_name"]}
             )
@@ -283,7 +297,7 @@ class SampleQueueService:
             for item in self._items(db, queue_id):
                 self._assert_removable(db, item)
             db.execute("DELETE FROM sample_queue_items WHERE queue_id=?", (queue_id,))
-            db.execute("UPDATE sample_queues SET updated_at=? WHERE id=?", (now, queue_id))
+            self._refresh_status(db, queue_id, now)
             self._audit(db, actor, "sample_queue.clear", queue_id, {})
         return self.get(queue_id)
 
@@ -306,69 +320,85 @@ class SampleQueueService:
         *,
         source_mtime_ms: int | None = None,
         encoding: str | None = None,
+        replace_revision: str | None = None,
     ) -> dict[str, Any]:
         fingerprint = hashlib.sha256(raw).hexdigest()
         try:
             records, encoding = _resolve_sam(raw, encoding)
         except SampleQueueError as exc:
-            if exc.code == 'sam_encoding_ambiguous':
-                with self.database.read() as db:
-                    existing = db.execute('SELECT id FROM sample_queues WHERE source_sha256=?', (fingerprint,)).fetchone()
-                if existing:
-                    return self.get(int(existing[0]))
-            raise
+            if exc.code != 'sam_encoding_ambiguous':
+                raise
+            # Remember only the confirmed decoding, never the queue's editable values.
+            with self.database.read() as db:
+                previous = db.execute(
+                    "SELECT json_extract(details_json,'$.encoding') FROM audit_events "
+                    "WHERE action='sample_queue.sam_import' AND json_extract(details_json,'$.sha256')=? "
+                    "ORDER BY id DESC LIMIT 1", (fingerprint,)).fetchone()
+            if not previous or previous[0] not in {'gb18030', 'utf-8-sig'}:
+                raise
+            records, encoding = _resolve_sam(raw, previous[0])
         items = [
             {"source_name": record["source_name"], "pre_name": record["name"], "repeats": record["repeats"]}
             for record in records
         ]
         # 解析和全部条目校验先完成，再打开写事务；非法文件不能替换现有队列。
         normalized_items = self._validate_items(items)
-        now = utc_now()
-        # 哈希检查、数据变更与两类审计必须在同一写事务内完成。
+        return self._import_items(queue_name, normalized_items, 10, actor, replace_revision, 'sam', {
+            "path": source_name, "sha256": fingerprint, "bytes": len(raw), "modified_at_ms": source_mtime_ms,
+            "encoding": encoding, "parser_version": "sam-v2", "records": len(records),
+            "expanded_bands": sum(item["expanded_bands"] for item in normalized_items),
+            "normalized_standards": sum(item["normalized_standard"] for item in records),
+        })
+
+    def _import_items(self, name, items, name_length, actor, replace_revision, file_type, audit):
+        fingerprint = audit['sha256']
         with self.database.write() as db:
-            db.execute("BEGIN IMMEDIATE")
-            # 源文件内容哈希用于重复导入识别，重复文件返回既有队列而不重复写条目。
-            existing_hash = db.execute("SELECT id FROM sample_queues WHERE source_sha256=?", (fingerprint,)).fetchone()
-            if existing_hash:
-                queue_id = int(existing_hash[0])
-            else:
+            db.execute('BEGIN IMMEDIATE')
+            existing = db.execute('SELECT * FROM sample_queues WHERE source_sha256=?', (fingerprint,)).fetchone()
+            # Workbook imports already create a separate queue on filename collisions.
+            if existing is None and file_type == 'sam':
                 existing = db.execute(
-                    "SELECT id FROM sample_queues WHERE name=? AND status='draft' ORDER BY id", (queue_name,)
+                    "SELECT * FROM sample_queues WHERE name=? AND status='draft' ORDER BY id LIMIT 1", (name.strip(),)
                 ).fetchone()
-                if existing:
-                    queue_id = int(existing[0])
-                    self._replace_items(db, queue_id, normalized_items, now)
-                    db.execute(
-                        "UPDATE sample_queues SET source_sha256=?, updated_at=? WHERE id=?",
-                        (fingerprint, now, queue_id),
-                    )
-                    action = "sample_queue.update"
-                else:
-                    cur = db.execute(
-                        "INSERT INTO sample_queues(name, source_sha256, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                        (queue_name.strip() or "未命名队列", fingerprint, actor, now, now),
-                    )
-                    queue_id = int(cur.lastrowid)
-                    self._replace_items(db, queue_id, normalized_items, now)
-                    action = "sample_queue.create"
-                self._audit(db, actor, action, queue_id, {"record_count": len(records)})
-                self._audit(
-                    db,
-                    actor,
-                    "sample_queue.sam_import",
-                    queue_id,
-                    {
-                        "path": source_name,
-                        "sha256": fingerprint,
-                        "bytes": len(raw),
-                        "modified_at_ms": source_mtime_ms,
-                        "encoding": encoding,
-                        "parser_version": "sam-v2",
-                        "records": len(records),
-                        "expanded_bands": sum(item["expanded_bands"] for item in normalized_items),
-                        "normalized_standards": sum(item["normalized_standard"] for item in records),
-                    },
-                )
+            now = utc_now()
+            if existing is None:
+                if replace_revision:
+                    raise SampleQueueError('queue_import_changed', '原队列已变化，请重新打开文件', status_code=409)
+                queue_id = self._insert_queue(db, name, items, actor, fingerprint, name_length, now)
+            else:
+                queue_id = existing['id']
+                before = self._items(db, queue_id)
+                def values(row):
+                    return None if row is None else {
+                        'name': row['pre_name'], 'post_name': row.get('post_name'), 'repeats': row['repeats']}
+                differences = [
+                    {'line': index, 'current': values(old), 'incoming': values(new)}
+                    for index, (old, new) in enumerate(zip_longest(before, items), 1) if values(old) != values(new)
+                ]
+                same_source = existing['source_sha256'] == fingerprint
+                if same_source and not differences:
+                    return self.get(queue_id)
+                revision = hashlib.sha256(json.dumps(
+                    [dict(existing), before, fingerprint, items, name_length], sort_keys=True
+                ).encode()).hexdigest()
+                if replace_revision and replace_revision != revision:
+                    raise SampleQueueError('queue_import_changed', '队列或样号文件已变化，请重新打开文件核对', status_code=409)
+                if not replace_revision:
+                    raise SampleQueueError('queue_import_confirmation_required', '请核对样号差异后再替换队列',
+                        details={'queue_id': queue_id, 'queue_name': existing['name'], 'same_source': same_source,
+                                 'revision': revision, 'differences': differences,
+                                 'current_count': len(before), 'incoming_count': len(items)}, status_code=409)
+                if differences:
+                    self._replace_items(db, queue_id, items, now)
+                    if file_type == 'xlsx':
+                        db.execute("INSERT INTO sample_queue_options VALUES (?,?) ON CONFLICT(queue_id) "
+                                   "DO UPDATE SET name_length=excluded.name_length", (queue_id, name_length))
+                db.execute('UPDATE sample_queues SET source_sha256=?,updated_at=? WHERE id=?', (fingerprint, now, queue_id))
+                self._audit(db, actor, 'sample_queue.update', queue_id, {
+                    'record_count': len(items), 'previous_source_sha256': existing['source_sha256'],
+                    'confirmed_revision': revision, 'changed_rows': len(differences),
+                })
+            self._audit(db, actor, f'sample_queue.{file_type}_import', queue_id, audit)
         return self.get(queue_id)
 
     def export_sam(self, queue_id: int) -> tuple[bytes, str]:
@@ -377,26 +407,19 @@ class SampleQueueService:
         output = write_sample_numbers([{"name": item["pre_name"], "repeats": item["repeats"]} for item in queue["items"]])
         return output, hashlib.sha256(output).hexdigest()
 
+    @_queue_mutation
     def import_workbook(self, content: bytes, actor: int, queue_name: str, source_name: str,
-                        source_mtime_ms: int | None) -> dict[str, Any]:
+                        source_mtime_ms: int | None, *, replace_revision: str | None = None) -> dict[str, Any]:
 
         from .sample_workbook import read_sample_workbook
 
         records, name_length = read_sample_workbook(content)
         items = self._validate_items(records, name_length)
         fingerprint = hashlib.sha256(content).hexdigest()
-        with self.database.write() as db:
-            db.execute("BEGIN IMMEDIATE")
-            existing = db.execute("SELECT id FROM sample_queues WHERE source_sha256=?", (fingerprint,)).fetchone()
-            if existing:
-                queue_id = int(existing[0])
-            else:
-                queue_id = self._insert_queue(db, queue_name, items, actor, fingerprint, name_length, utc_now())
-                self._audit(db, actor, "sample_queue.xlsx_import", queue_id, {
-                    "path": source_name, "sha256": fingerprint, "bytes": len(content), "modified_at_ms": source_mtime_ms,
-                    "parser_version": "xlsx-v1", "records": len(records),
-                })
-        return self.get(queue_id)
+        return self._import_items(queue_name, items, name_length, actor, replace_revision, 'xlsx', {
+            "path": source_name, "sha256": fingerprint, "bytes": len(content), "modified_at_ms": source_mtime_ms,
+            "parser_version": "xlsx-v1", "records": len(records),
+        })
 
     def export_workbook(self, queue_id: int) -> tuple[bytes, str]:
 
@@ -413,10 +436,17 @@ class SampleQueueService:
         if len(items) > 1000:
             raise SampleQueueError("sample_queue_too_large", "样品记录超过 1000 条")
         normalized = []
-        for item in items:
-            name, normalized_standard = normalize_name(str(item.get("pre_name", item.get("name", ""))), name_length)
-            if item.get("post_name"):
-                normalize_name(str(item["post_name"]), name_length)
+        for position, item in enumerate(items):
+            try:
+                name, normalized_standard = normalize_name(str(item.get("pre_name", item.get("name", ""))), name_length)
+                if item.get("post_name"):
+                    normalize_name(str(item["post_name"]), name_length)
+            except SampleQueueError as exc:
+                if exc.code != "sample_name_too_long":
+                    raise
+                raise SampleQueueError(
+                    exc.code, f"第 {position + 1} 项{exc.message}", details={**exc.details, "position": position}
+                ) from exc
             repeats = int(item.get("repeats", 0))
             if repeats < 0 or repeats > 10:
                 raise SampleQueueError("repeat_invalid", "重复次数必须在 0 到 10 之间")
@@ -509,4 +539,4 @@ class SampleQueueService:
         row = connection.execute("SELECT spectrum_hash FROM sample_queue_items WHERE queue_id=? AND id=?", (queue_id, item_id)).fetchone()
         if row is not None and row[0] == fingerprint and fingerprint is not None:
             connection.execute("UPDATE sample_queue_items SET spectrum_hash=NULL, updated_at=? WHERE id=?", (utc_now(), item_id))
-            connection.execute("UPDATE sample_queues SET status='ready', updated_at=? WHERE id=?", (utc_now(), queue_id))
+            self._refresh_status(connection, queue_id, utc_now())

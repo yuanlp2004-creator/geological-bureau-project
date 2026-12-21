@@ -30,6 +30,7 @@ class SpectrumFileSummary(OpenResponse):
 
 
 class SpectrumSampleNumberResponse(OpenResponse):
+    number_group: str | None = None
     record_id: str
     sample_name: str | None
     sample_no: int
@@ -48,6 +49,7 @@ class SpectrumTurnBand(OpenResponse):
 
 
 class SpectrumRecordIdentity(OpenResponse):
+    sample_name_original: str | None = None
     id: str
     kind: SpectrumKind
     format: str
@@ -73,6 +75,7 @@ class SpectrumRecordIdentity(OpenResponse):
 
 
 class SpectrumRecordSummary(SpectrumRecordIdentity):
+    compensation_notice: str = None
     sample_name: str | None
     band_name: str | None
     turn_bands: list[SpectrumTurnBand] = None
@@ -136,14 +139,25 @@ class SpectrumResultLine(OpenResponse):
     points: list[SpectrumPoint]
 
 
+class SpectrumCcdColumns(OpenResponse):
+    position: int
+    index: int
+    steps: list[JsonNumber]
+    wavelengths_nm: list[JsonNumber | None]
+    values: list[JsonNumber]
+
+
 class SpectrumRecordResponse(SpectrumRecordIdentity):
+    ccd_columns: SpectrumCcdColumns = None
     intensity_mode: Literal["stored", "legacy_2_0_2"] = None
     observation_lines: list[SpectrumObservationLine] = None
     sample_name: str | None = None
     sample_reps: list[int] = None
     band_name: str | None = None
     reference_offset_points: JsonNumber = None
+    method_compatible: bool = None
     method_notice: str = None
+    compensation_notice: str = None
     reference_step: JsonNumber | None = None
     exposure_segment: SpectrumExposure | None = None
     layout: dict[str, Any] = None

@@ -104,7 +104,8 @@ def legacy_quadratic_fit(wavelengths: list[float], positions: list[float]) -> li
 
 
 def _calibration_position(wavelength: float, coefficients: list[float]) -> float:
-    return _evaluate(coefficients, wavelength)
+    # SpecDirect 的六项 WsCof 是 A、B、C、误差、波长下限、上限。拟合草稿另可含四个三次系数。
+    return _evaluate(coefficients[:3] if len(coefficients) == 6 else coefficients, wavelength)
 
 
 def legacy_results(coefficients: list[float], points: list[dict]) -> dict | None:

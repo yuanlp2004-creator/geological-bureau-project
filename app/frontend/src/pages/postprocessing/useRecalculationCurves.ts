@@ -96,5 +96,6 @@ export function useRecalculationCurves({ token, active, editable, curveId, selec
       return next
     })
   }
-  return { details, draft, drafts, draftPending, workspace, curveError, fitting, fitDraft, adjustDraft, restoreDraft }
+  return { details, draft, drafts, draftPending, workspace, curveError, fitting, fitDraft, adjustDraft, restoreDraft,
+    clearDrafts: () => setDrafts({}) }
 }

@@ -1,6 +1,8 @@
 """Number-only acquisition must use the explicit current selections, never list order."""
 import json
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 import sys
 
 import pytest
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.config import AppConfig
 from backend.main import create_app
+from backend.upgrade import prepare_database_upgrade
 from backend.modules.devices import DeviceError
 from backend.modules.devices.service import DeviceService
 from backend.modules.sample_queues import SampleQueueService
@@ -43,6 +46,241 @@ def select_context(call):
         'items': [{'pre_name': 'A1234567890123456789', 'repeats': 3}, {'pre_name': 'S1', 'repeats': 2}]})
     call('/sample-queues/current', {'queue_id': queue['id']}, 'PUT')
     return profile, queue
+
+
+def _one_repeat(call, task):
+    url = f"/acquisitions/tasks/{task['id']}"
+    call(url + '/start', {})
+    for _ in range(12):
+        result = call(url + '/step?single_repeat=true', {})
+        if result['status'] in {'between_repeats', 'completed'}:
+            return result
+    pytest.fail(result['status'])
+
+
+def test_skipped_rows_never_start_and_queue_completion_tracks_edits(client_state):
+    client, runtime, headers, call, method = client_state
+    select_context(call)
+    service = runtime.sample_queue_service()
+    queue = service.create("跳过零次", [{"pre_name": name, "repeats": count}
+                                      for name, count in [("", 0), ("NamedZero", 0), ("Ready", 1)]], None)
+    qid = queue["id"]
+    call("/sample-queues/current", {"queue_id": qid}, "PUT")
+    assert call("/acquisitions/sample-context")["item"]["name"] == "Ready"
+    for row in queue["items"][:2]:
+        result = client.post("/api/v1/acquisitions/tasks", headers=headers, json={
+            "method_id": method["id"], "queue_id": qid, "queue_item_id": row["id"]})
+        assert result.status_code == 409 and result.json()["detail"]["code"] == "queue_item_skipped"
+    completed = _one_repeat(call, call("/acquisitions/sample-sessions", {"name": "零次占位"}))
+    assert completed["status"] == "completed"
+    assert service.get(qid)["status"] == "completed"
+    exhausted = client.get("/api/v1/acquisitions/sample-context", headers=headers)
+    assert exhausted.status_code == 422 and "0 次" in exhausted.json()["detail"]["message"]
+    changed = service.update(qid, [*queue["items"], {"pre_name": "N", "repeats": 1}], None)
+    assert changed["status"] == "ready"
+    assert call("/acquisitions/sample-context")["item"]["name"] == "N"
+    assert service.delete_item(qid, changed["items"][-1]["id"], None)["status"] == "completed"
+    with runtime.database.read() as db:
+        assert db.execute("SELECT status FROM sample_queues WHERE id=?", (qid,)).fetchone()[0] == "completed"
+
+
+def test_temporary_identity_uses_method_standards_without_treating_s_prefix_as_a_standard(client_state):
+    _, _, _, call, method = client_state
+    select_context(call)
+    url = f"/methods/{method['id']}"
+    lid = call(url)["version"]["lines"][1]["id"]
+    line = json.loads(Path(__file__).with_name("fixtures").joinpath("station17-line.json").read_text("utf-8"))
+    line["standard_points"][2].update(name="RM1", active=False)
+    call(url + "/save", {"conditions": {"sample_repeats": 2, "standard_repeats": 3, "control_repeats": 4},
+                         "line_edit": {"line_id": lid, "input": line}})
+    for name, kind, repeat in [("SAMPLE", "test", 3), ("S-03", "test", 3), ("D13-4", "test", 4),
+                               ("rm1", "standard", 2), ("S9", "standard", 3), ("S99", "test", 3)]:
+        task = call("/acquisitions/tasks", {"name": name, "method_id": method["id"], "sample_name": name})
+        assert (task["sample_kind"], task["repeat_count"]) == (kind, repeat)
+
+
+def _measured_groups(call, draft):
+    base = f"/analyses/runs/{draft['id']}"
+    search = base + '/spectra/0/calibration'
+    # This two-frame simulator fixture has its true local maxima at 758 and 906.
+    # Explicitly centre both lines rather than relying on an edge of the scan.
+    lines = call(search + '?scope=all&measurement_passes=1')['positions']
+    reference = {row['line_id']: 758 for row in lines if row['line_type'] == 'baseline'}
+    all_points = {**reference, **{row['line_id']: 906 for row in lines if row['line_type'] == 'analysis'}}
+    def key(scope, points):
+        preview = call(search + '/preview?scope=' + scope + '&measurement_passes=1', {'search_points': points})
+        assert preview['measurement_ready'], preview['positions']
+        return preview['source_key']
+    run = call(base + '/start', {'calibration': {
+        'sample_position': 0, 'reference_search_points': reference, 'lines_search_points': all_points, 'passes': 1,
+        'reference_source_key': key('reference', reference), 'lines_source_key': key('all', all_points),
+    }})
+    for _ in range(12):
+        if run['status'] != 'running':
+            break
+        run = call(base + '/step', {})
+    assert run['status'] == 'completed'
+    return call(base + '/quality/recalculate', {})['quality']['latest_snapshot']['groups']
+
+
+def test_queue_repeat_owner_blocks_another_session_and_old_draft_until_explicit_retest(client_state):
+    client, runtime, headers, call, _ = client_state
+    _, queue = select_context(call)
+    sessions = '/acquisitions/sample-sessions'
+    original = call(sessions, {'name': '保留原始重复'})
+    other = call(sessions, {'name': '较早准备的草稿'})
+    pending = _one_repeat(call, original)
+    assert pending['status'] == 'between_repeats'
+    path = f"/acquisitions/tasks/{original['id']}"
+    for url, body in [(sessions, {'name': '另测'}), (f"/acquisitions/tasks/{other['id']}/start", {})]:
+        blocked = client.post('/api/v1' + url, headers=headers, json=body)
+        assert blocked.status_code == 409
+        detail = blocked.json()['detail']
+        assert detail['code'] == 'queue_item_in_progress' and detail['details']['task_id'] == original['id']
+    assert call(path + '/stop', {})['status'] == 'between_repeats'
+    continued = _one_repeat(call, pending)
+    assert continued['completed_repeats'] == 2
+    retry = call(path + '/retest', {})
+    assert retry['status'] == 'draft' and retry['samples'] == [] and retry['queue_item_id'] == queue['items'][0]['id']
+    assert call(path)['status'] == 'stopped' and call(path)['samples'] == continued['samples']
+    assert not call('/sample-queues/current')['items'][0]['spectrum_hash']
+    assert client.post('/api/v1' + path + '/start', headers=headers).status_code == 409
+    for _ in range(3):
+        retry = _one_repeat(call, retry)
+    assert retry['status'] == 'completed' and retry['completed_repeats'] == 3
+    assert call('/sample-queues/current')['items'][0]['spectrum_hash'] == retry['result_sha256']
+
+
+def test_legacy_partial_queue_conflict_can_stop_without_overwriting_winner(client_state):
+    client, runtime, headers, call, _ = client_state
+    _, queue = select_context(call)
+    pending = _one_repeat(call, call('/acquisitions/sample-sessions', {'name': '历史续测'}))
+    path = f"/acquisitions/tasks/{pending['id']}"
+    with runtime.database.write() as db:
+        SampleQueueService(runtime.database).attach_acquisition(queue['id'], queue['items'][0]['id'], 'b' * 64,
+                                                               None, connection=db)
+    for action in ('/start', '/step', '/retest'):
+        blocked = client.post('/api/v1' + path + action, headers=headers)
+        assert blocked.status_code == 409 and blocked.json()['detail']['code'] == 'queue_item_already_acquired'
+    stopped = call(path + '/stop', {})
+    assert stopped['status'] == 'stopped' and '已结束未完成的重复' in stopped['last_message']
+    assert stopped['samples'] == pending['samples']
+    assert call('/sample-queues/current')['items'][0]['spectrum_hash'] == 'b' * 64
+
+
+def test_deleted_unnamed_successor_does_not_block_new_draft_or_duplicate_on_retry(client_state):
+    client, _, headers, call, _ = client_state
+    select_context(call)
+    first = _one_repeat(call, call('/acquisitions/sample-sessions', {'name': '临时', 'naming_mode': 'post'}))
+    advance = f"/acquisitions/tasks/{first['id']}/next-unnamed"
+    second = _one_repeat(call, call(advance, {}))
+    blocked = client.post('/api/v1' + advance, headers=headers)
+    assert blocked.status_code == 409 and blocked.json()['detail']['code'] == 'unnamed_sample_advanced'
+    assert client.delete(f"/api/v1/acquisitions/tasks/{second['id']}", headers=headers).status_code == 204
+    next_draft = call(advance, {})
+    assert next_draft['id'] > second['id'] and next_draft['status'] == 'draft'
+    assert call(advance, {})['id'] == next_draft['id']
+    assert [r['id'] for r in call('/acquisitions/tasks?include_discarded=false')] == [next_draft['id'], first['id']]
+
+
+def test_confirmed_capture_numbers_freeze_identity_and_repeats_only_for_new_runs(client_state):
+    client, runtime, headers, call, _ = client_state
+    select_context(call)
+    sessions = '/acquisitions/sample-sessions'
+    first = _one_repeat(call, call(sessions, {'name': '后编号', 'naming_mode': 'post'}))
+    second = _one_repeat(call, call(f"/acquisitions/tasks/{first['id']}/next-unnamed", {}))
+    ids = [task['samples'][0]['id'] for task in (first, second)]
+    payload = {'acquisition_sample_ids': ids}
+    run = '/analyses/runs'
+    before = call(run, payload)
+    assert [item['sample_name'] for item in before['samples']] == ['', '']
+    numbers = '/spectra/sample-numbers?group=session:' + first['excitation_condition']['sample_session_id']
+    def save(entries):
+        call(numbers, {'revision': call(numbers)['revision'], 'entries': entries}, 'PUT')
+    save([{'name': 'U1', 'repeats': 2}])
+    assert len(call('/acquisitions/tasks?include_discarded=false&search=U1')) == 2
+    assert all(s['sample_name'] == 'U1' for s in runtime.acquisition_service().spectrum_records())
+    assert {r['id'] for r in call('/spectra/records') if r['sample_name'] == 'U1' and r['sample_name_original'] == ''} == {
+        f'sample:{i}' for i in ids}
+    detail = call(f'/spectra/sample:{ids[0]}?detail=summary')
+    assert detail['sample_name'] == 'U1' and detail['sample_name_original'] == ''
+    samples = {s['id']: s for s in call('/analyses/options')['samples']}
+    confirmation = [{key: samples[i][key] for key in ('sample_name', 'number_position', 'number_group')} for i in ids]
+    assert all(samples[i]['sample_name'] == 'U1' and samples[i]['sample_name_original'] == '' for i in ids)
+    grouped = call(run, {**payload, 'confirmed_capture_numbers': confirmation})
+    frozen = grouped['input_snapshot']
+    assert frozen['sample_numbering']['entries'] == [{'name': 'U1', 'repeats': 2}]
+    assert [(s['name'], s['sample_group_position'], s['numbered_repeat_index']) for s in frozen['samples']] == [
+        ('U1', 0, 0), ('U1', 0, 1)]
+    group, = _measured_groups(call, grouped)
+    assert group['sample_name'] == 'U1' and group['statistics']['effective_count'] == 2
+    assert [m['repeat_index'] for m in group['members']] == [0, 1]
+    save([{'name': 'S1', 'repeats': 1}, {'name': 'X', 'repeats': 1}])
+    samples = {s['id']: s for s in call('/analyses/options')['samples']}
+    assert samples[ids[0]]['sample_kind'] == 'standard' and samples[ids[1]]['sample_kind'] == 'normal'
+    stale = client.post('/api/v1' + run, headers=headers, json={**payload, 'confirmed_capture_numbers': confirmation})
+    assert stale.status_code == 409 and stale.json()['detail']['code'] == 'analysis_capture_number_changed'
+    current_run = call(run, payload)
+    current = current_run['input_snapshot']['samples']
+    assert [(s['name'], s['numbered_kind'], s['sample_group_position']) for s in current] == [
+        ('S1', 'standard', 0), ('X', 'normal', 1)]
+    assert [(g['sample_name'], g['sample_kind']) for g in _measured_groups(call, current_run)] == [
+        ('S1', 'standard'), ('X', 'normal')]
+    explicit = call(run, {**payload, 'sample_numbering': [{'name': 'R', 'repeats': 2}]})
+    assert [s['name'] for s in explicit['input_snapshot']['samples']] == ['R', 'R']
+    assert [s['capture_name'] for s in explicit['input_snapshot']['samples']] == ['S1', 'X']
+    assert all(s['sample_name_original'] == '' for s in explicit['input_snapshot']['samples'])
+    assert call(f"{run}/{grouped['id']}")['input_snapshot'] == frozen
+    assert call(f"{run}/{before['id']}")['input_snapshot'] == before['input_snapshot']
+    assert call(f"/acquisitions/tasks/{first['id']}")['samples'] == first['samples']
+    assert call(f"/spectra/sample-numbers?group=task:{first['id']}")['records'][0]['sample_name'] == 'S1'
+    save([{'name': '', 'repeats': 0}, {'name': 'X', 'repeats': 1}])
+    cleared = call(run, payload)
+    assert [(s['sample_name'], s['acquisition_sample_id']) for s in cleared['samples']] == [('X', ids[1])]
+    assert cleared['input_snapshot']['sample_numbering'] == {
+        'entries': [{'name': '', 'repeats': 0}, {'name': 'X', 'repeats': 1}], 'source_sample_ids': ids}
+    group, = _measured_groups(call, cleared)
+    assert group['sample_name'] == 'X' and group['sample_group_position'] == 1
+    rejected = client.post('/api/v1' + run, json={'acquisition_sample_ids': ids[:1]}, headers=headers)
+    assert rejected.status_code == 422 and rejected.json()['detail']['code'] == 'analysis_sample_names_required'
+
+
+def test_upgrade_v37_keeps_original_labels_and_later_corrections(client_state):
+    _, runtime, _, call, _ = client_state
+    select_context(call)
+    task = _one_repeat(call, call('/acquisitions/sample-sessions', {'name': '升级保留样号'}))
+    sample = task['samples'][0]
+    key = f"sample:{sample['id']}"
+    db = runtime.database
+    with db.write() as con:
+        con.execute('DROP TABLE acquisition_sample_numbers')
+        con.execute('DELETE FROM schema_migrations WHERE version>=38')
+        con.execute("INSERT INTO spectrum_viewer_sample_numbers VALUES (?, 'S1', 1)", (key,))
+        con.execute("INSERT INTO spectrum_viewer_sample_numbers VALUES ('raw:1', 'RAW', 1)")
+    upgrade = prepare_database_upgrade(db.path)
+    assert upgrade['status'] == 'upgraded' and upgrade['from_schema_version'] == 37
+    with closing(sqlite3.connect(upgrade['backup_path'])) as backup:
+        assert backup.execute("PRAGMA integrity_check").fetchone()[0] == 'ok'
+        assert backup.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 37
+        assert backup.execute('SELECT number_name FROM spectrum_viewer_sample_numbers WHERE record_key=?', (key,)).fetchone()[0] == 'S1'
+        assert not backup.execute("SELECT name FROM sqlite_schema WHERE name='acquisition_sample_numbers'").fetchone()
+    url = f"/spectra/sample-numbers?group=task:{task['id']}"
+    assert call(url)['records'][0]['sample_name'] == 'S1'
+    payload = {'acquisition_sample_ids': [sample['id']]}
+    result = call('/analyses/runs', payload)['input_snapshot']['samples'][0]
+    assert result['name'] == 'S1' and result['numbered_kind'] == 'standard'
+    assert result['sample_name_original'] == sample['sample_name']
+    call(url, {'revision': call(url)['revision'], 'entries': [{'name': 'U7', 'repeats': 1}]}, 'PUT')
+    assert prepare_database_upgrade(db.path)['status'] == 'not_required'
+    db.initialize()
+    assert call(url)['records'][0]['sample_name'] == 'U7'
+    assert call('/analyses/runs', payload)['input_snapshot']['samples'][0]['name'] == 'U7'
+    with db.read() as con:
+        assert con.execute('SELECT number_name FROM spectrum_viewer_sample_numbers WHERE record_key=?', (key,)).fetchone()[0] == 'S1'
+        assert con.execute('SELECT COUNT(*) FROM acquisition_sample_numbers').fetchone()[0] == 1
+        assert con.execute("SELECT number_name FROM spectrum_viewer_sample_numbers WHERE record_key='raw:1'").fetchone()[0] == 'RAW'
+        assert con.execute('PRAGMA foreign_key_check').fetchall() == []
+        assert con.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 
 
 def test_number_only_uses_current_sources_and_keeps_task_snapshot(client_state):

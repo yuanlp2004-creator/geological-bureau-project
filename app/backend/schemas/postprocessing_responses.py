@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from .analysis_responses import AnalysisCurvePoint, AnalysisCurveSnapshot, CalculationProfile, CoordinateType, FitMode
+from .analysis_responses import AnalysisCurvePoint, AnalysisCurveRange, AnalysisCurveSnapshot, CalculationProfile, CoordinateType, FitMode
 from .responses import JsonNumber, OpenResponse
 
 
@@ -79,11 +79,14 @@ class RecalculationSource(OpenResponse):
     id: str
     kind: Literal["result", "sample"]
     label: str
+    original_name: str | None = None
     source_sha256: str | None
     measure_time: str | None
     format: str = None
     method_id: int | None = None
     method_match_status: str | None = None
+    pdt_versions: list[int] = None
+    pdt_issue: str = None
     task_id: int = None
     repeat_index: int = None
     method_version_id: int | None = None
@@ -98,6 +101,7 @@ class RecalculationCurve(OpenResponse):
 
 class RecalculationCurveOption(RecalculationCurve):
     id: int
+    curve_source: Literal["method_standards"] = None
     method_version_id: int
     calculation_profile: CalculationProfile
     method_name: str
@@ -107,6 +111,9 @@ class RecalculationCurveOption(RecalculationCurve):
 
 
 class PostProcessingRecalculationOptions(OpenResponse):
+    next_result: int = None
+    next_sample: int = None
+    next_curve: int = None
     methods: list[RecalculationMethod]
     sources: list[RecalculationSource]
     curve_snapshots: list[RecalculationCurveOption]
@@ -126,9 +133,15 @@ class RecalculationCurveVariant(RecalculationCurve):
     fit: dict[str, Any]
 
 
-class RecalculatedLine(OpenResponse):
+class RecalculatedLine(AnalysisCurveRange):
     line_id: str
     sample_name: str
+    repeat_index: int = None
+    source_record_id: str = None
+    acquisition_task_id: int = None
+    acquisition_sample_id: int = None
+    ccd_point: int | None = None
+    position_source: str | None = None
     quantitative_signal: JsonNumber
     calculated_value: JsonNumber
     curve_snapshot_id: int

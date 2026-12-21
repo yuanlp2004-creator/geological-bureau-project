@@ -34,6 +34,7 @@ class SampleQueueRename(BaseModel):
 
 
 class SampleQueueImport(BaseModel):
+    replace_revision: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     filename: str = Field(default="queue.sam", min_length=1, max_length=255)
     content: str | None = Field(default=None, min_length=1, max_length=5_000_000)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import sqlite3
 import struct
@@ -527,7 +528,7 @@ def test_recalculation_uses_exact_curve_and_preserves_pdt_source(tmp_path: Path,
                 "oad_json,matrix_blob,matrix_sha256) VALUES "
                 "('pdt-run','pdt-source',0,'pdt',?,?,?)"
             ),
-            (json.dumps(payload), matrix, "matrix-sha"),
+            (json.dumps(payload), matrix, hashlib.sha256(matrix).hexdigest()),
         )
     result = service.recalculate(
         {
@@ -578,7 +579,7 @@ def seed_recalculation_curve_review(database: Database, data_dir: Path) -> dict:
         }
         source_id = db.execute("INSERT INTO result_matrices(import_run_id,source_sha256,record_index,format,payload_json,"
                                "matrix_blob,matrix_sha256) VALUES ('curve-review-pdt','pdt-source',0,'pdt',?,?,?)",
-                               (json.dumps(payload), matrix, "curve-review-pdt")).lastrowid
+                               (json.dumps(payload), matrix, hashlib.sha256(matrix).hexdigest())).lastrowid
     return {"run_id": run_id, "method_id": run["method_id"], "version_id": version_id, "curve_id": snapshot["id"],
             "curve_sha": snapshot["result_sha256"], "source_id": f"result:{source_id}"}
 

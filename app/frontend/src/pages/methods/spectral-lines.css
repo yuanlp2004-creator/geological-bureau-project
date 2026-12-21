@@ -1,0 +1,119 @@
+/* 谱线清单与波长摘要共用数字字宽，保持切换时的读数位置。 */
+.spectral-workbench {
+  font-variant-numeric: tabular-nums;
+  --spectral-label: color-mix(in srgb, var(--ui-muted) 72%, var(--ui-text));
+  --spectral-highlight: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-selected));
+}
+
+.spectral-workbench :is(.spectral-actions, .spectral-steps) > .secondary-button svg {
+  color: var(--ui-muted);
+}
+
+.spectral-workbench .spectral-columns {
+  box-shadow: inset 0 -1px var(--ui-border);
+  font-weight: 500;
+}
+
+:root .app-shell .spectral-workbench .spectral-line-card {
+  font-variant-numeric: tabular-nums;
+  border-radius: 4px;
+}
+
+:root .app-shell .spectral-workbench .spectral-line-card:not(.active) {
+  background: transparent;
+}
+
+:root .app-shell .spectral-workbench .spectral-line-card:not(.active):enabled:hover {
+  background: var(--ui-soft);
+}
+
+:root .app-shell .methods-page .spectral-workbench .spectral-line-card.active {
+  background: var(--spectral-highlight);
+}
+
+.spectral-workbench .spectral-element {
+  display: grid;
+  place-items: center;
+  width: min(48px, 100%);
+  min-height: min(48px, calc(var(--line-control) + 20px));
+  margin-inline: auto;
+  border-radius: 8px;
+  background: var(--ui-selected);
+  font-size: clamp(20px, 3.6cqi, 25px);
+  overflow-wrap: anywhere;
+}
+
+.spectral-workbench .spectral-direction {
+  align-self: center;
+  margin-top: 0;
+}
+
+.spectral-workbench .spectral-point[title] {
+  padding: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--ui-accent) 65%, var(--ui-text));
+  text-align: start;
+}
+
+:root .app-shell .methods-page .spectral-workbench .spectral-editor-surface .field > span:first-child {
+  color: var(--spectral-label);
+}
+
+:root .app-shell .methods-page .spectral-workbench .spectral-actual > span:last-of-type {
+  color: var(--ui-muted);
+}
+
+:root .app-shell .methods-page .spectral-workbench :is(.spectral-form-grid, .spectral-exposure-block) .field input.numeric-input {
+  text-align: right;
+}
+
+:root .app-shell .spectral-workbench .spectral-editor-surface .field :is(input, select) {
+  border-radius: 4px;
+}
+
+:root[data-theme='dark'] .app-shell .spectral-workbench .spectral-editor-surface .field
+  :is(input, select):enabled:valid:not([aria-invalid='true']) {
+  background-color: var(--ui-soft);
+}
+
+:root .app-shell .spectral-workbench .spectral-editor-surface .field
+  :is(input, select):disabled:not([aria-invalid='true']) {
+  background-color: color-mix(in srgb, var(--surface) 52%, var(--ui-border));
+  border-color: var(--ui-border);
+}
+
+:root .app-shell .spectral-workbench .spectral-editor-surface .field
+  :is(input, select):focus:valid:not([aria-invalid='true']) {
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+}
+
+/* 行列标题跟随当前点。焦点、无效值和停用划线继续沿用原有规则。 */
+:root[data-theme='dark'] .spectral-workbench .standard-points-wrap {
+  --ui-border: color-mix(in srgb, var(--ui-control-border) 30%, var(--surface));
+}
+
+.spectral-workbench .standard-points-table th {
+  font-size: 12px;
+}
+
+.spectral-workbench .standard-points-table th[data-current-axis] {
+  background: var(--spectral-highlight);
+  color: var(--ui-accent);
+  font-weight: 600;
+}
+
+:root .app-shell .methods-page .spectral-workbench .standard-points-table
+  :is(.standard-point-display, .standard-point-value) {
+  font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+  border-radius: 2px;
+}
+
+.spectral-workbench .standard-points-table td[data-standard-selected] {
+  background: var(--spectral-highlight);
+}
+
+.spectral-workbench .standard-points-table td[data-standard-selected] .standard-point-display {
+  font-weight: 600;
+}

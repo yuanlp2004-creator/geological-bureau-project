@@ -435,7 +435,8 @@
       "diagnostic_path": "/api/v1/spectrum-migration/runs?limit=1",
       "diagnostic_tables": [
         "spectrum_migration_runs",
-        "spectrum_bands"
+        "spectrum_bands",
+        "spectrum_viewer_sample_numbers"
       ],
       "diagnostic_response": "object",
       "diagnostic_note": ""
@@ -539,8 +540,7 @@
       ],
       "diagnostic_path": "/api/v1/spectra/records?limit=1",
       "diagnostic_tables": [
-        "spectrum_bands",
-        "spectrum_viewer_sample_numbers"
+        "spectrum_bands"
       ],
       "diagnostic_response": "list",
       "diagnostic_note": ""
@@ -766,6 +766,7 @@
         "acquisition.task.completed",
         "acquisition.repeat.start",
         "acquisition.interval.mark",
+        "acquisition.sample.positions.save",
         "acquisition.sample.rename",
         "acquisition.sample.discard",
         "acquisition.turn.position",
@@ -794,6 +795,7 @@
         "repeat-and-preheat",
         "post-acquisition-rename",
         "realtime-measurements",
+        "saved-sample-line-positions",
         "sample-discard",
         "method-owned-sample-turns",
         "arc-peak-monitoring",
@@ -890,6 +892,8 @@
         "analysis.curve.set_active",
         "analysis.curve.adjust",
         "analysis.curve.adapt_control",
+        "analysis.curve.auto_correct",
+        "analysis.curve.restore_method",
         "analysis.curve.restore",
         "analysis.curve.restore_all",
         "analysis.curve.fit",
@@ -996,7 +1000,8 @@
         "methods",
         "analysis",
         "acquisition",
-        "legacy-migration"
+        "legacy-migration",
+        "devices"
       ],
       "capabilities": [
         "full-interval-view",

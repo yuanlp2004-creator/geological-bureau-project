@@ -25,6 +25,8 @@
 }
 :root .app-shell .remaining-page .sample-entry-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   justify-content: flex-end;
 }
 @media (max-width: 900px) {

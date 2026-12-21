@@ -102,6 +102,20 @@
   gap: 4px 10px;
 }
 .capture-monitoring-detail { min-width: 0; overflow-wrap: anywhere; }
+.legacy-capture-desk .capture-monitoring:is([data-monitoring-state="alert"], [data-monitoring-state="retrying"]) {
+  background: var(--ui-warning-bg);
+  color: var(--ui-warning);
+  border-inline-start: 3px solid currentColor;
+  max-height: 5em;
+  overflow: auto;
+}
+.legacy-capture-desk .capture-monitoring[data-monitoring-state="failed"] {
+  color: var(--capture-stop-fg);
+  background: var(--capture-stop-bg);
+  border-inline-start: 3px solid currentColor;
+  max-height: 5em;
+  overflow: auto;
+}
 .capture-monitoring[data-monitoring-state='alert'] strong,
 .capture-monitoring[data-monitoring-state='manual'] strong,
 .capture-monitoring-actions [role='alert'] { color: var(--ui-warning, var(--amber)); }
@@ -162,7 +176,7 @@
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .classic-ccd-picker { display: flex; position: relative; align-items: center; gap: 4px; flex: 0 0 36px; width: 36px; height: 24px; padding: 0 3px; overflow: hidden; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .classic-ccd-picker select { position: absolute; inset: 0; opacity: 0; width: 36px; min-width: 36px; height: 24px; min-height: 24px; cursor: pointer; }
 :root .app-shell .legacy-capture-desk .classic-ccd-picker > span { width: 0; height: 0; border-top: 4px solid var(--muted); border-inline: 3px solid transparent; }
-:root .app-shell .legacy-capture-desk .classic-ccd-picker:has(select:disabled) { opacity: .5; }
+:root .app-shell .legacy-capture-desk .classic-ccd-picker:is([data-disabled], fieldset:disabled *) { opacity: .5; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk :is(.inspector-empty, .legacy-plot-frame) { position: relative; display: flex; flex: 1; min-height: 0; width: auto; margin: 0; padding: 0; border: 0; border-radius: 0; background: var(--spec-board); color: var(--ink); }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .inspector-empty { align-items: center; justify-content: center; text-align: center; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .inspector-empty::first-line { background: transparent; }
@@ -326,3 +340,165 @@
 :root .app-shell .spectroscopy-workbench .capture-processing { position: fixed; z-index: 130; left: max(240px, 20%); right: 16px; bottom: 16px; max-height: 48dvh; overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 28px rgb(0 0 0 / 20%); }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-task-details .spectroscopy-setup .surface-heading,
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-task-fields .surface-heading { display: flex; }
+
+/* Capture controls follow the usable dock height, including when the log is expanded.
+   The records, live plot and command rail retain their original dock widths. */
+:root .app-shell .spectroscopy-workbench[data-stage='capture']:is(
+  [data-mode='sample-acquisition'],
+  [data-mode='evaporation-acquisition'],
+  [data-mode='dispersion']
+) .spectroscopy-console.legacy-capture-desk {
+  --rail-rule: color-mix(in srgb, var(--ui-border) 82%, var(--surface));
+  --rail-border: color-mix(in srgb, var(--ui-control-border) 56%, var(--surface));
+  --rail-tint: color-mix(in srgb, var(--ui-soft) 74%, var(--surface));
+  border-radius: 10px;
+
+  /* A hidden dock leaves a zero-width track. Keep the plot in the flexible middle track. */
+  & .legacy-dock-body > .legacy-record-dock { grid-area: 1 / 1; }
+  & .legacy-dock-body > .spectroscopy-view { grid-area: 1 / 2; }
+  & .legacy-dock-body > .spectroscopy-operator { grid-area: 1 / 3; }
+
+  & .legacy-window-caption { padding-inline: 14px; background: var(--rail-tint); }
+  & .capture-task-caption > strong { font-weight: 600; }
+  & .capture-caption-status { border: none; border-radius: 5px; }
+  & .capture-turn-pages button { border-color: var(--rail-rule); font-variant-numeric: tabular-nums; }
+  & .capture-turn-pages button[aria-pressed='true'] {
+    color: var(--ui-accent);
+    background: var(--ui-selected);
+    border-color: color-mix(in srgb, var(--ui-accent) 30%, transparent);
+    box-shadow: none;
+  }
+  & .capture-turn-pages button[aria-pressed='true'] span { color: inherit; }
+  & .legacy-main-toolbar { padding-inline: 10px; }
+  & .spectroscopy-line-bar label { gap: 6px; color: var(--ui-muted); }
+  & .spectroscopy-line-bar :is(input, select):not(:focus, [aria-invalid='true']) { border-color: var(--rail-border); }
+  & .legacy-dock-caption { padding-inline: 12px 8px; background: var(--rail-tint); }
+  & .legacy-dock-caption h2 { color: var(--ink); font-size: 13px; font-weight: 600; }
+  & .legacy-dock-close:enabled:is(:hover, :focus-visible) { background: var(--ui-selected); color: var(--ui-accent); }
+  & :is(.spectroscopy-input-toolbar, .capture-record-actions) {
+    min-height: 30px;
+    padding: 2px 7px;
+    border-color: var(--rail-rule);
+    background: var(--surface);
+  }
+  & .capture-record-table th { color: var(--ui-muted); background: var(--rail-tint); }
+  & .capture-record-table tbody td { font-variant-numeric: tabular-nums; }
+  & .capture-record-table .legacy-empty-record td { border: none; }
+  & .capture-record-table .legacy-empty-record .capture-empty-message {
+    padding: 16px 12px 12px 0 !important;
+    color: var(--ui-muted);
+    font-size: 12px;
+    text-align: center;
+    line-height: 1.65;
+  }
+
+  & .spectroscopy-operator { container: command-rail / size; }
+  & .spectroscopy-operator fieldset {
+    --inset: clamp(10px, 7cqw, 18px);
+    --space: clamp(8px, 5cqh - 12px, 24px);
+    margin: 0 var(--inset);
+    padding-inline: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  & .spectroscopy-operator fieldset legend {
+    float: left;
+    grid-column: 1 / -1;
+    padding: 0;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  & .spectroscopy-operator .spectroscopy-sample-input {
+    padding-block: var(--space);
+    gap: clamp(6px, 2cqh, 14px) 10px;
+    border-bottom: 1px solid var(--rail-rule);
+  }
+  & .spectroscopy-sample-input :is(input, select) {
+    height: clamp(28px, 3cqh + 14px, 36px);
+    padding-inline: 7px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  & .spectroscopy-sample-input :is(input, select):not(:focus, [aria-invalid='true']) { border-color: var(--rail-border); }
+  & .spectroscopy-sample-input input[readonly] { color: var(--ui-muted); border-color: var(--rail-rule); }
+  & .spectroscopy-command-area {
+    flex: 0 1 auto;
+    padding-block: var(--space) 10px;
+    scrollbar-gutter: auto;
+  }
+  & .capture-context {
+    margin-top: 4px;
+    gap: 4px 8px;
+    font-size: 12px;
+    color: var(--ui-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  & .legacy-running-state {
+    margin: 3px 0 0;
+    text-align: left;
+    font-weight: 500;
+    color: var(--ui-accent);
+  }
+  & .spectroscopy-controls {
+    --command-gap: clamp(8px, 3cqh - 4px, 18px);
+    flex: none;
+    min-height: min-content;
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+    gap: var(--command-gap);
+    margin: 0;
+    padding: var(--command-gap) 0 0;
+    align-content: start;
+  }
+  & .spectroscopy-controls button {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 16px;
+    gap: 4px;
+    height: clamp(30px, 4cqh + 14px, 42px);
+    min-height: 30px;
+    padding-inline: 12px;
+    font-size: 13px;
+    line-height: 1.3;
+  }
+  & .spectroscopy-controls button:not([data-command='start'], [data-command='stop']) {
+    border-color: var(--rail-border);
+  }
+  & .spectroscopy-controls button:not([data-command='start'], [data-command='stop']):enabled:is(:hover, :focus-visible) {
+    border-color: var(--ui-accent);
+    color: var(--ui-accent);
+    background: var(--ui-selected);
+  }
+  & .spectroscopy-controls button:disabled {
+    background: var(--ui-soft);
+    border-color: var(--ui-border);
+    color: color-mix(in srgb, var(--ui-muted) 78%, var(--surface));
+    opacity: 1;
+  }
+  & .spectroscopy-controls button:disabled .spectroscopy-action-icon { opacity: .65; }
+  @container command-rail (height < 490px) {
+    & .spectroscopy-operator fieldset { --space: 8px; }
+    & .spectroscopy-sample-input { row-gap: 6px; }
+    & .spectroscopy-sample-input label { gap: 3px; }
+    & .spectroscopy-command-area { padding-bottom: 6px; }
+    & .spectroscopy-controls { --command-gap: 8px; }
+    & .spectroscopy-controls[data-single-turn='true'] button { height: 30px; min-height: 30px; font-size: 12px; }
+  }
+  @container command-rail (height < 410px) {
+    & .spectroscopy-operator fieldset { --space: 4px; }
+    & .spectroscopy-sample-input { row-gap: 3px; }
+    & .spectroscopy-controls button { height: 28px; min-height: 28px; padding-block: 2px; }
+    & .spectroscopy-controls[data-single-turn='true'] button { height: 28px; min-height: 28px; }
+    & .capture-context { margin-top: 0; font-size: 11px; }
+  }
+}
+.capture-line-adjustments {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.capture-position-save {
+  white-space: nowrap;
+}

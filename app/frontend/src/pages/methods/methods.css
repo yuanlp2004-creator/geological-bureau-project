@@ -497,133 +497,8 @@
   position: sticky;
   top: 92px;
 }
-.spectral-heading {
-  gap: 10px;
-}
-.spectral-heading h2 {
-  white-space: nowrap;
-}
-.spectral-sortbar {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 14px;
-  padding: 7px 8px;
-  border-radius: 5px;
-  background: #f6f8fa;
-}
-.spectral-sortbar span {
-  margin-right: auto;
-  color: #97a5b2;
-  font-size: 8px;
-  font-weight: 600;
-}
-.spectral-sortbar button {
-  padding: 4px 7px;
-  color: #66809a;
-  border: 1px solid #dce5ed;
-  border-radius: 4px;
-  background: #fff;
-  font-size: 8px;
-}
-.spectral-sortbar button:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-.spectral-line-list {
-  display: grid;
-  gap: 6px;
-  max-height: 610px;
-  margin-top: 9px;
-  overflow-y: auto;
-}
-.spectral-line-card {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px 8px;
-  color: #5d7287;
-  border: 1px solid #e5ebf0;
-  border-radius: 6px;
-  background: #fbfcfd;
-  text-align: left;
-}
-.spectral-line-card:hover {
-  border-color: #bdcfe1;
-  background: #fff;
-}
-.spectral-line-card.active {
-  border-color: #91b8e8;
-  background: #eef6ff;
-  box-shadow: inset 3px 0 #3479d5;
-}
 .spectral-line-card.disabled {
   opacity: 0.62;
-}
-.line-type-mark {
-  width: 7px;
-  height: 30px;
-  flex: 0 0 auto;
-  border-radius: 3px;
-  background: #3f83d6;
-}
-.line-type-mark.baseline {
-  background: #63788d;
-}
-.line-type-mark.internal_standard {
-  background: #8a69c4;
-}
-.line-type-mark.positioning {
-  background: #36a38a;
-}
-.line-main {
-  min-width: 0;
-  flex: 1;
-}
-.line-main strong,
-.line-main small {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.line-main strong {
-  color: #3e566d;
-  font-size: 10px;
-}
-.line-main strong b {
-  color: #2368bd;
-  font-size: 11px;
-}
-.line-main small {
-  margin-top: 4px;
-  color: #91a0ad;
-  font-size: 8px;
-}
-.line-badges {
-  max-width: 75px;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 3px;
-}
-.line-badges i {
-  padding: 3px 5px;
-  color: #657a8f;
-  border-radius: 3px;
-  background: #edf1f5;
-  font-size: 7px;
-  font-style: normal;
-}
-.line-badges i.critical {
-  color: #aa6535;
-  background: #fff0dd;
-}
-.line-badges i.off {
-  color: #9b5f5a;
-  background: #fae9e7;
 }
 .line-toolbar {
   display: flex;
@@ -648,15 +523,6 @@
   background: #f4f8fc;
   font-size: 9px;
   line-height: 1.5;
-}
-.spectral-form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 15px;
-}
-.spectral-form-grid.dense {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .detectability-card {
   display: grid;
@@ -702,40 +568,6 @@
 .detect-icon {
   margin: 0 !important;
   color: currentColor !important;
-}
-.spectral-toggle-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr minmax(100px, 0.65fr);
-  align-items: end;
-  gap: 10px;
-  margin-top: 12px;
-}
-.spectral-toggle-grid > label:not(.field) {
-  min-height: 53px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid #e2e8ee;
-  border-radius: 5px;
-  background: #fbfcfd;
-}
-.spectral-toggle-grid input[type='checkbox'] {
-  width: auto;
-  accent-color: var(--blue);
-}
-.spectral-toggle-grid strong,
-.spectral-toggle-grid small {
-  display: block;
-}
-.spectral-toggle-grid strong {
-  color: #50667c;
-  font-size: 9px;
-}
-.spectral-toggle-grid small {
-  margin-top: 3px;
-  color: #99a6b2;
-  font-size: 7px;
 }
 .spectral-section-title {
   display: flex;
@@ -787,7 +619,7 @@
 }
 :root .app-shell .methods-page .standard-points-table :is(th, td) {
   padding: 0;
-  height: 29px;
+  height: var(--point-height, 29px);
   border-right: 1px solid var(--ui-border);
   border-bottom: 1px solid var(--ui-border);
 }
@@ -810,7 +642,7 @@
   display: block;
   width: 100%;
   min-width: 0;
-  height: 29px;
+  height: var(--point-height, 29px);
   min-height: 0;
   padding: 0 5px;
   background: transparent;
@@ -828,7 +660,7 @@
 .standard-point-display {
   position: absolute;
   inset: 0 5px auto;
-  line-height: 29px;
+  line-height: var(--point-height, 29px);
   pointer-events: none;
   overflow: hidden;
   white-space: nowrap;
@@ -868,27 +700,6 @@
   font-weight: 500;
   letter-spacing: 0;
 }
-.spectral-savebar {
-  position: sticky;
-  bottom: 10px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  margin-top: 17px;
-  padding: 10px 11px;
-  border: 1px solid #ccdae7;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.97);
-  box-shadow: 0 7px 21px rgba(43, 67, 91, 0.11);
-}
-.spectral-savebar span {
-  margin-right: auto;
-  color: #8696a5;
-  font-size: 8px;
-}
-
 :root .app-shell .methods-page[data-navigation-view='print-preview'] .method-context-bar {
   padding: 10px 14px;
   gap: 12px;
@@ -1132,9 +943,6 @@
   .spectral-workbench {
     grid-template-columns: minmax(245px, 0.65fr) minmax(440px, 1.35fr);
   }
-  .spectral-form-grid.dense {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 .print-jobs .full-list {
   margin-top: 7px;
@@ -1250,19 +1058,6 @@
   :root .app-shell .methods-page .method-angle-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-.spectral-exposure-block {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--line);
-}
-.spectral-exposure-block > h3 {
-  grid-column: 1 / -1;
-  margin: 0;
-  font-size: 13px;
 }
 .method-open-dialog {
   width: min(560px, calc(100vw - 48px));

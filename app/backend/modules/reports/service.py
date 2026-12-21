@@ -13,7 +13,7 @@ from ...db import Database, utc_now
 from ...services import AppService
 from ...printing import SystemPrinters, VIRTUAL_PDF_PRINTER, PrintCancelled
 from ..analysis import AnalysisService
-from .rendering import _encode_table, _pdf, _table
+from .rendering import _encode_table, _pdf, _table, sample_key
 from .values import ReportError, _json, _sha
 
 
@@ -31,6 +31,54 @@ def _display_analysis_value(
         return text
     kind = "兼容值" if range_limited else "估计值"
     return f"{range_label}（{kind} {text}）"
+
+
+def _arrange_model(model: dict[str, Any], layout: str, *, source_order: bool = True) -> None:
+    """Freeze the two axes in source order. Old drafts keep their reviewed ordering."""
+    model["table_layout"] = layout
+    rows = model["rows"]
+    exchange = model["arrangement"] == "exchange"
+    if not source_order:
+        if model.get("source_kind") == "legacy_dat":
+            order = ("element", "sample_name") if exchange else ("sample_name", "element")
+            rows.sort(key=lambda row: tuple(row[key] for key in order))
+        elif exchange:
+            rows.sort(key=lambda row: (str(row["element"]), float(row["wavelength_nm"]), str(row["sample_name"])))
+        else:
+            rows.sort(key=lambda row: (str(row["sample_name"]), str(row["element"]), float(row["wavelength_nm"])))
+        return
+
+    model["source_order"] = True
+    groups: dict[str, dict[tuple, str]] = {}
+    for row in rows:
+        groups.setdefault(row["sample_name"], {})[sample_key(row)] = ""
+    # A real sample can already be named e.g. "A（第1组）". Reserve all raw
+    # names before assigning any display-only suffixes.
+    reserved = set(groups)
+    for name, by_name in groups.items():
+        if len(by_name) < 2:
+            continue
+        for ordinal, key in enumerate(by_name, 1):
+            base = f"{name}（第{ordinal}组）"
+            label = base
+            suffix = 1
+            while label in reserved:
+                label = f"{base} #{suffix}"
+                suffix += 1
+            reserved.add(label)
+            by_name[key] = label
+    for row in rows:
+        label = groups[row["sample_name"]][sample_key(row)]
+        if label:
+            row["sample_display_name"] = label
+    # The matrix renderer transposes the complete table. Sorting it by element
+    # here would reorder samples whose first non-empty element differs.
+    if layout == "detail" and exchange:
+        by_element: dict[tuple, list[dict]] = {}
+        for row in rows:
+            key = row["element"], row["wavelength_nm"], row["unit"]
+            by_element.setdefault(key, []).append(row)
+        model["rows"] = [row for group in by_element.values() for row in group]
 
 
 class ReportService:
@@ -55,25 +103,28 @@ class ReportService:
         except ResultMigrationError as exc:
             raise ReportError(exc.code, exc.message, exc.status_code, exc.details) from exc
         rows = []
+        sample_filter = str(filters.get("sample_name") or "").lower()
+        element_filter = str(filters.get("element") or "").lower()
         for source in sources:
             payload = source['payload']
-            for line_index, line in enumerate(payload['lines']):
-                for index, sample in enumerate(payload['sample_rows']):
-                    name, element = str(sample.get('name') or ''), str(line.get('element') or '')
-                    if str(filters.get('sample_name') or '').lower() not in name.lower() or str(filters.get('element') or '').lower() not in element.lower():
+            for index, sample in enumerate(payload['sample_rows']):
+                name = str(sample.get('name') or '')
+                if sample_filter not in name.lower():
+                    continue
+                for line_index, line in enumerate(payload['lines']):
+                    element = str(line.get('element') or '')
+                    if element_filter not in element.lower():
                         continue
                     value = source['values'][line_index * payload['band_count'] + index]
                     digits = max(0, min(9, int(line.get('digits') or 0)))
-                    rows.append({'sample_name': name, 'element': element, 'wavelength_nm': None,
+                    rows.append({'sample_name': name, 'sample_index': index, 'element': element, 'wavelength_nm': None,
                                  'calculated_value': value, 'display_value': format(Decimal(str(value)).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP), 'f'),
                                  'decimal_places': digits, 'unit': unit, 'curve_snapshot_id': None,
                                  'calculation_profile': '旧 DAT 导入值', 'qc_status': '旧文件未提供',
                                  'legacy_result_id': source['id'], 'source_sha256': source['source_sha256']})
-                    rows[-1]['sample_index']=index
         if not rows:
             raise ReportError('report_rows_empty', '筛选后没有可报告的 DAT 结果')
         order = ('sample_name', 'element') if arrangement == 'standard' else ('element', 'sample_name')
-        rows.sort(key=lambda row: tuple(row[key] for key in order))
         return {'columns': ['report_number', *order, 'wavelength_nm', 'calculated_value', 'unit', 'curve_snapshot_id', 'calculation_profile', 'qc_status'],
                 'rows': rows, 'runs': [], 'arrangement': arrangement, 'filters': filters, 'source_kind': 'legacy_dat',
                 'analysis_times': [source['payload'].get('measure_time') for source in sources],
@@ -186,6 +237,9 @@ class ReportService:
                 sample_name = str(sample.get("sample_name") or f"样品 {sample.get('acquisition_task_id', '')}")
                 if sample_filter and sample_filter not in str(sample_name).lower():
                     continue
+                group = sample.get('sample_group_position')
+                key = f'group:{group}' if group is not None else f"task:{sample.get('acquisition_task_id')}"
+                history = run.get('sample_number_history', {}).get(key)
                 for value in sample.get("values", []):
                     if element_filter and element_filter not in str(value.get("element") or "").lower():
                         continue
@@ -195,6 +249,7 @@ class ReportService:
                         {
                             "report_number": "",
                             "sample_name": sample_name,
+                            **({'sample_number_history': history} if history else {}),
                             "sample_id": (f"{run['id']}:{sample['sample_group_position']}" if "sample_group_position" in sample
                                           else sample.get("acquisition_task_id", sample_name)),
                             "element": value.get("element"),
@@ -221,7 +276,6 @@ class ReportService:
         if not rows:
             raise ReportError("report_rows_empty", "筛选后没有可报告的分析结果")
         if arrangement == "standard":
-            rows.sort(key=lambda item: (str(item["sample_name"]), str(item["element"]), float(item["wavelength_nm"])))
             columns = [
                 "report_number",
                 "sample_name",
@@ -234,7 +288,6 @@ class ReportService:
                 "qc_status",
             ]
         else:
-            rows.sort(key=lambda item: (str(item["element"]), float(item["wavelength_nm"]), str(item["sample_name"])))
             # Exchange arrangement changes the visible field order as well as row ordering.
             columns = [
                 "report_number",
@@ -258,7 +311,10 @@ class ReportService:
         run_ids = [int(value) for value in payload.get("analysis_run_ids") or []]
         template_key = str(payload.get("template_key") or "analysis-standard")
         arrangement = str(payload.get("arrangement") or "standard")
-        filters = payload.get("filters") or {}
+        filters = dict(payload.get("filters") or {})
+        for key in ("sample_name", "element"):
+            if isinstance(filters.get(key), str):
+                filters[key] = filters[key].strip()
         report_id = 0
         with self.database.write() as db:
             template = self._template(db, template_key)
@@ -266,7 +322,7 @@ class ReportService:
             if bool(run_ids) == bool(legacy_ids):
                 raise ReportError('report_source_invalid', '请选择分析运行或旧 DAT 其中一种来源')
             model = self._legacy_model(db, legacy_ids, arrangement, filters, payload.get('legacy_unit')) if legacy_ids else self._build_model(db, run_ids, arrangement, filters)
-            model['table_layout'] = payload.get('table_layout','legacy_matrix')
+            _arrange_model(model, payload.get('table_layout', 'legacy_matrix'))
             requested = str(payload.get("report_number") or "").strip()
             if not requested:
                 requested = f"RPT-{utc_now()[:10].replace('-', '')}-{int(db.execute('SELECT COUNT(*) FROM reports').fetchone()[0]) + 1:03d}"
@@ -314,12 +370,32 @@ class ReportService:
             )
         return self.get(report_id)
 
-    def list(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list(
+        self, limit: int = 50, *, before_id: int | None = None,
+        report_number: str | None = None, single_run_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if before_id is not None:
+            clauses.append("(created_at, id) < (SELECT created_at, id FROM reports WHERE id=?)")
+            params.append(before_id)
+        if report_number is not None:
+            clauses.append("report_number=?")
+            params.append(report_number)
+        if single_run_id is not None:
+            clauses.append("source_run_ids_json=?")
+            params.append(_json([single_run_id]))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        params.append(max(1, min(int(limit), 200)))
         with self.database.read() as db:
             return [
                 self._report_dict(row, include_model=False)
                 for row in db.execute(
-                    "SELECT * FROM reports ORDER BY created_at DESC LIMIT ?", (max(1, min(int(limit), 200)),)
+                    "SELECT id, report_number, version, template_id, source_run_ids_json, filter_json, "
+                    "arrangement, model_sha256, status, created_by, created_at, updated_at, "
+                    "CASE WHEN source_run_ids_json='[]' THEN json_extract(model_json, '$.legacy_sources[0].id') "
+                    "END AS first_legacy_result_id FROM reports" + where + " ORDER BY created_at DESC, id DESC LIMIT ?",
+                    params,
                 ).fetchall()
             ]
 
@@ -335,26 +411,50 @@ class ReportService:
         item["status"] = item["status"]
         return item
 
+    def _load(self, db: Any, report_id: int) -> dict[str, Any]:
+        row = db.execute(
+            "SELECT r.*, t.key AS template_key, t.name AS template_name, t.version AS "
+            "template_version FROM reports r JOIN report_templates t ON t.id=r.template_id WHERE r.id=?",
+            (report_id,),
+        ).fetchone()
+        if row is None:
+            raise ReportError("report_not_found", "报告不存在", 404)
+        return self._report_dict(row)
+
     def get(self, report_id: int) -> dict[str, Any]:
         with self.database.read() as db:
-            row = db.execute(
-                (
-                    "SELECT r.*, t.key AS template_key, t.name AS template_name, t.version AS "
-                    "template_version FROM reports r JOIN report_templates t ON t.id=r.template_id "
-                    "WHERE r.id=?"
-                ),
-                (report_id,),
-            ).fetchone()
-            if row is None:
-                raise ReportError("report_not_found", "报告不存在", 404)
-            return self._report_dict(row)
+            return self._load(db, report_id)
+
+    def _check_draft(self, db: Any, report: dict[str, Any]) -> None:
+        # Reuse creation's eligibility checks, then compare the exact frozen sources.
+        # A new merge can be publishable and still differ from what was reviewed.
+        model = report["model"]
+        message = "报告草稿已过期，来源、质控或合并结果已变化。请核对最新结果后重新建立报告。"
+        try:
+            if model.get("source_kind") == "legacy_dat":
+                current = self._legacy_model(
+                    db, [source["id"] for source in model["legacy_sources"]],
+                    report["arrangement"], report["filter"], model["rows"][0]["unit"],
+                )
+            else:
+                current = self._build_model(db, report["source_run_ids"], report["arrangement"], report["filter"])
+        except ReportError as exc:
+            raise ReportError("report_results_stale", message, 409, {"cause": exc.code, **exc.details}) from exc
+        _arrange_model(current, model.get("table_layout", "legacy_matrix"), source_order=model.get("source_order", False))
+        current["report_number"] = report["report_number"]
+        for row in current["rows"]:
+            row["report_number"] = report["report_number"]
+        digest = _sha({"template": report["template_key"], "version": int(report["template_version"]), "model": model})
+        if current != model or digest != report["model_sha256"]:
+            raise ReportError("report_results_stale", message, 409, {"report_id": report["id"]})
 
     def confirm(self, report_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         with self.database.write() as db:
-            row = db.execute("SELECT status, model_sha256 FROM reports WHERE id=?", (report_id,)).fetchone()
-            if row is None:
-                raise ReportError("report_not_found", "报告不存在", 404)
+            # Acquire the SQLite write transaction before reading QC and the active curves.
+            db.execute("BEGIN IMMEDIATE")
+            row = self._load(db, report_id)
             if row["status"] == "draft":
+                self._check_draft(db, row)
                 db.execute("UPDATE reports SET status='confirmed', updated_at=? WHERE id=?", (utc_now(), report_id))
                 db.execute(
                     (
@@ -579,10 +679,10 @@ class ReportService:
         return self.printer_backend.printers()
 
     def preview(self, report_id: int, actor_user_id: int | None = None) -> str:
-        report = self.get(report_id)
-        report['printing'] = AppService(self.database).get_settings()['printing']
-        report['printed_at'] = utc_now()
         with self.database.write() as db:
+            report = self._load(db, report_id)
+            if report["status"] == "draft":
+                self._check_draft(db, report)
             db.execute(
                 (
                     "INSERT INTO audit_events(actor_user_id,action,target_type,target_id,details_json"
@@ -590,6 +690,8 @@ class ReportService:
                 ),
                 (actor_user_id, report_id, _json({"model_sha256": report["model_sha256"]}), utc_now()),
             )
+        report['printing'] = AppService(self.database).get_settings()['printing']
+        report['printed_at'] = utc_now()
         return render_html(report)
 
     def exports(self, report_id: int, limit: int = 50) -> list[dict[str, Any]]:

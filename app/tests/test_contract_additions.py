@@ -209,7 +209,8 @@ def test_measurement_concentration_uses_published_curve(method_client):
     with runtime.database.read() as db:
         coefficients = json.loads(db.execute("SELECT coefficients_json FROM dispersion_calibrations WHERE name='default'").fetchone()[0])
     response = client.post(f"/api/v1/methods/{method['id']}/lines", headers=headers, json=_line(
-        MethodGeometry._step_to_wave(900.0, coefficients), background_offset_points=20,
+        # method-peaks-v1 最低标样的净峰约 160，使用与该模型标定测试一致的 100 门槛。
+        MethodGeometry._step_to_wave(900.0, coefficients), background_offset_points=20, lower_peak=100,
         standard_points=[{"name": "S1", "value": 10.0, "active": True}, {"name": "S2", "value": 20.0, "active": True},
                          {"name": "S3", "value": 30.0, "active": True}, {"name": "S4", "value": 40.0, "active": True}]))
     assert response.status_code == 201, response.text
@@ -233,6 +234,7 @@ def test_measurement_concentration_uses_published_curve(method_client):
     standard_signals = [row["quantitative_signal"] for row in run["line_results"]
                         if row["line_id"] == line_id and row["sample_position"] < 4]
     assert len(set(standard_signals)) == 4, standard_signals
+    assert all(row["intermediates"]["search"]["found"] for row in run["line_results"] if row["line_id"] == line_id)
     run = analysis.fit_standard_curve(run["id"], line_id, {"reason": "验证即时浓度", "fit_mode": "linear", "coordinate_type": "normal"})
     curve_id = run["curves"]["lines"][0]["snapshots"][-1]["id"]
     run = analysis.publish_standard_curve(run["id"], line_id, curve_id, "验证即时浓度")
@@ -241,6 +243,10 @@ def test_measurement_concentration_uses_published_curve(method_client):
     assert measured["rows"][0]["concentration"] == pytest.approx(expected["calculated_value"])
     assert measured["rows"][0]["curve_snapshot_id"] == curve_id
     assert measured["rows"][0]["unit"] == "ug/g"
+    weak = acquisition.measurement_snapshot(tasks[-1]["id"])
+    weak["samples"][0]["bands"][0]["points"] = [1.0] * len(weak["samples"][0]["bands"][0]["points"])
+    invalid = analysis.measurement_results(weak)["rows"][0]
+    assert invalid["concentration"] is None and "未找到" in invalid["message"]
     # 同一条谱线在新发布的方法版本中仍有强度，但不能借用旧版本曲线。
     revision = client.patch(f"/api/v1/methods/{method['id']}", headers=headers,
                             json={"conditions": {"control_repeats": 2}})

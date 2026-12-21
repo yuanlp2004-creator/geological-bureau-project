@@ -35,7 +35,7 @@
 :root .app-shell .remaining-page :is(p, small, .surface-note) {
   color: var(--ui-muted);
 }
-:root .app-shell .remaining-page :is(.surface-heading, .analysis-hero, .analysis-status-row, .checkpoint-heading) {
+:root .app-shell .remaining-page :is(.surface-heading, .analysis-hero, .analysis-status-row) {
   flex-wrap: wrap;
 }
 :root
@@ -46,7 +46,6 @@
     .hardware-actions,
     .mercury-actions,
     .analysis-actions,
-    .checkpoint-controls,
     .debug-toolbar,
     .curve-tools,
     .device-actions

@@ -2,6 +2,7 @@ import { useHardwareStopRetry } from '../../stores/hardwareLockStore'
 import type { DispersionTask } from '../../api'
 import type { ReactNode } from 'react'
 import { SpectroscopyConsole } from '../acquisition/SpectroscopyConsole'
+import { SpectrumPlaceholder } from '../../components/SpectrumPlaceholder'
 import { DispersionSpectrum } from './DispersionSpectrum'
 import { runningStates, statusLabels } from './dispersionView'
 import { captureStatusInput } from '../acquisition/spectroscopyStatus'
@@ -108,7 +109,9 @@ export function DispersionMonitor({
       canPrevious: !recordDisabled && previousBand !== undefined, canNext: !recordDisabled && nextBand !== undefined
     }} />
   if (view === 'curve') return <section className="legacy-view-center dispersion-curve-monitor" data-testid="dispersion-curve-monitor">
-    {active ? spectrum(detailDock) : <div className="empty-state">先在色散摄谱中采集谱图，再到这里制作色散曲线。</div>}
+    {active ? spectrum(detailDock) : <SpectrumPlaceholder heading="暂无色散谱图">
+      打开色散文件并选择谱带，或先在「色散摄谱」中采集谱图。
+    </SpectrumPlaceholder>}
   </section>
   return (
     <SpectroscopyConsole className="dispersion-run-panel" recordTitle="色散谱带名" recordChoices={recordChoices} showRepeats={false}
@@ -121,7 +124,7 @@ export function DispersionMonitor({
         <button type="button" disabled={busy || !canFinish || !formal} onClick={onShowFormalTask}>返回正式任务</button>
       </>}
       lineBar={lineBar} sampleInput={bandInput}
-      finish={finish ? { run: finish, enabled: Boolean(canFinish) } : undefined}
+      finish={finish ? { run: finish, enabled: Boolean(canFinish), showInToolbar: true } : undefined}
       records={<CaptureBandList title="色散谱带" variant="band" rows={savedBands} showReturn={false}
         selected={isPreheat ? null : savedBands.find(item => item.id === active?.id)?.id ?? null}
         disabled={Boolean(recordDisabled)} onChoose={id => { if (id !== null) onRecordChoose?.(String(id)) }} />}
@@ -134,8 +137,9 @@ export function DispersionMonitor({
       preheat={{ run: preheat, enabled: enabled && canPreheat }}
       pause={{ run: pause, enabled: canPause }}
       resume={{ run: resume, enabled: canResume }}
-      stop={{ run: stop, required: retryStop || active?.active_capture_id !== undefined, enabled: Boolean(active && canExecute
+      stop={{ run: stop, unconfirmed: retryStop, required: retryStop || active?.active_capture_id !== undefined, enabled: Boolean(active && canExecute
         && (retryStop || active.active_capture_id !== undefined || running || active.status === 'paused' || active.status === 'stopping')) }}
+      timingTask={active}
       progress={active ? [
         { label: '总进度', value: `${total ? (captured / total * 100).toFixed(1) : '0.0'}%`, current: captured, maximum: total },
         { label: '当前阶段', value: active.positioning ? '正在定位转角' : statusLabels[active.status] },

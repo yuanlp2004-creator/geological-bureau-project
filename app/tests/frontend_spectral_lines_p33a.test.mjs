@@ -31,14 +31,14 @@ test('searches elements, IDs and exact or displayed theoretical and actual wavel
 
 test('combines the four real line types with CCD, angle and status filters', () => {
   assert.deepEqual(search({ query: 'FE', lineType: 'baseline', ccdFilter: '0', angleFilter: '0' }), ['base'])
-  assert.deepEqual(search({ query: 'al', lineType: 'analysis', ccdFilter: '1', angleFilter: '4', statusFilter: 'disabled' }), ['al-b'])
+  assert.deepEqual(search({ query: 'al', lineType: 'analysis', ccdFilter: '1', angleFilter: '4' }), ['al-b'])
+  assert.deepEqual(search({ query: 'al', statusFilter: 'undetectable' }), [])
   assert.deepEqual(search({ query: 'ge', lineType: 'internal_standard', ccdFilter: '1', angleFilter: '4' }), ['is'])
   assert.deepEqual(search({ query: 'mn', lineType: 'positioning', ccdFilter: '0', angleFilter: '4', statusFilter: 'undetectable' }), ['pos'])
-  assert.deepEqual(search({ ccdFilter: 'unassigned', angleFilter: 'undetermined', statusFilter: 'attention' }), ['far', 'unknown-detection'])
+  assert.deepEqual(search({ ccdFilter: 'unassigned', angleFilter: 'undetermined', statusFilter: 'undetectable' }), ['far', 'unknown-detection'])
   assert.deepEqual(search({ angleFilter: 'undetermined' }), ['far', 'unknown-angle', 'unknown-detection'])
-  assert.deepEqual(search({ statusFilter: 'attention' }), ['al-b', 'pos', 'far', 'unknown-detection'])
   assert.deepEqual(search({ statusFilter: 'undetectable' }), ['pos', 'far', 'unknown-detection'])
-  assert.deepEqual(search({ statusFilter: 'disabled' }), ['al-b', 'far'])
+  assert.deepEqual(search({ statusFilter: 'all' }), ids(lines))
 })
 
 test('batch preview counts only checked IDs, includes hidden selections and performs no writes', t => {
@@ -53,8 +53,6 @@ test('batch preview counts only checked IDs, includes hidden selections and perf
     totalCount: 4,
     offListCount: 3,
     byType: { baseline: 1, analysis: 1, internal_standard: 1, positioning: 1 },
-    enabledCount: 3,
-    disabledCount: 1,
     detectableCount: 2,
     undetectableCount: 2,
     wavelengthRange: [250, 410],
@@ -74,7 +72,7 @@ test('batch preview counts only checked IDs, includes hidden selections and perf
 })
 
 test('locates exact ID after sorting and resets only filters that hide that row', () => {
-  const previous = filters({ query: 'Al', lineType: 'analysis', ccdFilter: '1', angleFilter: '4', statusFilter: 'disabled' })
+  const previous = filters({ query: 'Al', lineType: 'analysis', ccdFilter: '1', angleFilter: '4' })
   const reordered = [...lines].reverse()
   const filtered = filterSpectralLines(reordered, previous)
   assert.deepEqual(ids(filtered), ['al-b'])
@@ -85,5 +83,6 @@ test('locates exact ID after sorting and resets only filters that hide that row'
   assert.equal(filterSpectralLines(reordered, located.filters).find(line => line.id === 'al-a'), lines[1])
   assert.equal(previous.angleFilter, '4')
   assert.deepEqual(locateSpectralLine(reordered, 'al-b', previous).filters, previous)
+  assert.deepEqual(locateSpectralLine(reordered, 'al-b', { ...previous, statusFilter: 'undetectable' }).filters, previous)
   assert.equal(locateSpectralLine(reordered, 'unknown', previous), null)
 })

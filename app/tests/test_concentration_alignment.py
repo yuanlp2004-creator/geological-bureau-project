@@ -11,7 +11,60 @@ from backend.modules.analysis.candidate import validate_internal_standard
 from backend.modules.analysis.concentration_preview import calculate_preview
 from backend.modules.methods import MethodService
 from backend.modules.spectrum_calibration import LegacyLineLocator
-from backend.modules.spectrum_viewer import SpectrumViewerService
+from backend.modules.spectrum_viewer import SpectrumViewerError, SpectrumViewerService
+
+
+def test_method_difference_is_advisory_but_incompatible_dispersion_never_moves_a_line(tmp_path):
+    database = Database(tmp_path / "layout.sqlite3")
+    fixture = seed_legacy_reference_review(database)
+    methods = MethodService(database)
+    viewer = SpectrumViewerService(database)
+    methods.open(fixture["compatible_method"], 0)
+    version_id = methods.current()["referenced_version"]["id"]
+    for record_id in fixture["raw_records"].values():
+        record = f"raw:{record_id}"
+        display = viewer.get(record, method_version_id=version_id)
+        assert display["method_compatible"] and "旧方法编号为 42" in display["method_notice"]
+        assert any(item["element"] == "Zn" for item in display["observation_lines"])
+        assert viewer.calibrate(record, 0, "all", None, prior_positions={}, method_version_id=version_id)["positions"]
+
+    methods.open(fixture["incompatible_method"], 0)
+    wrong_id = methods.current()["referenced_version"]["id"]
+    record_id = fixture["raw_records"]["cdt"]
+    record = f"raw:{record_id}"
+    with pytest.raises(SpectrumViewerError) as changed:
+        viewer.calibrate(record, 0, "all", None, prior_positions={}, method_version_id=version_id)
+    assert (changed.value.status_code, changed.value.code) == (409, "spectrum_calibration_method_changed")
+    display = viewer.get(record, method_version_id=wrong_id)
+    assert not display["method_compatible"] and "CCD 参数不同" in display["method_notice"]
+    assert not display["observation_lines"]
+    methods.open(fixture["compatible_method"], 0)
+    with database.read() as db:
+        layout = json.loads(db.execute("SELECT layout_json FROM spectrum_bands WHERE id=?", (record_id,)).fetchone()[0])
+    coefficients = layout["ws_cof"]
+    for curve, reason in [
+        ([*coefficients[:2], coefficients[2] + 5000, *coefficients[3:]], "dispersion_offset"),
+        ([*coefficients[:3], 90], "dispersion_slope"),
+        ([], "dispersion_missing"),
+    ]:
+        with database.write() as db:
+            db.execute("UPDATE spectrum_bands SET layout_json=? WHERE id=?",
+                       (json.dumps({**layout, "ws_cof": curve}), record_id))
+        original = viewer.get(record)
+        display = viewer.get(record, method_version_id=version_id, reference_offset_points=5)
+        assert display["method_compatible"] is False and "仅显示文件谱图" in display["method_notice"]
+        assert display["observation_lines"] == [] and display["reference_offset_points"] == 0
+        assert display["ccd"] == original["ccd"]
+        assert display["ccd"]["points"][902]["value"] == 800
+        for scope, positions in [("reference", None), ("all", {"reference-baseline": 500})]:
+            with pytest.raises(SpectrumViewerError) as blocked:
+                viewer.calibrate(record, 0, scope, None, prior_positions=positions)
+            assert blocked.value.code == "spectrum_calibration_layout_incompatible"
+            assert blocked.value.status_code == 422 and blocked.value.details["reason"] == reason
+        with pytest.raises(SpectrumViewerError) as preview:
+            viewer.concentrations(record)
+        assert preview.value.code == "spectrum_concentration_layout_incompatible"
+        assert preview.value.details["reason"] == reason
 
 
 @pytest.mark.parametrize("delta", [-7, 6])
@@ -148,8 +201,13 @@ def test_frame_observation_keeps_peak_diagnostics_when_quantitation_fails(previe
 
 def test_manual_peak_still_requires_usable_net_signal():
     line = {"internal_standard_mode": "line", "background_offset_points": 5}
-    internal = {"intervention_id": 3, "intermediates_json": '{"search":{"found":false}}',
+    internal = {"intervention_id": 3, "intervention_action": "accept",
+                "intermediates_json": '{"search":{"found":false},"position_source":"manual_review"}',
                 "peak_height": 300, "background": 10, "net_signal": 290}
+    with pytest.raises(AnalysisError, match="内标线未找到"):
+        validate_internal_standard(line, {**internal, "intervention_action": "discard"}, "legacy_2_0_2")
+    with pytest.raises(AnalysisError, match="内标线未找到"):
+        validate_internal_standard(line, {**internal, "intermediates_json": '{"search":{"found":false}}'}, "legacy_2_0_2")
     validate_internal_standard(line, internal, "legacy_2_0_2")
     with pytest.raises(AnalysisError, match="内标净强度不足"):
         validate_internal_standard(line, {**internal, "background": 300}, "legacy_2_0_2")

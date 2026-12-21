@@ -3,32 +3,98 @@
 :root .app-shell .page-scroll-region .analysis-legacy-page .analysis-hero { margin-bottom:var(--page-heading-content-gap,16px) !important; }
 :root .app-shell .analysis-legacy-page .analysis-header-actions { flex-wrap:wrap; gap:6px; }
 :root .app-shell .analysis-legacy-page .analysis-header-actions select { width:180px; max-width:22vw; min-height:28px; height:28px; font-size:12px; border:1px solid var(--line); background:var(--surface); color:var(--ink); }
-:root .app-shell .analysis-legacy-page > .legacy-view-desk { border-radius:0; background:var(--surface-soft); }
+:root .app-shell .analysis-legacy-page > .legacy-view-desk {
+  --desk-rule: color-mix(in srgb, var(--ui-border) 68%, var(--surface));
+  border-color: var(--ui-border);
+  border-radius: 8px;
+  background: var(--surface);
+}
 :root .app-shell .analysis-desk-body { grid-template-columns:23% minmax(0,1fr); flex:1; min-height:0; }
 :root .app-shell .analysis-desk-body.left-hidden { grid-template-columns:minmax(0,1fr); }
-:root .app-shell .analysis-desk-top { background:var(--surface-soft); }
+:root .app-shell .analysis-legacy-page .analysis-desk-top {
+  background: var(--surface);
+  border-bottom-color: var(--desk-rule);
+}
+:root .app-shell .analysis-desk-top .spectroscopy-line-bar label { color: var(--ui-muted); }
+:root .app-shell .analysis-desk-top .spectroscopy-line-bar :is(input, select) { font-variant-numeric: tabular-nums; }
+.analysis-measurement-status,
+.analysis-curve-message {
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.analysis-measurement-status {
+  color: var(--ui-muted);
+  border-bottom: 1px solid var(--desk-rule);
+}
 :root .app-shell .analysis-desk-body .analysis-sample-rail { display:flex; flex-direction:column; gap:0; min-height:0; padding:0; }
+:root .app-shell .analysis-desk-body .analysis-sample-rail > header,
+:root .app-shell .analysis-desk-body .analysis-desk-spectrum .legacy-observation-toolbar {
+  background: var(--surface);
+  border-bottom-color: var(--desk-rule);
+}
+:root .app-shell .analysis-sample-rail .legacy-record-toolbar {
+  background: var(--surface);
+  border-bottom-color: transparent;
+}
+:root .app-shell .analysis-sample-rail header button:hover { background: var(--ui-selected); color: var(--ui-accent); }
 :root .app-shell .analysis-sample-rail .legacy-view-table-wrap { flex:1 1 0; min-height:0; max-height:none; overflow:auto; }
-:root .app-shell .analysis-sample-rail .legacy-view-table { width:100%; table-layout:fixed; }
-:root .app-shell .analysis-sample-rail .legacy-view-table :is(th,td) { height:25px; padding:1px 3px; line-height:23px; text-align:center; font-size:12px; }
+:root .app-shell .analysis-sample-rail .legacy-view-table { width:100%; table-layout:fixed; font-variant-numeric:tabular-nums; }
+:root .app-shell .analysis-sample-rail .legacy-view-table :is(th,td) {
+  height: 25px;
+  padding: 1px 3px;
+  line-height: 23px;
+  text-align: center;
+  font-size: 12px;
+  border-color: var(--desk-rule) transparent;
+}
+:root .app-shell .analysis-sample-rail .legacy-view-table th {
+  background: var(--ui-soft);
+  color: var(--ui-muted);
+  font-weight: 600;
+}
+:root .app-shell .analysis-sample-rail .legacy-view-table td.row-indicator { padding-inline: 0; }
+:root .app-shell .analysis-sample-rail .legacy-view-table tr[aria-selected='true'] > td {
+  background: color-mix(in srgb, var(--ui-accent) 9%, var(--spec-row-selected-bg));
+  font-weight: 600;
+}
+:root .app-shell .analysis-sample-rail .legacy-view-table td button { font-weight: inherit; font-variant-numeric: inherit; }
 :root .app-shell .analysis-sample-rail .legacy-view-table td button { display:block; width:100%; min-width:0; height:23px; min-height:23px; padding:0; border:0; border-radius:0; background:transparent; color:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 :root .app-shell .analysis-sample-rail .legacy-view-table tr[data-sample-role]:not([data-sample-role='neutral']) > td:first-child {
   box-shadow: inset 2px 0 var(--sample-role-mark);
 }
 :root .app-shell .analysis-sample-rail .legacy-view-table tr[data-sample-role]:not([data-sample-role='neutral'], [aria-selected='true']) > td {
-  background: var(--sample-role-bg);
+  background-color: var(--sample-role-bg);
   color: var(--ink);
 }
-:root .app-shell .analysis-sample-rail .legacy-view-footer { text-align:center; margin-top:auto; flex-shrink:0; }
-:root .app-shell .analysis-desk-spectrum { display:flex; flex-direction:column; padding:0; min-width:0; min-height:0; background:var(--surface-soft); }
+:root .app-shell .analysis-sample-rail .legacy-view-table tr[data-sample-role]:not([aria-selected='true']):hover > td {
+  background-color: color-mix(in srgb, var(--ui-accent) 7%, var(--sample-role-bg, var(--surface)));
+}
+:root .app-shell .analysis-sample-rail .legacy-view-footer {
+  text-align: center;
+  margin-top: auto;
+  flex-shrink: 0;
+  border-top-color: var(--desk-rule);
+  background: var(--ui-soft);
+  font-variant-numeric: tabular-nums;
+}
+:root .app-shell .analysis-desk-spectrum { display:flex; flex-direction:column; padding:0; min-width:0; min-height:0; background:var(--surface); }
 :root .app-shell .analysis-desk-spectrum .legacy-spectrum-visual { margin:16px 5.625%; padding:8px 10px 4px; }
-:root .app-shell .analysis-desk-spectrum .plot-axis-title { display:none; }
-:root .app-shell .analysis-desk-spectrum .spectrum-plot > .plot-tick-label[text-anchor='middle'] { visibility:hidden; }
+:root .app-shell .analysis-legacy-page .analysis-desk-body .analysis-desk-spectrum .legacy-spectrum-visual {
+  background: var(--ui-soft);
+  border-color: var(--desk-rule);
+}
+:root .app-shell .analysis-legacy-page .analysis-desk-body .analysis-desk-spectrum .legacy-spectrum-banner {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ui-text);
+}
+:root .app-shell .analysis-desk-spectrum .plot-y-axis-title { display:none; }
 :root .app-shell .analysis-legacy-page .legacy-view-desk .inspector-icon-button:disabled { opacity:1; }
 :root .app-shell .analysis-legacy-page .legacy-view-desk .inspector-icon-button:disabled img { filter:grayscale(1); opacity:.55; }
 :root .app-shell .analysis-sample-rail .row-selection-arrow { color:var(--spec-row-selected-mark); }
 :root .app-shell .analysis-desk-spectrum .legacy-grayscale { height:106px; flex-basis:106px; }
-:root .app-shell .analysis-desk-error { padding:5px 8px; color:#b42318; background:#fff4f2; font-size:12px; }
+:root .app-shell .analysis-desk-error { padding:5px 8px; color:var(--ui-danger); background:var(--ui-danger-bg); font-size:12px; }
 :root .app-shell .analysis-desk-error button { margin-left:12px; }
 :root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-spectrum-picker) {
   width: min(760px, calc(100vw - 32px));

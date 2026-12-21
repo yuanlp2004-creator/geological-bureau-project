@@ -127,6 +127,6 @@ def legacy_sample_label(name):
     label = name.strip()
     if re.fullmatch(r'[+-]?[0-9]+', label):
         number = int(label)
-        if -(2 ** 31) <= number < 2 ** 31:
+        if -(2 ** 31) <= number < 2 ** 31 and str(number) == label:
             return number
     return name

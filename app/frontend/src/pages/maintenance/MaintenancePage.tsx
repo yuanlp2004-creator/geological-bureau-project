@@ -2,6 +2,7 @@ import { runPageAction } from '../../layout/runPageAction'
 import { useEffect, useRef, useState } from 'react'
 import { DatabaseBackup, FolderOpen, RefreshCw } from 'lucide-react'
 import { api, type MaintenanceStatus } from '../../api'
+import { ApiError } from '../../api/client'
 import { formatTime } from '../../components/dateFormat'
 import { selectBackupDirectory } from '../../platform/files'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
@@ -18,16 +19,26 @@ export function MaintenancePage({ token, canWrite, onToast }: {
   const [choosingDirectory, setChoosingDirectory] = useState(false)
   const backupFeedback = useFormFeedback()
   const running = useRef(false)
+  const loadSequence = useRef(0)
+  const uncertainBackup = useRef(false)
   const directoryEdited = useRef(false)
   const load = async () => {
+    const sequence = ++loadSequence.current
     setRefreshing(true)
     try {
-      setStatus(await api.maintenanceStatus(token))
+      const next = await api.maintenanceStatus(token)
+      if (sequence !== loadSequence.current) return
+      setStatus(next)
+      if (uncertainBackup.current) {
+        uncertainBackup.current = false
+        backupFeedback.clear()
+      }
     } catch (error) {
+      if (sequence !== loadSequence.current) return
       setStatus(null)
       onToast(error instanceof Error ? error.message : '无法读取维护状态')
     } finally {
-      setRefreshing(false)
+      if (sequence === loadSequence.current) setRefreshing(false)
     }
   }
   useEffect(() => {
@@ -37,7 +48,7 @@ export function MaintenancePage({ token, canWrite, onToast }: {
     void api.settings(token)
       .then(settings => { if (current && !directoryEdited.current) setDirectory(settings.directories.backups) })
       .catch(error => { if (current) onToast(error instanceof Error ? error.message : '无法读取备份目录设置') })
-    return () => { current = false }
+    return () => { current = false; loadSequence.current++ }
   }, [token])
   const updateDirectory = (path: string) => {
     backupFeedback.clear()
@@ -66,10 +77,14 @@ export function MaintenancePage({ token, canWrite, onToast }: {
     }
   }
   const backup = () => {
+    uncertainBackup.current = false
     backupFeedback.clear()
     if (!directory.trim()) return backupFeedback.show('请选择备份目录', ['output_directory'])
     return run(() => api.createBackup(token, { output_directory: directory, retention_days: 30 }), '数据库备份及校验已完成',
-      error => backupFeedback.report(error, '数据库备份失败'))
+      error => {
+        uncertainBackup.current = error instanceof ApiError && error.code === 'request_outcome_unknown'
+        backupFeedback.report(error, '数据库备份失败')
+      })
   }
   const healthy = status?.integrity === 'ok' && status.foreign_key_errors === 0
   const unchecked = status?.integrity === 'unchecked'
@@ -128,8 +143,10 @@ export function MaintenancePage({ token, canWrite, onToast }: {
         </div>
       </section>
       <section className="surface maintenance-table">
-        <div className="surface-heading"><h2>备份记录</h2><span className="muted-label">{status?.backups.length ?? 0} 条</span></div>
-        {!status?.backups.length ? (
+        <div className="surface-heading"><h2>备份记录</h2>{status && <span className="muted-label">{status.backups.length} 条</span>}</div>
+        {!status ? (
+          <div className="maintenance-empty compact"><strong>{refreshing ? '正在读取备份记录…' : '无法读取备份记录，请刷新重试'}</strong></div>
+        ) : !status.backups.length ? (
           <div className="maintenance-empty compact"><DatabaseBackup size={22} /><strong>尚无备份记录</strong></div>
         ) : (
           <div className="maintenance-list">

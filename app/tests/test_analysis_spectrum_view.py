@@ -70,6 +70,68 @@ def test_reference_preview_reads_only_the_baseline(method_client, monkeypatch):
     assert client.get(url, headers=headers, params={'scope': 'invalid'}).status_code == 422
 
 
+def test_calibration_search_starts_from_temporary_positions_without_saving(method_client):
+    client, runtime, headers = method_client
+    version, (sample,) = _seed(runtime.database, complete_conditions=True, sample_names=('双峰',),
+                               with_neighbor_peaks=True)
+
+    run = client.post('/api/v1/analyses/runs', headers=headers, json={
+        'acquisition_sample_ids': [sample], 'method_version_id': version,
+        'calculation_profile': 'legacy_2_0_2', 'slow_mode': False,
+    }).raise_for_status().json()
+    run_url = f"/api/v1/analyses/runs/{run['id']}"
+    spectrum_url = f'{run_url}/spectra/0'
+    calibration_url = f'{spectrum_url}/calibration'
+    method_url = f"/api/v1/methods/{run['method_id']}/lines"
+    original_spectrum = client.get(spectrum_url, headers=headers).raise_for_status().json()
+    stored_method = client.get(method_url, headers=headers).raise_for_status().json()
+
+    def search(centers, scope='all', passes=1):
+        return client.post(calibration_url + '/preview', headers=headers, params={
+            'scope': scope, 'measurement_passes': passes,
+        }, json={'search_points': centers})
+
+    stored = client.get(calibration_url, headers=headers, params={'measurement_passes': 2}).raise_for_status().json()
+    reference_id = next(row['line_id'] for row in stored['positions'] if row['line_type'] == 'baseline')
+    assert next(row['measured_point'] for row in stored['positions'] if row['line_id'] == reference_id) == 502
+    assert search({reference_id: 2048}, 'reference').json()['detail']['code'] == 'analysis_search_point_outside_ccd'
+    assert search({'outside-current-method': 50}).json()['detail']['code'] == 'analysis_search_points_invalid'
+    assert search({reference_id: 522.5}, 'reference').status_code == 422
+    missed = search({reference_id: 1}, 'reference').raise_for_status().json()
+    assert (missed['positions'][0]['found'], missed['positions'][0]['measured_point']) == (False, 1)
+
+    reference_centers = {reference_id: 520}
+    shifted_reference = search(reference_centers, 'reference').raise_for_status().json()
+    assert shifted_reference['positions'][0]['measured_point'] == 522
+    assert shifted_reference['positions'][0]['offset_points'] == 2
+    shifted_centers = {row['line_id']: row['measured_point'] + 20 for row in stored['positions']}
+    shifted_centers['A-none'] -= 1
+    first_f6 = search(shifted_centers, passes=64).raise_for_status().json()
+    copper = next(row for row in first_f6['positions'] if row['line_id'] == 'A-none')
+    assert copper['measured_point'] == 922 and copper['offset_points'] == 1
+    assert not first_f6['measurement_ready'], 'one click searches once even when the prior pass counter reached its limit'
+    final_centers = {row['line_id']: row['measured_point'] for row in first_f6['positions']}
+    final_f6 = search(final_centers, passes=64).raise_for_status().json()
+    assert final_f6['measurement_ready']
+    assert client.get(method_url, headers=headers).raise_for_status().json() == stored_method
+    assert client.get(spectrum_url, headers=headers).raise_for_status().json() == original_spectrum
+    assert client.get(run_url, headers=headers).raise_for_status().json() == run
+
+    receipt = {
+        'sample_position': 0, 'passes': 64, 'reference_source_key': shifted_reference['source_key'],
+        'lines_source_key': final_f6['source_key'], 'reference_search_points': reference_centers,
+        'lines_search_points': final_centers,
+    }
+    missing_centers = client.post(run_url + '/start', headers=headers, json={
+        'calibration': {key: value for key, value in receipt.items() if key != 'lines_search_points'},
+    })
+    assert missing_centers.json()['detail']['code'] == 'analysis_measurement_calibration_stale'
+    started = client.post(run_url + '/start', headers=headers, json={'calibration': receipt}).raise_for_status().json()
+    anchors = started['measurement_calibration']['positions']
+    assert {key: row['measured_point'] for key, row in anchors.items()} == final_centers
+    assert client.get(method_url, headers=headers).raise_for_status().json() == stored_method
+
+
 def test_analysis_desk_coordinates_print_and_integrity(method_client, monkeypatch):
     client, runtime, headers = method_client
     version, samples = _seed(runtime.database, complete_conditions=True)

@@ -204,6 +204,7 @@ export type AcquisitionProfileResponse = {
 
 export type AcquisitionSampleResponse = {
   "bands": Array<AcquisitionBandSummary>
+  "compensation_notice"?: string
   "completed_at": string | null
   "created_at": string
   "discarded": boolean
@@ -326,13 +327,17 @@ export type AcquisitionTurns = {
 export type AnalysisCalibrationPosition = {
   "angle_deg"?: number
   "ccd_index": number
+  "confirmation_required"?: boolean
   "element": string
   "found": boolean
+  "issue"?: string
   "line_id": string
   "line_type": string
   "measured_point": number
   "measured_wavelength_nm": number
   "offset_points"?: number
+  "saved_capture_point"?: number
+  "source_line_id"?: string
   "stored_point": number
   "stored_wavelength_nm": number
   "theoretical_point": number
@@ -392,6 +397,13 @@ export type AnalysisCandidate = {
   [key: string]: unknown
 }
 
+export type AnalysisCapturePosition = {
+  "ccd_index": number
+  "point_index": number
+  "turn_index": number
+  [key: string]: unknown
+}
+
 export type AnalysisCheckpoint = {
   "accepted_position": number | null
   "automatic_position": number
@@ -428,6 +440,7 @@ export type AnalysisControlValues = {
   "factor": number
   "sample_name": string
   "target_value": number
+  "verified_value"?: number
   [key: string]: unknown
 }
 
@@ -478,10 +491,12 @@ export type AnalysisCurveDiagnostics = {
 
 export type AnalysisCurveLine = {
   "active_curve_snapshot_id": number | null
+  "can_restore_method"?: boolean
   "control_adaptations": Array<AnalysisControlAdaptation>
   "decimal_places": number
   "element": string
   "line_id": string
+  "reference_samples"?: Array<AnalysisReferenceSample>
   "snapshots": Array<AnalysisCurveSnapshot>
   "unit": string
   "wavelength_nm": number
@@ -823,6 +838,7 @@ export type AnalysisQcHistory = {
 export type AnalysisQcMember = {
   "included": boolean
   "invalid_internal_standard"?: boolean
+  "invalid_peak"?: boolean
   "last_decision_id": number | null
   "line_result_id": number
   "repeat_index": number
@@ -868,6 +884,25 @@ export type AnalysisQuality = {
   "decisions": Array<AnalysisQcDecisionResult>
   "latest_snapshot": AnalysisQcSnapshot | null
   "snapshot_history": Array<AnalysisQcHistory>
+  [key: string]: unknown
+}
+
+export type AnalysisReferenceSample = {
+  "acquisition_task_id": number
+  "calculated_value": number | null
+  "content_status"?: "below" | "within" | "above" | null
+  "eligible": boolean
+  "intensity": number | null
+  "management_sample": boolean
+  "range_label"?: string
+  "range_limited"?: boolean
+  "range_max"?: number
+  "range_min"?: number
+  "range_status"?: "below" | "within" | "above"
+  "reference_value": number | null
+  "sample_group_position": number | null
+  "sample_kind": "evaporation" | "blank" | "normal" | "standard" | "test" | "preheat"
+  "sample_name": string
   [key: string]: unknown
 }
 
@@ -928,6 +963,7 @@ export type AnalysisRunResponse = {
 
 export type AnalysisRunSample = {
   "acquisition_sample_id": number
+  "compensation_notice"?: string
   "completed_at": string | null
   "id": number
   "input_sha256": string
@@ -939,6 +975,13 @@ export type AnalysisRunSample = {
   [key: string]: unknown
 }
 
+export type AnalysisRunSummary = {
+  "id": number
+  "name": string
+  "status": "draft" | "running" | "paused" | "completed" | "cancelled" | "failed"
+  [key: string]: unknown
+}
+
 export type AnalysisSampleNumber = {
   "name": string
   "repeats": number
@@ -947,14 +990,18 @@ export type AnalysisSampleNumber = {
 export type AnalysisSampleOption = {
   "acquisition_task_id": number
   "acquisition_task_name": string
+  "compensation_notice"?: string
   "id": number
   "input_sha256": string | null
   "method_id": number | null
   "method_version": number | null
   "method_version_id": number
+  "number_group"?: string | null
+  "number_position"?: number | null
   "repeat_index": number
   "sample_kind": "evaporation" | "blank" | "normal" | "standard" | "test" | "preheat"
   "sample_name": string
+  "sample_name_original"?: string | null
   [key: string]: unknown
 }
 
@@ -985,13 +1032,19 @@ export type AnalysisSavedCalibration = {
 }
 
 export type AnalysisSnapshotSample = {
+  "acquisition_task_id"?: number
   "bands"?: Array<AcquisitionBandSummary>
+  "capture_name"?: string
   "id": number
   "name"?: string
+  "number_group"?: string
+  "number_position"?: number
   "numbered_kind"?: "evaporation" | "blank" | "normal" | "standard" | "test" | "preheat"
   "numbered_repeat_index"?: number
   "result_sha256"?: string | null
   "sample_group_position"?: number
+  "sample_name_original"?: string | null
+  "saved_line_positions"?: Record<string, AnalysisCapturePosition>
   [key: string]: unknown
 }
 
@@ -1023,6 +1076,7 @@ export type AnalysisSpectrumLine = {
 export type AnalysisSpectrumResponse = {
   "acquisition_sample_id": number
   "bands": Array<AnalysisSpectrumBand>
+  "compensation_notice"?: string
   "exposure_interval": [number, number] | null
   "legacy_reference"?: AnalysisLegacyReference
   "lines": Array<AnalysisSpectrumLine>
@@ -1472,16 +1526,19 @@ export type LineDetectabilityResponse = {
 export type MeasurementAnchor = {
   "ccd_index": number
   "measured_point": number
+  "saved_capture_points"?: Record<string, number>
   "turn_index"?: number
   [key: string]: unknown
 }
 
 export type MeasurementCalibrationResponse = {
   "allow_ccd_drift_um": number
+  "lines_search_points"?: Record<string, number> | null
   "lines_source_key": string
   "manual_points"?: Record<string, number> | null
   "passes"?: number
   "positions": Record<string, MeasurementAnchor>
+  "reference_search_points"?: Record<string, number> | null
   "reference_source_key": string
   "sample_position": number
 }
@@ -1711,6 +1768,9 @@ export type PostProcessingRecalculation = {
 export type PostProcessingRecalculationOptions = {
   "curve_snapshots": Array<RecalculationCurveOption>
   "methods": Array<RecalculationMethod>
+  "next_curve"?: number
+  "next_result"?: number
+  "next_sample"?: number
   "sources": Array<RecalculationSource>
   [key: string]: unknown
 }
@@ -1746,12 +1806,24 @@ export type PostProcessingRecords = {
 }
 
 export type RecalculatedLine = {
+  "acquisition_sample_id"?: number
+  "acquisition_task_id"?: number
   "calculated_value": number
+  "ccd_point"?: number | null
+  "content_status"?: "below" | "within" | "above" | null
   "curve_snapshot_id": number
   "curve_variant_sha256"?: string
   "line_id": string
+  "position_source"?: string | null
   "quantitative_signal": number
+  "range_label"?: string
+  "range_limited"?: boolean
+  "range_max"?: number
+  "range_min"?: number
+  "range_status"?: "below" | "within" | "above"
+  "repeat_index"?: number
   "sample_name": string
+  "source_record_id"?: string
   [key: string]: unknown
 }
 
@@ -1777,6 +1849,7 @@ export type RecalculationCurveDetail = {
 export type RecalculationCurveOption = {
   "calculation_profile": "legacy_2_0_2" | "modern_v1"
   "coordinate_type": "normal" | "logarithmic"
+  "curve_source"?: "method_standards"
   "element"?: string
   "fit_mode": "linear" | "quadratic" | "cubic" | "spline"
   "id": number
@@ -1836,6 +1909,9 @@ export type RecalculationSource = {
   "method_id"?: number | null
   "method_match_status"?: string | null
   "method_version_id"?: number | null
+  "original_name"?: string | null
+  "pdt_issue"?: string
+  "pdt_versions"?: Array<number>
   "repeat_index"?: number
   "source_sha256": string | null
   "task_id"?: number
@@ -1910,6 +1986,15 @@ export type SpectrumCcd = {
   "index": number
   "points": Array<SpectrumPoint>
   "position": number
+  [key: string]: unknown
+}
+
+export type SpectrumCcdColumns = {
+  "index": number
+  "position": number
+  "steps": Array<number>
+  "values": Array<number>
+  "wavelengths_nm": Array<number | null>
   [key: string]: unknown
 }
 
@@ -2070,6 +2155,8 @@ export type SpectrumRecordResponse = {
   "band_id"?: number | null
   "band_name"?: string | null
   "ccd"?: SpectrumCcd
+  "ccd_columns"?: SpectrumCcdColumns
+  "compensation_notice"?: string
   "coordinate_system"?: string
   "exposure_segment"?: SpectrumExposure | null
   "exposure_segments"?: Array<Record<string, number>>
@@ -2085,6 +2172,7 @@ export type SpectrumRecordResponse = {
   "matrix_kind"?: string | null
   "matrix_order"?: string | null
   "measure_time": string | null
+  "method_compatible"?: boolean
   "method_id"?: number | null
   "method_notice"?: string
   "method_version"?: number | null
@@ -2094,6 +2182,7 @@ export type SpectrumRecordResponse = {
   "reference_step"?: number | null
   "repeat_index"?: number
   "sample_name"?: string | null
+  "sample_name_original"?: string | null
   "sample_names"?: Array<string>
   "sample_no"?: number | null
   "sample_reps"?: Array<number>
@@ -2115,6 +2204,7 @@ export type SpectrumRecordSummary = {
   "band_name": string | null
   "burn_count"?: number | null
   "ccd_count"?: number
+  "compensation_notice"?: string
   "coordinate_system"?: string
   "file_group_key"?: string
   "file_group_name"?: string
@@ -2132,6 +2222,7 @@ export type SpectrumRecordSummary = {
   "repeat_index"?: number
   "sample_count"?: number
   "sample_name": string | null
+  "sample_name_original"?: string | null
   "sample_names"?: Array<string>
   "sample_no"?: number | null
   "source_sha256": string
@@ -2151,6 +2242,7 @@ export type SpectrumResultLine = {
 }
 
 export type SpectrumSampleNumberResponse = {
+  "number_group"?: string | null
   "record_id": string
   "sample_name": string | null
   "sample_no": number
@@ -2207,6 +2299,7 @@ export type CoreResponses = {
   "GET /api/v1/acquisitions/tasks/{task_id}": AcquisitionTaskResponse
   "GET /api/v1/acquisitions/tasks/{task_id}/observation-point-frames": SpectrumPointFrames
   "GET /api/v1/analyses/options": AnalysisOptionsResponse
+  "GET /api/v1/analyses/run-summaries": Array<AnalysisRunSummary>
   "GET /api/v1/analyses/runs": Array<AnalysisRunResponse>
   "GET /api/v1/analyses/runs/{run_id}": AnalysisRunResponse
   "GET /api/v1/analyses/runs/{run_id}/spectra/{sample_position}": AnalysisSpectrumResponse
@@ -2239,6 +2332,7 @@ export type CoreResponses = {
   "GET /api/v1/sample-queues/{queue_id}": SampleQueueResponse
   "GET /api/v1/spectra/display-profiles": Array<SpectrumDisplayProfile>
   "GET /api/v1/spectra/files": Array<SpectrumFileSummary>
+  "GET /api/v1/spectra/overlay": Array<SpectrumRecordResponse>
   "GET /api/v1/spectra/records": Array<SpectrumRecordSummary>
   "GET /api/v1/spectra/sample-numbers": SpectrumSampleNumbersResponse
   "GET /api/v1/spectra/{record_id}": SpectrumRecordResponse
@@ -2279,6 +2373,7 @@ export type CoreResponses = {
   "POST /api/v1/analyses/runs/{run_id}/quality/recalculate": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/results/merge": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration": AnalysisSavedCalibration
+  "POST /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration/preview": AnalysisCalibrationPreview
   "POST /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/point-details/copy": SpectrumPointCopy
   "POST /api/v1/analyses/runs/{run_id}/start": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/step": AnalysisRunResponse

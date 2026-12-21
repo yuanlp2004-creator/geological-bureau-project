@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
+import struct
 import sys
 from pathlib import Path
 
@@ -16,6 +18,8 @@ from backend.runtime import Runtime
 from backend.config import AppConfig
 from backend.db import Database, utc_now
 from backend.modules.reports import ReportError, ReportService
+from backend.modules.reports.rendering import _table
+from backend.modules.reports.values import _sha
 from backend.printing import SystemPrinters
 from backend.modules.method_printing import MethodPrintService
 
@@ -65,7 +69,7 @@ def test_report_inputs_use_callers_transaction_and_detach(tmp_path, monkeypatch)
 
 def _seed(
     tmp_path: Path, result_count: int = 1, *, decimal_places: int = 2, unit: str = "ug/g", base_value: float = 42.75,
-    ranges: dict[int, dict] | None = None,
+    ranges: dict[int, dict] | None = None, numbers: list[dict] | None = None,
 ) -> tuple[Database, int]:
     database = Database(tmp_path / "reports.sqlite3")
     database.initialize()
@@ -127,9 +131,9 @@ def _seed(
                 "INSERT INTO analysis_runs(name,status,method_id,method_version_id,method_version"
                 ",calculation_profile,slow_mode,intervention_timeout_seconds,input_snapshot_json,"
                 "input_sha256,created_at,updated_at) VALUES ('S19 "
-                "run','completed',?,?,1,'modern_v1',0,300,'{}','run-hash',?,?)"
+                "run','completed',?,?,1,'modern_v1',0,300,?,'run-hash',?,?)"
             ),
-            (method_id, version_id, now, now),
+            (method_id, version_id, json.dumps({'samples': numbers} if numbers else {}), now, now),
         ).lastrowid
         db.execute(
             (
@@ -180,7 +184,8 @@ def _seed(
         merged = [
             {
                 "acquisition_task_id": int(task_id),
-                "sample_name": f"S19 sample {index + 1:02d}",
+                "sample_name": numbers[index]["name"] if numbers else f"S19 sample {index + 1:02d}",
+                **({"sample_group_position": index} if numbers else {}),
                 "sample_kind": "normal",
                 "values": [
                     {
@@ -205,6 +210,131 @@ def _seed(
             (run_id, json.dumps(merged), now),
         )
     return database, int(run_id)
+
+
+def test_dat_axes_and_equal_names_survive_transposition_filter_and_export(tmp_path):
+    database = Database(tmp_path / "reports.sqlite3")
+    database.initialize()
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    service = runtime.reports_service()
+    data = struct.pack("<Hd2h", 0x0A64, 42000, 4, 2)
+    data += b"".join(struct.pack("<11p", name) for name in (b"T2", b"T1", b"T2", b"T10"))
+    data += struct.pack("<5p5p2h8f", b"Sn", b"Ag", 2, 2, 101, 102, 103, 104, 201, 202, 203, 204)
+    path = tmp_path / "names.dat"
+    path.write_bytes(data)
+    migration = runtime.result_migration_service()
+    migration.commit(migration.stage(str(path), None)["id"], None)
+    payload = {"legacy_result_ids": [1], "report_number": "DAT-1"}
+    report = service.create(payload)
+    expected = [["样品号", "Sn", "Ag"], ["T2（第1组）", "101.00", "201.00"], ["T1", "102.00", "202.00"],
+                ["T2（第2组）", "103.00", "203.00"], ["T10", "104.00", "204.00"]]
+    assert _table(report["model"]) == expected
+    assert [row["sample_name"] for row in report["model"]["rows"][::2]] == ["T2", "T1", "T2", "T10"]
+    assert "T2（第2组）" in service.preview(report["id"])
+    service.confirm(report["id"])
+    for fmt in ("excel", "csv", "pdf"):
+        result = service.export(report["id"], {"format": fmt, "download": True})
+        raw = base64.b64decode(result["content_base64"])
+        text = PdfReader(io.BytesIO(raw)).pages[0].extract_text() if fmt == "pdf" else raw.decode("utf8")
+        assert text.index("101.00") < text.index("102.00") < text.index("103.00") < text.index("104.00")
+        assert "T2（第1组）" in text and "T2（第2组）" in text
+    swapped = service.create({**payload, "arrangement": "exchange"})
+    assert _table(swapped["model"]) == list(map(list, zip(*expected)))
+    filtered = service.create({**payload, "arrangement": "exchange", "table_layout": "detail",
+                               "filters": {"sample_name": " T2 "}})
+    assert [row[1:5] for row in _table(filtered["model"])[1:]] == [
+        ["Sn", "T2（第1组）", None, "101.00"], ["Sn", "T2（第2组）", None, "103.00"],
+        ["Ag", "T2（第1组）", None, "201.00"], ["Ag", "T2（第2组）", None, "203.00"]]
+    assert path.read_bytes() == data
+
+    collision = data.replace(struct.pack("<11p", b"T2"), struct.pack("<11p", b"A"))
+    collision = collision.replace(struct.pack("<11p", b"T1"), struct.pack("<11p", "A（第1组）".encode("gb18030")))
+    path = tmp_path / "collision.dat"
+    path.write_bytes(collision)
+    migration.commit(migration.stage(str(path), None)["id"], None)
+    other = service.create({"legacy_result_ids": [2], "filters": {"element": " Sn "}})
+    table = _table(other["model"])
+    assert table[0] == ["样品号", "Sn"]
+    assert table[2] == ["A（第1组）", "102.00"]
+    assert len(set(row[0] for row in table[1:])) == 4
+
+
+def test_report_order_and_preexisting_draft_compatibility(tmp_path):
+    numbers = [{"id": i + 1, "name": name, "sample_group_position": i} for i, name in enumerate(["2", "10", "1"])]
+    database, run_id = _seed(tmp_path, result_count=3, numbers=numbers)
+    service = Runtime(AppConfig(data_dir=tmp_path), database=database).reports_service()
+    payload = {"analysis_run_ids": [run_id], "report_number": "重印"}
+    report = service.create(payload)
+    assert [row[0] for row in _table(report["model"])[1:]] == ["2", "10", "1"]
+    model = report["model"]
+    del model["source_order"]
+    model["rows"].sort(key=lambda row: row["sample_name"])
+    report["model_sha256"] = _sha({"template": report["template_key"], "version": report["template_version"], "model": model})
+    with database.read() as db:
+        service._check_draft(db, report)
+    assert [row[0] for row in _table(model)[1:]] == ["1", "10", "2"]
+    for number in ("其它", "再测"):
+        service.create({**payload, "report_number": number})
+    assert service.list(1, report_number="重印", single_run_id=run_id)[0]["id"] == report["id"]
+    assert not service.list(1, report_number="重印", single_run_id=run_id + 1)
+
+
+def test_report_keeps_frozen_original_numbers_for_separate_same_name_groups(tmp_path):
+    frozen = [{'id': i + 1, 'sample_name_original': raw, 'capture_name': f'C{i}', 'name': 'X',
+               'sample_group_position': i} for i, raw in enumerate(['', 'PRE'])]
+    database, run_id = _seed(tmp_path, result_count=2, numbers=frozen)
+    reports = Runtime(AppConfig(data_dir=tmp_path), database=database).reports_service()
+    payload = {"analysis_run_ids": [run_id], "table_layout": "detail"}
+    draft = reports.create(payload)
+    a, b = draft['model']['rows']
+    assert a['sample_number_history'] == [{'id': 1, 'sample_name_original': '', 'capture_name': 'C0'}]
+    assert b['sample_number_history'] == [{'id': 2, 'sample_name_original': 'PRE', 'capture_name': 'C1'}]
+    with database.write() as db:
+        db.execute("INSERT INTO acquisition_sample_numbers SELECT id,'LATER',1,'task:1' FROM acquisition_samples")
+    assert reports.confirm(draft['id'])['model'] == draft['model']
+    assert reports.get(draft['id'])['model'] == draft['model']
+    assert "42.75" in reports.preview(draft["id"])
+
+
+@pytest.mark.parametrize("change", ["quality", "merge"])
+def test_first_confirmation_rechecks_sources_but_history_can_be_reprinted(tmp_path, change):
+    database, run_id = _seed(tmp_path)
+    reports = Runtime(AppConfig(data_dir=tmp_path), database=database).reports_service()
+    payload = {"analysis_run_ids": [run_id], "table_layout": "detail"}
+    history = reports.confirm(reports.create(payload)["id"])
+    assert 'sample_number_history' not in history['model']['rows'][0]
+    draft = reports.create(payload)
+    assert "42.75" in reports.preview(draft["id"])
+    with database.write() as db:
+        if change == "quality":
+            db.execute(
+                "INSERT INTO analysis_qc_snapshots(run_id,sequence,groups_json,publishable,result_sha256,created_at) "
+                "VALUES (?,2,'[]',0,'excluded',?)", (run_id, utc_now()),
+            )
+        else:
+            db.execute(
+                "INSERT INTO analysis_result_merges(run_id,sequence,curve_snapshot_ids_json,results_json,result_sha256,created_at) "
+                "SELECT run_id,2,curve_snapshot_ids_json,replace(results_json,'42.75','8.25'),'new-merge',? "
+                "FROM analysis_result_merges WHERE run_id=?", (utc_now(), run_id),
+            )
+    for action in (reports.preview, reports.confirm):
+        with pytest.raises(ReportError, match="重新建立报告") as error:
+            action(draft["id"])
+        assert error.value.code == "report_results_stale" and error.value.status_code == 409
+    export = {"format": "excel", "output_directory": str(tmp_path / "out")}
+    with pytest.raises(ReportError) as error:
+        reports.export(draft["id"], export)
+    assert error.value.code == "report_not_confirmed" and reports.get(draft["id"])["status"] == "draft"
+    assert not reports.exports(draft["id"])
+    with database.read() as db:
+        assert db.execute("SELECT count(*) FROM audit_events WHERE action='report.confirm' AND target_id=?",
+                          (draft["id"],)).fetchone()[0] == 0
+    assert reports.confirm(history["id"])["model"] == history["model"]
+    assert "42.75" in reports.preview(history["id"])
+    assert "42.75" in Path(reports.export(history["id"], export)["path"]).read_text(encoding="utf-8")
+    if change == "merge":
+        fresh = reports.confirm(reports.create(payload)["id"])
+        assert fresh["model"]["rows"][0]["display_value"] == "8.25"
 
 
 @pytest.mark.parametrize("layout,arrangement", [

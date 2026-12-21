@@ -2,12 +2,81 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
+from threading import Event
 
 import pytest
 
 from backend.db import Database
 from backend.modules.maintenance import MaintenanceError, MaintenanceService
+
+
+def test_retention_removes_only_the_expired_backup_that_owns_the_file(tmp_path, monkeypatch):
+    database = Database(tmp_path / "data" / "test.sqlite3")
+    database.initialize()
+    service = MaintenanceService(database)
+    now = service._now()
+    monkeypatch.setattr(service, "_now", lambda: now)
+    directory = str(tmp_path / "backups")
+    first = service.backup(directory, "repeat.sqlite3", 1)
+    other = service.backup(directory, "replaced.sqlite3", 1)
+    replaced = Path(other["backup_path"])
+    # Same path and length, different contents.
+    data = bytearray(replaced.read_bytes())
+    data[63] ^= 1
+    replaced.write_bytes(data)
+    now += timedelta(days=2)
+    cleaned = service.retention()
+    assert cleaned["removed"] == [first["backup_path"]]
+    assert cleaned["skipped"] == [{"id": other["id"], "reason": "backup_file_changed"}]
+    assert not service.retention()["removed"]
+    second = service.backup(directory, "repeat.sqlite3", 30)
+    assert service.restore_rehearsal(second["id"])["status"] == "verified"
+    assert not service.retention()["removed"]
+    assert service.verify_backup(second["id"])["verification"]["integrity"] == "ok"
+    assert replaced.read_bytes() == data and database.path.is_file()
+    now += timedelta(days=31)
+    assert service.retention()["removed"] == [second["backup_path"]]
+    assert not service.retention()["removed"]
+
+
+def test_reclaim_does_not_confuse_a_concurrent_save_with_a_changed_snapshot(tmp_path, monkeypatch):
+    database = Database(tmp_path / "reclaim.sqlite3")
+    database.initialize()
+    service = MaintenanceService(database)
+    snapshot = service._snapshot
+    started = Event()
+
+    def save_method():
+        started.set()
+        with database.write() as connection:
+            connection.execute(
+                "INSERT INTO methods(name,description,work_type,status,created_at,updated_at) "
+                "VALUES ('concurrent', '', 'spectral', 'active', '2026-01-01', '2026-01-01')"
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writer = None
+
+        def while_reclaiming(connection):
+            nonlocal writer
+            result = snapshot(connection)
+            if writer is None:
+                protected = database._write_lock.locked()
+                writer = pool.submit(save_method)
+                assert started.wait(5)
+                if not protected:
+                    writer.result(timeout=5)
+            return result
+
+        monkeypatch.setattr(service, "_snapshot", while_reclaiming)
+        assert service.reclaim()["snapshot"]["entity_counts"]["methods"] == 0
+        writer.result(timeout=5)
+    with database.read() as connection:
+        assert snapshot(connection)["entity_counts"]["methods"] == 1
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
 def test_s20_backup_verify_restore_and_reclaim(tmp_path: Path, monkeypatch) -> None:

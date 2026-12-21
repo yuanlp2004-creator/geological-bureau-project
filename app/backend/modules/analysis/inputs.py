@@ -12,6 +12,8 @@ from .rules import _operational_lines
 
 def _analysis_sample_kind(row: dict[str, Any], name: str, standards: set[str]) -> str:
     kind = row["sample_kind"]
+    if row.get('number_position') is not None:
+        return 'standard' if name.strip().casefold() in standards else 'normal'
     if row["management_sample"] or kind not in {"normal", "test", "standard"}:
         return kind
     # 早期队列只识别 S0–S15。普通样按锁定方法补认，自定义类型仅在改号时重判。
@@ -23,9 +25,71 @@ def _analysis_sample_kind(row: dict[str, Any], name: str, standards: set[str]) -
     return kind
 
 
+def _capture_groups(ordered, standards):
+    # Keep the user's measurement order. The editable table, however, expands
+    # repeats consecutively, so record its source IDs in the corresponding order.
+    groups = {}
+    numbered = []
+    for row in ordered:
+        name = row['sample_name']
+        if not name:
+            key = ('empty', row['id'])
+        elif row['number_position'] is not None:
+            key = (row['number_group'], row['number_position'], name)
+        else:
+            key = ('task', row['task_id'], name)
+        position, _, ids = groups.setdefault(key, (len(groups), name, []))
+        # A confirmed blank consumes a source slot, never a measurement row.
+        if name:
+            numbered.append((row, name, position, len(ids), _analysis_sample_kind(row, name, standards)))
+        ids.append(row['id'])
+    entries = []
+    source_ids = []
+    for _, name, ids in groups.values():
+        entries.append({'name': name, 'repeats': len(ids) if name else 0})
+        source_ids.extend(ids)
+    return numbered, {'source_sample_ids': source_ids, 'entries': entries}
+
+
 class AnalysisInputs:
     def __init__(self, methods: MethodService):
         self.methods = methods
+
+    @staticmethod
+    def resolve_capture_kinds(samples, snapshots):
+        assigned = [row for row in samples if row['number_position'] is not None]
+        versions = {row['method_version_id'] for row in assigned}
+        standards = {item.version_id: method_standard_names(_operational_lines(item.payload))
+                     for item in snapshots if item.version_id in versions}
+        for row in assigned:
+            row['sample_kind'] = _analysis_sample_kind(row, row['sample_name'], standards.get(row['method_version_id'], set()))
+
+    @staticmethod
+    def sample_geometry(db, sample_id, geometry):
+        """A migrated spectrum keeps its own dispersion, even within the allowed drift."""
+        from ..acquisition import AcquisitionService
+
+        source = AcquisitionService.sample_source_metadata(db, sample_id)
+        if source.get('source_format') in {'cdt', 'cmt'} and source.get('source_layout'):
+            return geometry.with_legacy_layout(source['source_layout'])
+        return geometry
+
+    @staticmethod
+    def line_location(db, sample_id, line):
+        from ..acquisition import AcquisitionService, AcquisitionError
+
+        try:
+            return AcquisitionService.line_location(db, sample_id, line.get('source_line_id', line['id']))
+        except AcquisitionError as exc:
+            raise AnalysisError(exc.code, exc.message, details={'sample_id': sample_id, 'line_id': line['id']}) from exc
+
+    @staticmethod
+    def check_legacy_layout(geometry, layout, lines, drift):
+        check = geometry.check_legacy_layout(layout, allow_drift_um=drift, lines=lines)
+        if check.reason:
+            raise AnalysisError('analysis_legacy_geometry_mismatch', '旧样品与方法的 CCD 布局或色散曲线差异过大',
+                                details={'reason': check.reason, 'offset_um': check.coefficient_offset_um,
+                                         'allow_ccd_drift_um': drift})
 
     @staticmethod
     def check_legacy_line_drift(geometry, lines, drift: int) -> None:
@@ -57,6 +121,9 @@ class AnalysisInputs:
             raise AnalysisError("analysis_checkpoint_invalid", "分析样品检查点不存在")
         line = lines[line_position]
         conditions = payload.get("conditions", {})
+        snapshot = run['input_snapshot_json']
+        saved_positions = (json.loads(snapshot)['samples'][sample_position].get('saved_line_positions', {})
+                           if '"saved_line_positions"' in snapshot else {})
         try:
             geometry = self.methods.bind_geometry(db, conditions)
         except MethodDomainError as exc:
@@ -66,7 +133,12 @@ class AnalysisInputs:
                 "analysis_geometry_missing", "方法引用的 CCD 布局或色散校准不存在", details={"line_id": line.get("id")}
             ) from exc
         from ..acquisition import AcquisitionService, AcquisitionError
-        location = AcquisitionService.line_location(db, sample['acquisition_sample_id'], line.get('source_line_id', line['id']))
+        location = self.line_location(db, sample['acquisition_sample_id'], line)
+        if not location:
+            geometry = self.sample_geometry(db, sample['acquisition_sample_id'], geometry)
+        elif location['dispersion_calibration_id'] != conditions.get('dispersion_calibration_id'):
+            geometry = self.methods.bind_geometry(db, {
+                **conditions, 'dispersion_calibration_id': location['dispersion_calibration_id']})
         detected = geometry.locate(float(line.get("actual_wavelength_nm") or line["wavelength_nm"])) if not location else None
         if detected is None and location is None:
             raise AnalysisError(
@@ -75,10 +147,19 @@ class AnalysisInputs:
                 details={"line_id": line.get("id"), "wavelength_nm": line.get("wavelength_nm")},
             )
         ccd_index, expected_float = (location['ccd_index'], location['point_index']) if location else detected[:2]
+        saved_point = self._saved_point(saved_positions, line.get('source_line_id', line['id']), ccd_index, location)
         calibration = json.loads(run['measurement_calibration_json'] or '{}')
         alignment = calibration.get('positions', {})
-        expected_float = self._aligned_point(alignment, line['id'], ccd_index, location, expected_float)
-        if calibration and run['calculation_profile'] == 'legacy_2_0_2':
+        anchor = self._aligned_point(alignment, line['id'], ccd_index, location, None)
+        # The operator checked this sample's exact coordinates. Other samples
+        # inherit search centres, except where their own frozen points exist.
+        checked = sample_position == calibration.get('sample_position') and anchor is not None
+        fixed = anchor if checked else saved_point
+        if anchor is not None:
+            expected_float = anchor
+        elif run['calculation_profile'] == 'legacy_2_0_2' and line.get('line_type') != 'baseline':
+            expected_float += self.reference_shift(db, sample['acquisition_sample_id'], lines, geometry, location)
+        if calibration and run['calculation_profile'] == 'legacy_2_0_2' and saved_point is None:
             first = calibration['sample_position']
             # Each leg starts from the saved calibration, then follows the previous sample.
             if sample_position not in (first, first - 1):
@@ -90,7 +171,8 @@ class AnalysisInputs:
                 if previous is not None:
                     expected_float = previous['peak_position']
         band = next((band for band in AcquisitionService.band_metadata(db, sample['acquisition_sample_id'])
-                     if band['ccd_index'] == ccd_index and (not location or band.get('turn_index') == location['turn_index'])), None)
+                     if band['ccd_index'] == ccd_index and (not location or (
+                         band.get('turn_index') == location['turn_index'] and band.get('angle_deg') == location['angle_deg']))), None)
         if band is None:
             raise AnalysisError(
                 "analysis_band_missing",
@@ -107,12 +189,12 @@ class AnalysisInputs:
                 turn_index=location['turn_index'] if location else None)['points']
         except AcquisitionError as exc:
             raise AnalysisError(exc.code, exc.message, details=exc.details) from exc
-        offsets: dict[str, int] = {}
+        turn_offsets: dict[int | None, dict[str, int]] = {}
         prior_results: dict[str, dict[str, Any]] = {}
         for row in db.execute(
             (
-                "SELECT lr.line_id, lr.peak_position, lr.peak_height, lr.background, lr.expected_position, "
-                "lr.intermediates_json, lr.net_signal, lr.quantitative_signal, i.id AS intervention_id "
+                "SELECT lr.line_id, lr.sample_position, lr.peak_position, lr.peak_height, lr.background, lr.expected_position, "
+                "lr.intermediates_json, lr.net_signal, lr.quantitative_signal, i.id AS intervention_id, i.action AS intervention_action "
                 "FROM analysis_line_results lr LEFT JOIN analysis_interventions i "
                 "ON i.id=lr.intervention_id AND i.action='accept' WHERE lr.run_id=? AND lr.sample_position=?"
             ),
@@ -123,25 +205,43 @@ class AnalysisInputs:
             corrected_expected = int(
                 intermediates.get("corrected_expected_position", round(float(row["expected_position"])))
             )
+            offsets = turn_offsets.setdefault(intermediates.get('turn_index'), {})
             offsets[str(row["line_id"])] = int(row["peak_position"] - corrected_expected)
         if interval is not None and line.get('internal_standard_mode') == 'line' and not line.get('legacy_mapped_internal'):
             internal = next((item for item in lines if item['id'] == line['internal_standard_line_id']), None)
-            if internal is not None:
-                internal_location = AcquisitionService.line_location(db, sample['acquisition_sample_id'], internal['id'])
+            prior = prior_results.get(str(line['internal_standard_line_id']))
+            prior_interval = json.loads(prior['intermediates_json']).get('measurement_interval') if prior else None
+            if internal is not None and tuple(prior_interval or ()) != tuple(interval):
+                internal_location = self.line_location(db, sample['acquisition_sample_id'], internal)
                 detected_internal = geometry.locate(float(internal.get('actual_wavelength_nm') or internal['wavelength_nm']))
                 if internal_location is None and detected_internal is None:
                     raise AnalysisError('analysis_internal_standard_missing', '内标线超出 CCD')
                 internal_ccd = internal_location['ccd_index'] if internal_location else detected_internal.ccd_index
                 internal_point = internal_location['point_index'] if internal_location else detected_internal.point
-                internal_point = self._aligned_point(alignment, internal['id'], internal_ccd, internal_location, internal_point)
+                internal_anchor = self._aligned_point(alignment, internal['id'], internal_ccd, internal_location, None)
+                if internal_anchor is not None:
+                    internal_point = internal_anchor
+                # 新区间须重新积分、寻峰。已校线样品从当前内标中心搜索，不能再钉回摄谱旧点。
+                internal_fixed = None
+                if internal_anchor is None or sample_position != calibration.get('sample_position'):
+                    internal_fixed = self._saved_point(saved_positions, internal['id'], internal_ccd, internal_location)
+                internal_turn = internal_location['turn_index'] if internal_location else None
                 try:
                     internal_values = AcquisitionService.interval_band(db, sample['acquisition_sample_id'], internal_ccd, interval,
                         turn_index=internal_location['turn_index'] if internal_location else None)['points']
                 except AcquisitionError as exc:
                     raise AnalysisError(exc.code, exc.message, details=exc.details) from exc
                 prior_results[str(internal['id'])] = calculate_candidate(internal, lines, sample_position, line_position,
-                    internal_ccd, internal_point, internal_values, offsets, prior_results, run['calculation_profile'], None)
-        candidate = calculate_candidate(line, lines, sample_position, line_position, ccd_index, expected_float, values, offsets, prior_results, run["calculation_profile"], forced_position)
+                    internal_ccd, internal_point, internal_values, turn_offsets.get(internal_turn, {}), prior_results,
+                    run['calculation_profile'], None, fixed_position=internal_fixed)
+        offsets = turn_offsets.get(location['turn_index'] if location else None, {})
+        candidate = calculate_candidate(line, lines, sample_position, line_position, ccd_index, expected_float, values,
+            offsets, prior_results, run["calculation_profile"], forced_position, fixed_position=fixed)
+        candidate['intermediates']['position_source'] = (
+            'manual_review' if forced_position is not None else 'calibration' if checked
+            else 'saved_capture' if saved_point is not None else 'automatic')
+        if saved_point is not None and not checked:
+            candidate['intermediates']['saved_capture_position'] = saved_point
         if line["line_type"] == "analysis":
             internal = (candidate if line.get("internal_standard_mode") == "background"
                         else prior_results.get(str(line.get("internal_standard_line_id"))))
@@ -158,20 +258,44 @@ class AnalysisInputs:
             candidate['intermediates'].update(turn_index=location['turn_index'], angle_deg=location['angle_deg'])
         if interval and line.get('internal_standard_mode') == 'line':
             internal_result = prior_results[str(line['internal_standard_line_id'])]
-            if line.get('legacy_mapped_internal'):
-                internal_result = {key: internal_result[key] for key in ('peak_position', 'peak_height', 'background', 'net_signal')}
-                internal_result['line_id'] = line['internal_standard_line_id']
+            if 'intermediates_json' in internal_result:
+                internal_result = dict(internal_result)
+                internal_result['intermediates'] = json.loads(internal_result.pop('intermediates_json'))
+                internal_result['interval_source'] = 'confirmed_result'
+            else:
+                internal_result['interval_source'] = 'different_exposure'
             candidate['intermediates']['interval_internal_standard'] = internal_result
         return candidate
 
+    def reference_shift(self, db, sample_id, lines, geometry, location):
+        reference = next((item for item in lines if item.get('line_type') == 'baseline'), None)
+        if not reference:
+            return 0
+        target = self.line_location(db, sample_id, reference)
+        if (target or {}).get('turn_index') != (location or {}).get('turn_index'):
+            return 0
+        theory = geometry.locate(reference['wavelength_nm'])
+        stored = geometry.locate(reference.get('actual_wavelength_nm') or reference['wavelength_nm'])
+        if not theory or not stored or theory.ccd_index != stored.ccd_index:
+            return 0
+        return round(stored.point) - round(theory.point)
+
     @staticmethod
-    def _aligned_point(positions: dict, line_id, ccd_index: int, location: dict | None, fallback: float) -> float:
+    def _saved_point(positions, line_id, ccd_index, location):
+        saved = positions.get(str(line_id))
+        turn = location['turn_index'] if location else 0
+        if saved and saved['ccd_index'] == ccd_index and saved['turn_index'] == turn:
+            return saved['point_index']
+        return None
+
+    @staticmethod
+    def _aligned_point(positions: dict, line_id, ccd_index: int, location: dict | None, fallback: float | None) -> float | None:
         anchor = positions.get(str(line_id))
         turn = location['turn_index'] if location else None
         return anchor['measured_point'] if anchor and anchor['ccd_index'] == ccd_index and anchor.get('turn_index') == turn else fallback
 
     def prepare_run(self, db: sqlite3.Connection, payload: dict[str, Any], sample_ids: list[int]):
-        from ..acquisition import AcquisitionService
+        from ..acquisition import AcquisitionError, AcquisitionService
 
         by_id = AcquisitionService.analysis_sample_inputs(db, sample_ids)
         if len(by_id) != len(sample_ids):
@@ -180,8 +304,15 @@ class AnalysisInputs:
             raise AnalysisError("analysis_sample_discarded", "已删除的异常样品不能用于新分析", status_code=409)
         # 数据库 IN 查询不保证顺序，必须按用户选择恢复样品顺序，再锁定同一已发布方法版本。
         ordered = [by_id[value] for value in sample_ids]
+        confirmed = payload.get('confirmed_capture_numbers')
+        if confirmed is not None and confirmed != [
+                {key: row[key] for key in ('sample_name', 'number_group', 'number_position')} for row in ordered]:
+            raise AnalysisError('analysis_capture_number_changed', '摄谱样号或重复分组已变化，请重新选择谱图并核对样号',
+                                status_code=409)
         if any(row["preheat"] for row in ordered):
             raise AnalysisError("analysis_sample_preheat", "预热记录仅供观察，请选择正式摄谱样品", status_code=409)
+        if any(row["single_of_multiple"] for row in ordered):
+            raise AnalysisError("analysis_sample_turn_incomplete", "单角记录仅供观察，请选择包含全部转角的样品摄谱记录")
         names = payload.get('sample_names')
         numbering = payload.get("sample_numbering")
         if numbering is not None and names is not None:
@@ -222,6 +353,9 @@ class AnalysisInputs:
             raise AnalysisError("analysis_lines_missing", "方法版本没有已启用的分析线")
         standards = method_standard_names(lines)
         numbered_samples = []
+        capture_numbering = None
+        if numbering is None and names is None and any(row['number_position'] is not None for row in ordered):
+            numbered_samples, capture_numbering = _capture_groups(ordered, standards)
         if numbering is not None:
             used_standards = set()
             entries = []
@@ -243,16 +377,42 @@ class AnalysisInputs:
                     numbered_samples.append((row, name, group_position, repeat, kind))
                 entries.append({"name": name, "repeats": repeats})
                 offset = end
+        if numbering is not None or capture_numbering is not None:
             if not numbered_samples:
                 raise AnalysisError("analysis_sample_names_required", "请先录入至少一个有效样号", status_code=422)
             ordered = [item[0] for item in numbered_samples]
         snapshot_samples: list[dict[str, Any]] = []
+        # Recheck previously imported records even when an internal caller starts
+        # a new calculation without the interactive F5/F6 workflow.
+        layouts = AcquisitionService.analysis_legacy_layouts(db, [row['id'] for row in ordered])
+        if layouts:
+            from ..devices import DeviceService
+            geometry = self.methods.bind_geometry(db, conditions)
+            drift = DeviceService.current_ccd_drift_um(db)
+            for layout in layouts:
+                self.check_legacy_layout(geometry, layout, lines, drift)
+        required_bands = set()
+        if len({turn.get('angle_deg') for turn in conditions.get('angle_exposures') or []}) > 1:
+            try:
+                plan = self.methods.sample_plan(db, selected_version_id)['plan']
+            except MethodDomainError as exc:
+                raise AnalysisError(exc.code, exc.message, details=exc.details) from exc
+            required_bands = {(turn['turn_index'], turn['angle_deg'], line['ccd_index'])
+                              for turn in plan for line in turn['lines']}
         for position, row in enumerate(ordered):
-            band_rows = AcquisitionService.band_metadata(db, row['id'])
+            try:
+                band_rows = AcquisitionService.band_metadata(db, row['id'])
+            except AcquisitionError as exc:
+                raise AnalysisError(exc.code, exc.message, details=exc.details) from exc
             if not band_rows:
                 raise AnalysisError(
                     "analysis_sample_bands_missing", "采集样品没有固化谱带", details={"sample_id": row["id"]}
                 )
+            if required_bands:
+                actual = {(band.get('turn_index'), band.get('angle_deg'), band['ccd_index']) for band in band_rows}
+                if missing := required_bands - actual:
+                    raise AnalysisError('analysis_sample_turn_incomplete', '样品缺少方法要求的转角或 CCD 谱带',
+                                        details={'sample_id': row['id'], 'missing_bands': sorted(missing)})
             snapshot_samples.append(
                 {
                     "id": row["id"],
@@ -261,15 +421,26 @@ class AnalysisInputs:
                     "bands": [dict(item) for item in band_rows],
                 }
             )
+            saved_positions = AcquisitionService.saved_line_positions(db, row['id'])
+            if row['number_position'] is not None:
+                snapshot_samples[-1].update(number_group=row['number_group'], number_position=row['number_position'])
+            if saved_positions:
+                snapshot_samples[-1]['saved_line_positions'] = saved_positions
             if numbered_samples:
                 _, name, group_position, repeat, kind = numbered_samples[position]
                 snapshot_samples[-1].update(name=name, sample_group_position=group_position,
                                             numbered_repeat_index=repeat, numbered_kind=kind)
+                if capture_numbering and row['number_position'] is None:
+                    snapshot_samples[-1]['numbered_management_sample'] = bool(row['management_sample'])
             else:
                 # 只冻结本次分析的身份差异，保留采集原件以及按任务分组的重复序号。
                 kind = _analysis_sample_kind(row, snapshot_samples[-1]["name"], standards)
                 if kind != row["sample_kind"]:
                     snapshot_samples[-1]["numbered_kind"] = kind
+            fixed = snapshot_samples[-1]
+            if row['number_position'] is not None or row['post_named'] or fixed['name'] != row['sample_name']:
+                fixed.update(sample_name_original=row['sample_name_original'], capture_name=row['sample_name'],
+                             acquisition_task_id=row['task_id'])
         # 快照保存方法内容哈希与每条谱带哈希，后续可核对本次分析实际使用的输入。
         snapshot = {
             "method_version_id": version.version_id,
@@ -281,4 +452,6 @@ class AnalysisInputs:
             snapshot["legacy_line_map"] = legacy_line_map
         if numbering is not None:
             snapshot["sample_numbering"] = {"source_sample_ids": sample_ids, "entries": entries}
+        elif capture_numbering is not None:
+            snapshot['sample_numbering'] = capture_numbering
         return ordered, version, lines, profile, snapshot_samples, snapshot

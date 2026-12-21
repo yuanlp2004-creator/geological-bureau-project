@@ -41,8 +41,8 @@ def operator_calibration(client, run_url, headers=None, sample_position=0):
 
 def _seed(
     database: Database, *, flat_gaussian: bool = False, complete_conditions: bool = False,
-    copper_standards: list[dict] | None = None, internal_peak: float = 600.0,
-    sample_names: tuple[str, ...] = ("S16-A", "S16-B"),
+    copper_standards: list[dict] | None = None, internal_peak: float = 600.0, copper_peak: float = 800.0,
+    sample_names: tuple[str, ...] = ("S16-A", "S16-B"), with_neighbor_peaks: bool = False,
 ) -> tuple[int, list[int]]:
     database.initialize()
     with database.write() as db:
@@ -223,7 +223,7 @@ def _seed(
                 "reference-baseline": 1200.0,
                 "AL": 700.0,
                 "IS": internal_peak,
-                "A-none": 800.0,
+                "A-none": copper_peak,
                 "A-background": 1000.0,
             }
             for line_id, amplitude in amplitudes.items():
@@ -232,6 +232,11 @@ def _seed(
             position = peak_points["A-gaussian"] + shift
             gaussian_values = [10.0] * 5 if flat_gaussian else [100.0, 400.0, 1000.0, 400.0, 100.0]
             values[position - 2 : position + 3] = gaussian_values
+            if with_neighbor_peaks:
+                values[:32] = [0.0] * 32
+                for point in peak_points.values():
+                    peak = point + shift
+                    values[peak + 18:peak + 23] = [value * 1.2 for value in values[peak - 2:peak + 3]]
             blob = struct.pack(f"<{len(values)}f", *values)
             db.execute(
                 (
@@ -505,6 +510,8 @@ def test_early_snapshot_band_references_are_checked_without_rewriting_history(tm
 
         store_snapshot()
         url = "/api/v1/analyses/runs"
+        summaries = client.get("/api/v1/analyses/run-summaries", headers=headers).raise_for_status().json()
+        assert summaries[0] == {key: run[key] for key in ("id", "name", "status")}
         detail_url = f'{url}/{run["id"]}'
         for item in (client.get(url, headers=headers).json()[0], client.get(detail_url, headers=headers).json()):
             assert item["input_snapshot"]["samples"][0]["bands"][0] == full
@@ -519,6 +526,13 @@ def test_early_snapshot_band_references_are_checked_without_rewriting_history(tm
             response = client.get(path, headers=headers)
             assert response.status_code == 409
             assert response.json()["detail"]["code"] == "analysis_snapshot_band_mismatch"
+        # 旧详情不可用时仍能按 ID 翻页，列表不应读取旧谱图或依靠批次名称去重。
+        newer = runtime.analysis_service().create_run({"acquisition_sample_ids": ids, "name": run["name"]})
+        summary_url = "/api/v1/analyses/run-summaries"
+        assert client.get(summary_url, params={"limit": 1}, headers=headers).json()[0]["id"] == newer["id"]
+        assert client.get(summary_url, params={"before_id": newer["id"]}, headers=headers).json() == summaries
+        assert client.get(summary_url, params={"before_id": run["id"]}, headers=headers).json() == []
+        assert client.get(summary_url, params={"before_id": 0}, headers=headers).status_code == 422
 
 
 def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path) -> None:
@@ -740,6 +754,31 @@ def test_s16_run_sources_keep_same_named_tasks_separate_and_stay_in_run_scope(tm
     assert all("sample_sources" not in item for item in service.list_runs())
 
 
+def test_monitor_observes_each_line_once_without_manual_decisions(tmp_path: Path) -> None:
+    db = Database(tmp_path / "monitor.sqlite3")
+    version, samples = _seed(db)
+    service = Runtime(AppConfig(data_dir=tmp_path), database=db).analysis_service()
+    inputs = {"acquisition_sample_ids": samples[:2], "method_version_id": version}
+    ordinary = service.start(service.create_run(inputs)["id"])
+    while ordinary["status"] == "running":
+        ordinary = service.step(ordinary["id"])
+    assert ordinary["status"] == "completed"
+    run_id = service.start(service.create_run(inputs)["id"])["id"]
+    shown = service.step(run_id, monitor=True)
+    for index, line in enumerate(ordinary["line_results"]):
+        point = shown["checkpoint"]
+        assert point["status"] == "pending" and len(shown["line_results"]) == index
+        assert (point["sample_position"], point["line_id"]) == (line["sample_position"], line["line_id"])
+        shown = service.step(run_id, monitor=True, observed_checkpoint_id=point["id"])
+        with pytest.raises(AnalysisError) as stale:
+            service.step(run_id, monitor=True, observed_checkpoint_id=point["id"])
+        assert stale.value.code == "analysis_checkpoint_changed"
+    assert shown["status"] == "completed" and not shown["interventions"]
+    assert shown["result_sha256"] == ordinary["result_sha256"]
+    assert [row["result_sha256"] for row in shown["line_results"]] == [
+        row["result_sha256"] for row in ordinary["line_results"]]
+
+
 def test_s16_slow_checkpoint_adjust_continue_cancel_and_timeout(tmp_path: Path) -> None:
     database = Database(tmp_path / "slow.sqlite3")
     version_id, sample_ids = _seed(database)
@@ -778,6 +817,8 @@ def test_s16_slow_checkpoint_adjust_continue_cancel_and_timeout(tmp_path: Path) 
             ).fetchall()
         ]
     assert details[-1]["reason"] == "人工复核后向长波移动 1 点"
+    assert details[-1]["after_ccd_point"] == adjusted + 1
+    assert details[-1]["before_ccd_point"] == adjusted
 
     cancelled = service.create_run(
         {"name": "cancel", "acquisition_sample_ids": sample_ids[:1], "method_version_id": version_id, "slow_mode": True}
@@ -806,6 +847,41 @@ def test_s16_slow_checkpoint_adjust_continue_cancel_and_timeout(tmp_path: Path) 
     timeout = service.step(timeout["id"])
     assert timeout["status"] == "failed" and timeout["failure_code"] == "analysis_intervention_timeout"
     assert timeout["line_results"] == []
+
+
+@pytest.mark.parametrize("action", ["accept", "discard"])
+def test_slow_review_cannot_apply_to_a_new_or_expired_checkpoint(tmp_path, action):
+    database = Database(tmp_path / "checkpoint.sqlite3")
+    version_id, sample_ids = _seed(database)
+    service = Runtime(AppConfig(data_dir=tmp_path), database=database).analysis_service()
+    run_id = service.create_run({"acquisition_sample_ids": sample_ids[:1],
+                                 "method_version_id": version_id, "slow_mode": True})["id"]
+    service.start(run_id)
+    checkpoint = service.step(run_id)["checkpoint"]
+    automatic = checkpoint["automatic_position"]
+    with pytest.raises(AnalysisError) as stale:
+        service.intervene(run_id, action, automatic, "错误检查点", checkpoint_id=checkpoint["id"] + 1)
+    assert stale.value.code == "analysis_checkpoint_changed"
+    search = checkpoint["candidate"]["intermediates"]["search"]
+    if action == "accept":
+        with pytest.raises(AnalysisError) as outside:
+            service.intervene(run_id, action, search["window_end"] + 1, "窗口外")
+        assert outside.value.code == "analysis_adjustment_outside_window"
+    assert service.run(run_id)["status"] == "paused"
+    with database.write() as db:
+        db.execute("UPDATE analysis_checkpoints SET deadline_at='2000-01-01T00:00:00+00:00' WHERE id=?",
+                   (checkpoint["id"],))
+    ended = service.intervene(run_id, action, automatic, "超时复核", checkpoint_id=checkpoint["id"])
+    assert ended["status"] == "failed" and ended["failure_code"] == "analysis_intervention_timeout"
+    assert ended["checkpoint"]["status"] == "cancelled" and ended["checkpoint"]["resolved_at"]
+    assert ended["line_results"] == ended["interventions"] == []
+    assert service.run(run_id)["status"] == "failed"
+    with pytest.raises(AnalysisError) as repeated:
+        service.intervene(run_id, action, automatic, "再次点击")
+    assert repeated.value.code == "analysis_checkpoint_missing"
+    with database.read() as db:
+        assert db.execute("SELECT count(*) FROM audit_events WHERE action='analysis.run.failed' AND target_id=?",
+                          (run_id,)).fetchone()[0] == 1
 
 
 def test_s16_failure_has_stable_code_intermediates_and_immutable_results(tmp_path: Path) -> None:
@@ -903,3 +979,14 @@ def test_s16_api_permissions_and_manifest(tmp_path: Path, monkeypatch: pytest.Mo
             item for item in client.get("/api/v1/capabilities").json()["capabilities"] if item["key"] == "analysis"
         )
         assert {"analysis.read", "analysis.execute", "analysis.intervene"}.issubset(capability["permissions"])
+        # Execution alone cannot open or consume an intervention checkpoint.
+        from dataclasses import replace
+        from backend.api.dependencies import require_session
+        session = runtime.auth_service.get_session(token)
+        application.dependency_overrides[require_session] = lambda: replace(
+            session, permissions=frozenset({"analysis.read", "analysis.execute"}))
+        for payload in ({"monitor": True}, {"observed_checkpoint_id": 1}):
+            assert client.post(f"{run_url}/step", headers=headers, json=payload).status_code == 403
+        ordinary = client.post(f"{run_url}/step", headers=headers)
+        assert ordinary.status_code == 200 and len(ordinary.json()["line_results"]) == 1
+        application.dependency_overrides.clear()

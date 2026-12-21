@@ -3,6 +3,7 @@ import { ZOOM_IN, ZOOM_OUT, type SpectrumViewRange } from './spectrumZoom'
 import type { SpectrumPoint } from '../api'
 import { formatIntegerTick, integerAxisTicks, fractionalTicks, formatFractionalTick } from './SimpleChartAxes'
 import { roundHalfEven } from './legacyObservation'
+import { wavelengthScale } from './spectrumCoordinates'
 import { RenderProfiler } from './RenderProfiler'
 import { clientToViewBoxPoint, dataX as toDataX, dataY as toDataY, findNearestDatumIndex,
   observeCanvasEnvironment, plotX as toPlotX, plotY as toPlotY, renderSpectrumCanvas } from './canvasSpectrumRenderer'
@@ -31,6 +32,7 @@ export type SpectrumPlotMarker = {
   label: string
   kind: 'expected' | 'located'
   select?: () => void
+  move?: (position: number) => void
   selected?: boolean
 }
 
@@ -56,6 +58,8 @@ type Props = {
   fitContainer?: boolean
   captureView?: boolean
   fractionalX?: boolean
+  wavelengthAxis?: boolean
+  frameIdentity?: string
   leftPadding?: number
   stretch?: boolean
   markers?: SpectrumPlotMarker[]
@@ -127,6 +131,8 @@ export function SpectrumPlot({
   fitContainer = false,
   captureView = false,
   fractionalX = false,
+  wavelengthAxis = false,
+  frameIdentity = '',
   leftPadding = 54,
   stretch = false
 }: Props) {
@@ -158,10 +164,17 @@ export function SpectrumPlot({
   const clipId = useId()
   const [drag, setDrag] = useState<{ startX: number; startY: number; x: number; y: number } | null>(null)
   const [panAnchor, setPanAnchor] = useState<{ x: number; y: number } | null>(null)
+  const markerDrag = useRef<{ pointer: number; startX: number; position: number; unitsPerPixel: number } | null>(null)
   const raf = useRef<number | null>(null)
   useEffect(() => () => { if (raf.current !== null) cancelAnimationFrame(raf.current) }, [])
-  const xTicks = useMemo(() => fractionalX ? fractionalTicks(xStart, xEnd) : integerAxisTicks(xStart, xEnd),
-    [fractionalX, xStart, xEnd])
+  const priority = curves.find(curve => curve.priority) ?? curves[0]
+  const scale = useMemo(() => wavelengthAxis && priority ? wavelengthScale(priority.data, xStart, xEnd) : null,
+    [wavelengthAxis, priority, xStart, xEnd])
+  const xLabels = useMemo(() => scale
+    ? integerAxisTicks(scale.left, scale.right, Math.min(6, Math.max(2, Math.floor(WIDTH / 70))))
+    : fractionalX ? fractionalTicks(xStart, xEnd) : integerAxisTicks(xStart, xEnd),
+    [scale, WIDTH, fractionalX, xStart, xEnd])
+  const xTicks = useMemo(() => scale ? xLabels.map(scale.position) : xLabels, [scale, xLabels])
   const fractionalY = yEnd - yStart < 4
   const yTickCount = stretch ? Math.max(2, Math.min(5, Math.floor(HEIGHT / 40))) : 5
   const yTicks = useMemo(() => {
@@ -198,6 +211,7 @@ export function SpectrumPlot({
 
   const renderSeq = useRef(0)
   const drawnViewBox = useRef('')
+  const drawnIdentity = useRef('')
   useLayoutEffect(() => {
     const canvas = canvasRef.current
     const stage = stageRef.current
@@ -238,9 +252,10 @@ export function SpectrumPlot({
         renderSeq: String(++renderSeq.current)
       })
       drawnViewBox.current = viewBox
+      drawnIdentity.current = frameIdentity
     }
-    // Draw before paint on mount and when the SVG coordinate system changes.
-    if (!canvas.dataset.renderSeq || drawnViewBox.current !== viewBox) {
+    // A new record and its caption must reach the screen in the same paint.
+    if (!canvas.dataset.renderSeq || drawnViewBox.current !== viewBox || drawnIdentity.current !== frameIdentity) {
       if (canvasFrame.current !== null) cancelAnimationFrame(canvasFrame.current)
       canvasFrame.current = null
       drawCanvas.current()
@@ -248,7 +263,7 @@ export function SpectrumPlot({
       scheduleCanvasDraw()
     }
   }, [scheduleCanvasDraw, rect, viewWidth, viewHeight,
-    curves, xStart, xEnd, yStart, yEnd, xTicks, yTicks, stretch])
+    curves, xStart, xEnd, yStart, yEnd, xTicks, yTicks, stretch, frameIdentity])
 
   const plotX = (value: number) => toPlotX(value, xStart, xEnd, rect)
   const plotY = (value: number) => toPlotY(value, yStart, yEnd, rect)
@@ -260,7 +275,6 @@ export function SpectrumPlot({
       viewWidth, viewHeight, stretch ? 'none' : 'meet', matrix?.inverse())
   }
 
-  const priority = curves.find(curve => curve.priority) ?? curves[0]
   const cursorFor = (curve: SpectrumPlotCurve, datumIndex: number): SpectrumPlotCursor => {
     const datum = curve.data[datumIndex]
     return {
@@ -279,7 +293,7 @@ export function SpectrumPlot({
     return nearest ? cursorFor(priority, nearest.datumIndex) : null
   }
   const updateCursor = (screenX: number) => {
-    if (!locked && tool === 'crosshair') onCursor(cursorAt(screenX))
+    if (!locked) onCursor(cursorAt(screenX))
   }
 
   const pointerMove = (event: PointerEvent<SVGSVGElement>) => {
@@ -300,7 +314,7 @@ export function SpectrumPlot({
     }
     if (raf.current !== null) cancelAnimationFrame(raf.current)
     raf.current = null
-    if (event.ctrlKey || locked || tool !== 'crosshair') return
+    if (event.ctrlKey || locked || event.buttons) return
     raf.current = requestAnimationFrame(() => {
       updateCursor(position.x)
       raf.current = null
@@ -412,13 +426,35 @@ export function SpectrumPlot({
             data-marker-key={marker.key}
             role={marker.select ? 'button' : undefined} tabIndex={marker.select ? 0 : undefined}
             aria-pressed={marker.select ? marker.selected : undefined}
-            aria-label={marker.select ? marker.label : undefined} style={{ pointerEvents: marker.select ? 'auto' : undefined }}
-            onPointerDown={event => { if (marker.select && (!captureView || tool === 'crosshair')) event.stopPropagation() }}
-            onClick={event => { if (marker.select && (!captureView || tool === 'crosshair')) { event.stopPropagation(); marker.select() } }}
+            aria-label={marker.select ? marker.label : undefined}
+            style={marker.move && tool === 'crosshair' ? { pointerEvents: 'auto', cursor: 'ew-resize' }
+              : { pointerEvents: marker.select ? 'auto' : undefined }}
+            onPointerDown={event => {
+              if (marker.select && (!captureView || tool === 'crosshair')) event.stopPropagation()
+              if (!marker.move || tool !== 'crosshair' || event.button !== 0 || !event.isPrimary) return
+              const scale = event.currentTarget.getScreenCTM()?.a
+              if (!scale) return
+              event.stopPropagation()
+              svgRef.current?.focus({ preventScroll: true })
+              event.currentTarget.setPointerCapture(event.pointerId)
+              markerDrag.current = { pointer: event.pointerId, startX: event.clientX, position: marker.position,
+                unitsPerPixel: (xEnd - xStart) / (WIDTH * scale) }
+            }}
+            onPointerMove={event => {
+              const start = markerDrag.current
+              if (!start || start.pointer !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+              event.stopPropagation()
+              marker.move?.(start.position + (event.clientX - start.startX) * start.unitsPerPixel)
+            }}
+            onLostPointerCapture={() => { markerDrag.current = null }}
+            onClick={event => {
+              if (marker.move && tool === 'crosshair') event.stopPropagation()
+              if (marker.select && (!captureView || tool === 'crosshair')) { event.stopPropagation(); marker.select() }
+            }}
             onKeyDown={event => { if (marker.select && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); marker.select() } }}>
             <title>{marker.label}</title>
             <line x1={plotX(marker.position)} x2={plotX(marker.position)} y1={TOP} y2={TOP + HEIGHT} pointerEvents="none" />
-            <circle cx={plotX(marker.position)} cy={TOP + (marker.kind === 'expected' ? 8 : 20)} r="4" />
+            <circle cx={plotX(marker.position)} cy={TOP + (marker.kind === 'expected' ? 8 : 20)} r={marker.move ? 6 : 4} />
           </g>
         ))}
         {cursor && (
@@ -441,14 +477,14 @@ export function SpectrumPlot({
       {!stretch && <text x={LEFT} y="24" className="plot-label">
         {curves.find((curve) => curve.priority)?.label ?? curves[0]?.label ?? '无可显示曲线'}
       </text>}
-      {xTicks.map((value) => (
-        <text key={`x-${value}`} x={plotX(value)} y={TOP + HEIGHT + 20} textAnchor="middle" className="plot-label plot-tick-label">
-          {fractionalX ? formatFractionalTick(value) : formatIntegerTick(value)}
+      {xTicks.map((value, index) => (
+        <text key={`x-${index}`} x={plotX(value)} y={TOP + HEIGHT + 20} textAnchor="middle" className="plot-label plot-tick-label">
+          {fractionalX && !scale ? formatFractionalTick(value) : formatIntegerTick(xLabels[index])}
         </text>
       ))}
-      {yTicks.map((value) => (
+      {yTicks.map((value, index) => (
         <text
-          key={`y-${value}`}
+          key={`y-${index}`}
           x={LEFT - 7}
           y={plotY(value) + 4}
           textAnchor="end"
@@ -458,7 +494,7 @@ export function SpectrumPlot({
         </text>
       ))}
       <text x={LEFT + WIDTH / 2} y={viewHeight - 8} textAnchor="middle" className="plot-label plot-axis-title">
-        {xAxisLabel}
+        {scale ? xLabels.length ? '波长 (nm)' : `波长 (nm)  ${scale.left.toFixed(4)} – ${scale.right.toFixed(4)}` : xAxisLabel}
       </text>
       <text
         x="6"

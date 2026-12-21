@@ -6,16 +6,18 @@ import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { ContextMenu, useContextMenu } from '../../components/ContextMenu'
 import { CaptureLineBar } from './CaptureLineBar'
 import { LegacyDeskDock } from './legacyDesk'
-import { resolveSpectroscopyStatus, type SpectroscopyStatusInput } from './spectroscopyStatus'
+import { capturePhaseTiming, remainingPhaseLabel, resolveSpectroscopyStatus, type SpectroscopyStatusInput } from './spectroscopyStatus'
 
 type Command = { run: () => unknown; enabled: boolean; disabledReason?: string }
 type Props = SpectroscopyStatusInput & {
   className: string; name?: string
-  start: Command; preheat: Command; pause: Command; resume: Command; stop: Command & { required?: boolean }; finish?: Command
+  start: Command; preheat: Command; pause: Command; resume: Command; stop: Command & { required?: boolean; unconfirmed?: boolean }
+  finish?: Command & { showInToolbar?: boolean }
   records?: ReactNode; leadingActions?: ReactNode; lineBar?: ReactNode; topActions?: ReactNode; inputToolbar?: ReactNode; sampleInput?: ReactNode
   leadingLabel?: string; recordTitle?: string; recordChoices?: { value: string; name: string; disabled?: boolean }[]
   recordValue?: string; onRecordChoose?: (value: string) => void; recordDisabled?: boolean; repeats?: number
   viewLabel?: string; progress: { label: string; value: ReactNode; title?: string; current?: number; maximum?: number }[]
+  timingTask?: Parameters<typeof capturePhaseTiming>[0] | null
   ccd: number; ccdIndices: number[]; onCcdChange: (ccd: number) => void; hash?: string
   children: (detailDock: HTMLElement | null) => ReactNode
   bandTitle?: string; showRepeats?: boolean
@@ -32,6 +34,20 @@ const commandIcons = {
 
 const commandShortcuts = { start: 'Alt+I', preheat: 'Alt+B', stop: 'Alt+S', finish: 'Alt+O' } as const
 
+function PhaseRemaining({ timing }: { timing: NonNullable<ReturnType<typeof capturePhaseTiming>> }) {
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    const start = performance.now()
+    const interval = window.setInterval(() => {
+      const seconds = Math.floor((performance.now() - start + 50) / 1000)
+      setElapsed(seconds)
+      if (seconds >= timing.cycle) window.clearInterval(interval)
+    }, 1000)
+    return () => window.clearInterval(interval)
+  }, [timing.cycle])
+  return <span title="按当前转角、本轮当前阶段的剩余帧数和采样周期估算，不含传输等待时间">{remainingPhaseLabel(timing, elapsed)}</span>
+}
+
 /** Keep the legacy operation order inside the modern application shell. */
 export function SpectroscopyConsole(props: Props) {
   const [leftOpen, setLeftOpen] = useState(true)
@@ -42,6 +58,7 @@ export function SpectroscopyConsole(props: Props) {
   const captureButton = useRef<HTMLButtonElement>(null)
   const commandGroup = useRef<HTMLDivElement>(null)
   const resolved = resolveSpectroscopyStatus(props)
+  const timing = props.timingTask && capturePhaseTiming(props.timingTask, resolved.key)
   const running = Boolean(props.status && ['countdown', 'pre_excitation', 'burn', 'dark', 'paused', 'stopping'].includes(props.status))
   const keepControls = running || resolved.key === 'positioning' || props.status === 'between_repeats'
     || props.stop.enabled || Boolean(props.stop.required)
@@ -76,13 +93,14 @@ export function SpectroscopyConsole(props: Props) {
   const transport = paused ? props.resume : props.pause
   const canUseRightDock = rightOpen && !keepControls
   const finish = props.finish ?? { run: () => {}, enabled: false }
+  const finishHint = finish.enabled ? '返回任务列表' : '请完成或停止摄谱后返回任务列表'
   const label = props.bandTitle ?? (props.recordTitle === '色散谱带名' ? '色散数据' : props.recordTitle === '蒸发谱带名' ? '蒸发数据' : '样品')
   const command = (text: string, value: Command, kind: keyof typeof commandIcons | 'single-turn') => {
     const lockable = kind === 'start' && props.showRepeats !== false
     const shortcut = shortcutsActive && kind !== 'single-turn' ? commandShortcuts[kind] : undefined
     const description = !value.enabled && value.disabledReason ? value.disabledReason :
       lockable && captureLocked ? '已锁定键盘焦点，按 Esc 解除锁定'
-        : kind === 'finish' ? value.enabled ? '返回任务列表' : '请完成或停止摄谱后返回任务列表' : undefined
+        : kind === 'finish' ? finishHint : undefined
     return <button type="button" ref={lockable ? captureButton : undefined} aria-label={text}
       data-command={kind} aria-keyshortcuts={shortcut}
       aria-description={description}
@@ -92,7 +110,7 @@ export function SpectroscopyConsole(props: Props) {
         if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
       }}
       title={description && kind !== 'finish' ? `${text}\n${description}` : text}
-      disabled={!value.enabled} onClick={event => {
+      disabled={!value.enabled || (props.stop.unconfirmed && kind !== 'stop')} onClick={event => {
         if (event.currentTarget.closest('[hidden], [inert], [aria-hidden="true"]')) return
         menu.close(); void value.run()
       }}>
@@ -105,6 +123,11 @@ export function SpectroscopyConsole(props: Props) {
       {props.lineBar ?? <CaptureLineBar />}
       <div className="legacy-main-actions" role="group" aria-label="工作台操作">
         {props.topActions}
+        {rightOpen && finish.showInToolbar && <>
+          <span className="legacy-tool-separator" aria-hidden="true" />
+          <SpectroscopyToolButton icon="close" label="关闭窗口" aria-description={finishHint}
+            disabled={!finish.enabled} onClick={() => void finish.run()} />
+        </>}
         {!rightOpen && <button className="secondary-button" type="button" disabled={!finish.enabled}
           onClick={() => void finish.run()}>返回任务列表</button>}
       </div>
@@ -122,7 +145,11 @@ export function SpectroscopyConsole(props: Props) {
       {(!leftOpen || !rightOpen) && <button type="button" className="capture-restore-panels" onClick={() => { setLeftOpen(true); setRightExpanded(true) }}>恢复面板</button>}
     </header>
     {toolbar}
-    {props.monitoring}
+    {props.stop.unconfirmed
+      ? <div className="capture-monitoring" data-monitoring-state="failed" role="alert">仪器停止未确认，请检查仪器并重试“停止摄谱”。</div>
+      : props.status === 'failed' && props.failureReason
+      ? <div className="capture-monitoring" data-monitoring-state="failed" role="alert">{props.failureReason}</div>
+      : props.monitoring}
     <div className="legacy-dock-body">
       <div className="legacy-record-dock" hidden={!leftOpen}>
         <LegacyDeskDock.Provider value={{ closeRecords: () => setLeftOpen(false) }}>{props.records}</LegacyDeskDock.Provider>
@@ -152,7 +179,8 @@ export function SpectroscopyConsole(props: Props) {
             {props.showSimulationTransport && <SpectroscopyToolButton icon={paused ? 'measure' : 'pause'} label={paused ? '继续摄谱' : '暂停摄谱'}
               disabled={!transport.enabled} onClick={() => void transport.run()} />}
           </div>}
-          {running && <output className="legacy-running-state" role="status">{resolved.label} {props.progress[0]?.value}</output>}
+          {running && <output className="legacy-running-state" role="status">{resolved.label} {props.progress[0]?.value}
+            {timing && <> · <PhaseRemaining key={timing.key} timing={timing} /></>}</output>}
           <div className="spectroscopy-controls" ref={commandGroup} data-single-turn={Boolean(props.singleTurn)} aria-label="摄谱控制">
             {command('试样摄谱', props.start, 'start')}{props.singleTurn && command('仅摄本转角', props.singleTurn, 'single-turn')}
             {command('预热摄谱', props.preheat, 'preheat')}

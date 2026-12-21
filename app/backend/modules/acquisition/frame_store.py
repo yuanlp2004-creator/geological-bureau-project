@@ -111,7 +111,8 @@ def store_event(
             )
 
 
-def attempt_complete(db, task, sample, turn_index, attempt):
+def verified_frames(db, task, sample, turn_index, attempt, *, isolated=True, missing=None):
+    """Check the complete physical grid, optionally excluding exactly one known short transfer."""
     from .turns import context
     config, _ = context(db, task['id'])
     if config and config['multiple']:
@@ -123,17 +124,27 @@ def attempt_complete(db, task, sample, turn_index, attempt):
     else:
         ccds = json.loads(task['ccd_indices_json'])
         count = OpticalCatalog(db).points_per_ccd(task["ccd_layout_id"])
-        rows = db.execute('SELECT * FROM acquisition_attempt_frames WHERE sample_id=? AND attempt=?', (sample['id'], attempt))
+        if isolated:
+            rows = db.execute('SELECT * FROM acquisition_attempt_frames WHERE sample_id=? AND attempt=?', (sample['id'], attempt))
+        else:
+            rows = db.execute('SELECT * FROM acquisition_frames WHERE sample_id=?', (sample['id'],))
     expected = {(phase, frame_index, ccd) for phase in ('burn', 'dark')
-                for frame_index in range(task[f'{phase}_frame_count']) for ccd in ccds}
+                for frame_index in range(task[f'{phase}_frame_count']) if (phase, frame_index) != missing for ccd in ccds}
+    neighbours = {}
     for row in rows:
         key = (row['phase'], row['frame_index'], row['ccd_index'])
         blob = row['points_blob'] or b''
         if (key not in expected or row['damaged'] or row['points_count'] != count or
                 len(blob) != count * 2 or hashlib.sha256(blob).hexdigest() != row['points_sha256']):
-            return False
+            return None
+        if missing and row['phase'] == missing[0] and abs(row['frame_index'] - missing[1]) == 1:
+            neighbours[row['frame_index'], row['ccd_index']] = row
         expected.remove(key)
-    return not expected
+    return None if expected else (ccds, neighbours)
+
+
+def attempt_complete(db, task, sample, turn_index, attempt):
+    return verified_frames(db, task, sample, turn_index, attempt) is not None
 
 
 def store_damaged(

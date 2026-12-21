@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronLeft, ChevronRight, Pencil, Trash2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Keyboard, Pencil, Trash2 } from 'lucide-react'
 import type { SampleQueueItem } from '../../api/sampleQueues'
 import {
   columnMajorPosition, commitSampleGridMove, incrementalSampleFill, isSampleComposition, isSampleFillKey,
@@ -12,26 +12,34 @@ import { samplePasteCells, useSampleGrid, type SampleCell } from '../../componen
 const ROW_HEADING_WIDTH = 28
 const CHARACTER_WIDTH = 7.2
 
-export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, onPaste, onEditingChange, busy, initialSelectedId, onSelectionChange, methodStandardNames, standalone }: {
+export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, onPaste, onEditingChange, onCellDirtyChange,
+  busy, initialSelectedId, onSelectionChange, methodStandardNames, onEnableSkipped, repeatsFor }: {
   items: SampleQueueItem[]
   nameLength: 10 | 12 | 20
-  onDelete: (id: number) => Promise<void>
+  onDelete: (id: number) => Promise<boolean>
+  onEnableSkipped: (id: number) => Promise<void>
+  repeatsFor: (name: string) => number
   onCommitCell: (position: number, name: string) => Promise<void>
   onPaste: (changes: Array<{ position: number; name: string }>, action: 'paste' | 'fill') => Promise<void>
   onEditingChange: (editing: boolean) => void
+  onCellDirtyChange: (dirty: boolean) => void
   busy: boolean
   initialSelectedId?: number
   onSelectionChange?: (id:number|null)=>void
   methodStandardNames: ReadonlySet<string>
-  standalone: boolean
 }) {
   const [pageAnchor, setPageAnchor] = useState(Math.max(0,items.findIndex(item=>item.id===initialSelectedId)))
   const [columns, setColumns] = useState(1)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const [selection, setSelection] = useState({ id: initialSelectedId ?? null, position: 0 })
+  const [selection, setSelection] = useState({ id: initialSelectedId ?? null, position: pageAnchor })
   const [deleting, setDeleting] = useState(false)
   const [editingPosition, setEditingPosition] = useState<number | null>(null)
   const [draftName, setDraftName] = useState('')
+  const cellDirty = editingPosition !== null && draftName !== (items[editingPosition]?.pre_name ?? '')
+  useLayoutEffect(() => {
+    onCellDirtyChange(cellDirty)
+    return () => onCellDirtyChange(false)
+  }, [cellDirty, onCellDirtyChange])
   const [editError, setEditError] = useState('')
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
@@ -51,13 +59,15 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
     return () => observer.disconnect()
   }, [cellWidth])
   const pageSize = ROWS * columns
-  const currentPage = Math.floor((editingPosition ?? pageAnchor) / pageSize)
+  const selectedPosition = selection.id === null ? selection.position : items.findIndex(item => item.id === selection.id)
+  const currentPage = Math.floor((editingPosition ?? (selectedPosition >= 0 ? selectedPosition : pageAnchor)) / pageSize)
   const pages = Math.max(currentPage + 1, Math.ceil(items.length / pageSize))
   const start = currentPage * pageSize
   const positionFor = (cell: SampleCell) => columnMajorPosition(cell, start, ROWS)
-  const selectedPosition = selection.id === null ? selection.position : items.findIndex(item => item.id === selection.id)
   const selectedOffset = selectedPosition >= start && selectedPosition < start + pageSize ? selectedPosition - start : 0
-  const selected = items[start + selectedOffset]
+  const selected = selectedPosition < 0 ? undefined : items[selectedPosition]
+  const skipped = items.filter(item => item.pre_name && !item.repeats && !item.spectrum_hash).length
+  const active = { row: selectedOffset % ROWS, column: Math.floor(selectedOffset / ROWS) }
   const locked = busy || deleting || saving || editingPosition !== null
   const applyCells = async (matrix: string[][], origin: SampleCell, action: 'paste' | 'fill') => {
     const position = positionFor(origin)
@@ -70,12 +80,12 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
     await onPaste(changes, action)
   }
   const grid = useSampleGrid({
-    active: { row: selectedOffset % ROWS, column: Math.floor(selectedOffset / ROWS) },
+    active,
     disabled: locked,
     canSelect: cell => cell.row >= 0 && cell.row < ROWS && cell.column >= 0 && cell.column < columns && positionFor(cell) < MAX_ITEMS,
     onActivate: cell => {
       const position = positionFor(cell)
-      if (standalone) setPageAnchor(position)
+      setPageAnchor(position)
       setSelection({ id: items[position]?.id ?? null, position })
       setEditError('')
     },
@@ -171,7 +181,7 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
     setSelection({ id: null, position: next * pageSize })
     grid.clearRange()
     setEditError('')
-    if (standalone && scrollRef.current) {
+    if (scrollRef.current) {
       scrollRef.current.scrollTop = 0
       scrollRef.current.focus({ preventScroll: true })
     }
@@ -189,6 +199,9 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
           onClick={() => turnPage(currentPage + 1)}><ChevronRight size={15} /></button>
         </>}
       </nav>
+      {skipped ? <span className="sample-skip-notice" role="status">{skipped} 项重复次数为 0，采集时跳过。选中样号可修改。</span>
+        : <span className="sample-number-hint">拖动右下角填充柄或按 Ctrl+D 递增</span>}
+      {selectedPosition >= 0 && <span className="sample-number-location">当前位置 <strong>{selectedPosition + 1}</strong></span>}
     </div>
     <div ref={scrollRef} className="sample-number-scroll" tabIndex={0} role="region" aria-label="样号表格" {...grid.events}
       onKeyDown={event => {
@@ -201,15 +214,18 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
         style={{ minWidth: ROW_HEADING_WIDTH + cellWidth }}>
         <colgroup><col className="sample-number-row-heading" />{Array.from({ length: columns }, (_, col) => <col key={col} />)}</colgroup>
         <thead><tr><th scope="col">行</th>{Array.from({ length: columns }, (_, col) =>
-          <th scope="col" key={col}>{start + col * ROWS + 1}–{start + (col + 1) * ROWS}</th>)}</tr></thead>
+          <th scope="col" key={col} data-current-axis={active.column === col || undefined}>
+            {start + col * ROWS + 1}–{start + (col + 1) * ROWS}
+          </th>)}</tr></thead>
         <tbody>{Array.from({ length: ROWS }, (_, row) => <tr key={row}>
-          <th scope="row">{row + 1}</th>
+          <th scope="row" data-current-axis={active.row === row || undefined}>{row + 1}</th>
           {Array.from({ length: columns }, (_, col) => {
             const cell = { row, column: col }
             const position = positionFor(cell)
             const item = items[position]
+            const skip = item?.pre_name && !item.repeats && !item.spectrum_hash
             const fill = grid.fillHandle(cell)
-            const role = resolveSampleSemanticRole({ name: item?.pre_name ?? '', methodStandardNames })
+            const role = resolveSampleSemanticRole({ name: item?.pre_name ?? '', methodStandardNames, preRecorded: true })
             return <td key={col} data-sample-fill-preview={grid.isFilling(cell) || undefined}>{editingPosition === position ? <input ref={inputRef}
               className="sample-number-edit" aria-label={`修改样号 ${position + 1}`} value={draftName}
               data-sample-role={role} data-sample-active="true"
@@ -234,8 +250,9 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
             }} /> : position < MAX_ITEMS ? <><button type="button" className="sample-number-cell" {...grid.cellProps(cell)}
               data-sample-id={item?.id} data-sample-position={item ? position + 1 : undefined}
               data-sample-grid-position={position} data-sample-role={role}
+              data-skip={skip || undefined}
               aria-label={item ? `样品 ${position + 1}：${item.pre_name || '空样'}` : `样号位置 ${position + 1}（空位置）`}
-              title={item ? `第 ${position + 1} 项：${item.pre_name || '空样'}${role === 'neutral' ? '' : ` · ${sampleRoleLabels[role]}`}` : undefined}
+              title={item ? `第 ${position + 1} 项：${item.pre_name || '空样'}${role === 'neutral' ? '' : ` · ${sampleRoleLabels[role]}`}${skip ? ' · 0 次，跳过采集' : ''}` : undefined}
               disabled={locked}
               aria-pressed={grid.isSelected(cell)}
               onDoubleClick={() => beginEdit(position)} onKeyDown={event => {
@@ -257,25 +274,41 @@ export function SampleNumberTable({ items, nameLength, onDelete, onCommitCell, o
       {selected && (
         <dl>
           <div><dt>预录名称</dt><dd>{selected.pre_name || '空样'}</dd></div>
-          <div><dt>重复次数</dt><dd>{selected.repeats || '空样'}</dd></div>
+          <div><dt>重复次数</dt><dd>{selected.repeats || (selected.pre_name ? '0（跳过）' : '空样')}</dd></div>
           <div><dt>展开谱带</dt><dd>{selected.expanded_bands}</dd></div>
           <div><dt>采集后名称</dt><dd>{selected.post_name ?? '待采集'}</dd></div>
         </dl>
       )}
       {(selected || editingPosition !== null) ? <div className="sample-number-detail-actions">
+          {editingPosition === null && selected?.pre_name && !selected.repeats && !selected.spectrum_hash &&
+            <button type="button" className="secondary-button" disabled={locked}
+              title="按按钮所示重复次数将此样号加入待测队列" onClick={() => void onEnableSkipped(selected.id)}>
+              设为 {repeatsFor(selected.pre_name)} 次
+            </button>}
           {editingPosition !== null ? <>
             <button className="primary-button" disabled={saving} onClick={() => void saveEdit()}>{saving ? '正在保存…' : '保存样号'}</button>
             <button className="secondary-button" disabled={saving} onClick={() => finishEdit(editingPosition)}>取消修改</button>
           </> : selected && <button className="secondary-button" disabled={locked || !!selected.spectrum_hash}
             onClick={() => beginEdit(start + selectedOffset)}><Pencil size={14} />修改样号</button>}
           {selected && <button className="icon-button compact danger" title="删除样品"
-          aria-label={`删除样品 ${selected.position + 1}`} disabled={locked}
+          aria-label={`删除样品 ${selected.position + 1}`} disabled={locked || !!selected.spectrum_hash}
           onClick={async () => {
             if (deleting) return
             setDeleting(true)
-            try { await onDelete(selected.id) } finally { setDeleting(false) }
+            try {
+              if (await onDelete(selected.id)) {
+                setEditError('')
+                grid.clearRange()
+                const position = Math.max(0, Math.min(selectedPosition, items.length - 2))
+                setSelection({ id: null, position })
+                setPageAnchor(position)
+              }
+            } finally { setDeleting(false) }
           }}><Trash2 size={14} /></button>}
-        </div> : <p>可在上方录入样号，或选中表格中的位置后录入或粘贴。</p>}
+        </div> : <p className="sample-number-hint">
+          <Keyboard size={16} aria-hidden="true" />
+          <span>双击单元格或按 F2 录入样号，按 Enter 移到下一格。也可选中起始格后按 Ctrl+V 粘贴。</span>
+        </p>}
     </section>
     {editError && <p className="sample-number-edit-error" id="sample-name-edit-error" role="alert">{editError}</p>}
     {selected?.spectrum_hash && <small>已关联采集的样品请通过采集后命名修改名称。</small>}

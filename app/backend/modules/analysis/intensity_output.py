@@ -4,15 +4,28 @@ import base64,csv,hashlib,io,json
 from ...db import utc_now
 from ...services import AppService
 from ...table_output import table_pdf,dispatch_table,table_excel
+from ..acquisition import SampleQueries
 from .daily_operations import completed_calibration
 from .errors import AnalysisError
+from .rules import quantitation_error
+
+
+_POINT_SOURCES = {
+    "manual_review": "慢进确认", "calibration": "校线确认",
+    "saved_capture": "摄谱保存", "automatic": "自动寻峰",
+}
 
 
 def intensity_output(service,run_id: int,options: dict,actor: int) -> dict:
     with service.database.read() as db:
         run,payload,lines=service.repository._context(db,run_id)
         if run['status']!='completed':raise AnalysisError('analysis_intensity_incomplete','分析完成后才能输出强度表',status_code=409)
-        samples=[dict(row) for row in db.execute('SELECT * FROM analysis_run_samples WHERE run_id=? ORDER BY position',(run_id,))]
+        samples = db.execute(
+            "SELECT a.position, a.sample_name, a.acquisition_sample_id, s.task_id, s.repeat_index "
+            f"FROM analysis_run_samples a JOIN {SampleQueries.REPEATS_SQL} s ON s.id=a.acquisition_sample_id "
+            "WHERE a.run_id=? ORDER BY a.position", (run_id,),
+        ).fetchall()
+        frozen = json.loads(run["input_snapshot_json"])
         results=[dict(row) for row in db.execute('SELECT * FROM analysis_line_results WHERE run_id=? ORDER BY sample_position,line_position',(run_id,))]
         preview = None
         if samples and options.get('save_positions'):
@@ -20,23 +33,42 @@ def intensity_output(service,run_id: int,options: dict,actor: int) -> dict:
             if not preview['save_allowed']:
                 raise AnalysisError('analysis_calibration_peak_missing', '存在无效定位，不能保存校正波长')
     columns=[line for line in lines if line['line_type']!='baseline']
-    if not samples or not columns or any(not any(row['sample_position']==sample['position'] and str(row['line_id'])==str(line['id']) for row in results) for sample in samples for line in columns):
+    by_line = {(item["sample_position"], str(item["line_id"])): item for item in results}
+    if not samples or not columns or any((sample["position"], str(line["id"])) not in by_line for sample in samples for line in columns):
         raise AnalysisError('analysis_intensity_missing','强度矩阵不完整，禁止输出')
     header=['强度编号'];table=[header]
     for line in columns:
         header.append(f"{line['element']} {line['wavelength_nm']:g} 峰值")
         if line.get('background_offset_points',0):header.append(f"{line['element']} 背景")
+    header.extend(["组内重复", "原采集序号", "采集任务 ID", "采集记录 ID"])
+    header.extend(f"{line['element']} {line['wavelength_nm']:g} CCD 点号及来源" for line in columns)
+    sources = []
     for sample in samples:
-        from ..acquisition import AcquisitionService
-        identity=AcquisitionService(service.database).sample_identity(sample['acquisition_sample_id'])
-        row=[f"{sample['sample_name']} [{int(identity['repeat_index'])+1}]"]
+        position = sample["position"]
+        numbered = frozen["samples"][position] if frozen.get("sample_numbering") else {}
+        repeat = numbered.get("numbered_repeat_index", sample["repeat_index"]) + 1
+        captured = sample["repeat_index"] + 1
+        row = [f"{sample['sample_name']} [{repeat}]"]
         for line in columns:
-            item=next(item for item in results if item['sample_position']==sample['position'] and str(item['line_id'])==str(line['id']))
+            item = by_line[position, str(line["id"])]
             row.append(item['peak_height'])
             if line.get('background_offset_points',0):row.append(item['background'])
+        row.extend([repeat, captured, sample["task_id"], sample["acquisition_sample_id"]])
+        for line in columns:
+            item = by_line[position, str(line["id"])]
+            details = json.loads(item["intermediates_json"])
+            source = _POINT_SOURCES.get(details.get("position_source"), "历史记录")
+            label = f"CCD {item['ccd_index'] + 1} 第 {item['peak_position'] + 1} 点 · {source}"
+            if item["line_type"] == "analysis" and (issue := quantitation_error(details)):
+                label += f" · {issue['message']}，仅供复核"
+            row.append(label)
         table.append(row)
+        sources.append({"sample_position": position, "sample_group_position": numbered.get("sample_group_position"),
+                        "analysis_repeat_number": repeat, "capture_repeat_number": captured,
+                        "acquisition_task_id": sample["task_id"], "acquisition_sample_id": sample["acquisition_sample_id"]})
     snapshot={'format':'geospectrum-intensity-v1','run_id':run_id,'method_version_id':run['method_version_id'],
-              'calculation_profile':run['calculation_profile'],'table':table,'line_results':results,'method':payload,'input_snapshot_sha256':run['input_sha256']}
+              'calculation_profile':run['calculation_profile'],'table':table,'sample_sources':sources,
+              'line_results':results,'method':payload,'input_snapshot_sha256':run['input_sha256']}
     content=json.dumps(snapshot,ensure_ascii=False,sort_keys=True,default=str).encode('utf-8')
     digest=hashlib.sha256(content).hexdigest(); files=[]
     fmt = options.get('export_format')

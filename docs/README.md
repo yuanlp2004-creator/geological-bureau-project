@@ -1,14 +1,43 @@
 # GeoSpectrum 文档索引
 
-GeoSpectrum 使用 FastAPI、React 19／TypeScript、SQLite 和 Tauri 2。入口显示受账户权限和当前方法约束。查当前的 [模块与导航清单](../app/manifest.generated.json) · [迁移顺序](../app/backend/migrations/__init__.py)
+本页是 `docs/` 的统一门户。GeoSpectrum 采用 **FastAPI + React 19 / TypeScript + SQLite + Tauri 2**，导航与权限由模块清单统一声明，数据库采用 S10 基线与 `v11–v38` 顺序增量迁移。
 
-| 需要做什么 | 阅读入口 |
-|---|---|
-| 首次启动、摄谱、分析、旧数据迁移 | [使用说明与离线手册](使用与说明/README.md) |
-| 查配对 EXE 交付、软件验证和待现场项 | [当前交付与验收](acceptance-reports/README.md) |
-| 配置开发环境、测试或构建 | [应用开发说明](../app/README.md) |
-| 从功能定位页面、API 和数据 | [代码导读](代码导读/README.md) |
-| 核对电机、串口和仪器要求 | [硬件与电机资料](硬件与电机/README.md) |
-| 回查旧版证据、阶段计划和历次改动 | [文档归档](归档/README.md) |
+## 核心文档入口
 
-项目范围和确认门禁见 [总体计划](../PLAN.md)，工作区规则见 [AGENTS.md](../AGENTS.md)。
+| 需要做什么 | 阅读入口 | 说明 |
+|---|---|---|
+| 首次启动、日常摄谱、分析与旧数据迁移 | [使用说明与离线手册](使用与说明/README.md) | 含独立 HTML 手册、操作说明及内置帮助维护入口 |
+| 核对最新交付、验证结果与未关闭外部门禁 | [当前交付与验收](acceptance-reports/README.md) | S00–S24 原始验收报告与最新交付汇总 |
+| 从功能定位页面、API、应用服务与数据表 | [代码导读索引](代码导读/README.md) | 3 篇跨层导读（19–21）+ 16 个正式模块导读（01–18） |
+| 按角色或任务快速切入源码 | [项目阅读指南](代码导读/项目阅读指南.md) | 5 分钟上手路径、任务速查、全局链路图与事实优先级 |
+| 核对电机控制、寄存器、串口协议与联调清单 | [硬件与电机文档](硬件与电机/README.md) | 含原理、AgeMotion 51 寄存器表、采购摘录与旧版示意图 |
+| 配置开发环境、模拟器、测试与内测包构建 | [应用开发说明](../app/README.md) | Python / Node / Rust 初始化、本地启动、激活与远程诊断 |
+| 查阅内部测试包发布清单 | [0.1.1 发布清单](releases/0.1.1/internal-test-manifest.json) · [0.1.0 发布清单](releases/0.1.0/internal-test-manifest.json) | 含版本、模块清单 SHA-256 与组件哈希（未签名内测） |
+| 回查历史阶段计划、历次交付与研究证据 | [文档归档](归档/README.md) | 阶段汇总、本机资料位置、旧版证据入口与文档维护规则 |
+
+## 工程契约与治理锚点
+
+| 锚点 | 路径 | 职责 |
+|---|---|---|
+| 总体实施计划 | [PLAN.md](../PLAN.md) | 项目范围、已锁定架构决策、S00–S24 验收要求与确认门禁 |
+| 工作区执行规则 | [AGENTS.md](../AGENTS.md) | 任务入口、事实来源优先级、目录职责与约束 |
+| 模块清单源码 | [manifest.py](../app/backend/modules/manifest.py) | 16 个正式模块、权限、审计动作、能力与导航的唯一来源 |
+| 生成式清单产物 | [manifest.generated.json](../app/manifest.generated.json) | 前端导航与构建工具消费的同步 JSON 契约 |
+| 迁移顺序声明 | [migrations/\_\_init\_\_.py](../app/backend/migrations/__init__.py) | S10 基线与 `v11–v38` 显式迁移顺序（当前 `SCHEMA_VERSION = 38`） |
+| 旧版资料分类索引 | [SpecFile/README.md](../SpecFile/README.md) | 旧版协议、格式、样例与现场谱图副本索引 |
+| 旧版功能研究入口 | [01_功能树_源码整理版.md](../Spec2.02功能研究/01_功能树_源码整理版.md) | 快速定位旧版功能与 Delphi 源码（不替代原件） |
+
+## `docs/` 目录总览
+
+| 目录 | 定位与内容 | 维护原则 |
+|---|---|---|
+| [`使用与说明/`](使用与说明/README.md) | 面向操作员的使用说明、独立离线 HTML 手册、内置帮助维护与构建脚本 | 独立手册由 `GeoSpectrum_使用说明.md` 生成 |
+| [`代码导读/`](代码导读/README.md) | 面向开发者的模块边界、调用链路、表结构与修改自检清单 | 只记录真实实现，不把规划写成现状 |
+| [`硬件与电机/`](硬件与电机/README.md) | 电机控制原理、寄存器表、采购原文摘录、联调核对清单与原厂手册 | 真实硬件验收状态统一以验收报告为准 |
+| [`acceptance-reports/`](acceptance-reports/README.md) | 当前交付状态及 `S00`–`S24` 验收报告、黄金样本基线与验证产物 | 保持路径稳定，不随归档改写历史结论 |
+| [`releases/`](releases/0.1.1/internal-test-manifest.json) | 内部测试包（`0.1.0`、`0.1.1`）发布清单 JSON | 随发布工具生成并保留哈希可追溯性 |
+| [`归档/`](归档/README.md) | 历史规划、历次交付、硬件原型报告、本机资料说明与文档维护规则 | 阶段总结沉淀于此，避免首页堆积流水账 |
+
+---
+
+[返回仓库首页](../README.md) · [文档维护规则](归档/README.md#文档维护规则)

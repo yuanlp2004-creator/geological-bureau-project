@@ -3,7 +3,7 @@ import { api, saveFile, type DispersionTask } from '../../api'
 import type { SpectrumPrintOptions } from '../../api/spectrumViewer'
 import { CaptureSpectrumPrint } from '../acquisition/CaptureSpectrumPrint'
 import { SpectrumInspector, type SpectrumViewRange } from '../../components/SpectrumInspector'
-import { positionMarkers } from './dispersionView'
+import { dispersionPointOrigin as pointOrigin, positionMarkers } from './dispersionView'
 
 type Props = {
   recordNumber: number
@@ -44,7 +44,6 @@ export function DispersionSpectrum({
   const [observation, setObservation] = useState<Observation | null>(null)
   const curveView = view === 'curve'
   const showRecordBanner = curveView || (showSavedSpectrum && active.status === 'completed')
-  const pointOrigin = curveView ? 0 : 1
   const sourceRecordId = Number(active.condition.source_record_id)
   const rawRecord = sourceRecordId > 0 ? `raw:${sourceRecordId}` : null
   const slot = active.ccd_indices.indexOf(ccd)
@@ -127,6 +126,7 @@ export function DispersionSpectrum({
   return <div className={`dispersion-spectrum-view${curveView ? ' legacy-view-center' : ''}`}>
     {snapshot?.error && <p role="alert">{snapshot.error}</p>}
     <SpectrumInspector fitPlot iconToolbar classic={!curveView} captureView={!curveView}
+      emptyHeading={curveView ? undefined : '暂无色散谱带'}
       focusPoint={focusPoint} focusRevision={focusRevision}
       yAxisLabel={showSavedSpectrum && (rawRecord || active.status === 'completed') ? '扣空白积分强度' : undefined} context={{ ...context, pointDetails }}
       onPrint={range => void print(range)}
@@ -136,7 +136,7 @@ export function DispersionSpectrum({
       physicalScale={{ pointWidthUm: active.layout.point_width_um, screenWidthMm: active.profile.screen_width_mm,
         screenResolutionPx: active.profile.screen_resolution_px }}
       ccdNavigation={{ current: ccd, indices: active.ccd_indices, choose: chooseCcd }} bandNavigation={bandNavigation}
-      points={points} pointOrigin={pointOrigin} label={`CCD ${ccd + 1} · ${source}`} markers={markers} onPick={onPick}
+      points={points} ccdIndex={ccd} pointOrigin={pointOrigin} label={`CCD ${ccd + 1} · ${source}`} markers={markers} onPick={onPick}
       emptyText={emptyText} />
     {printView && canPrint && snapshot?.points.length && <CaptureSpectrumPrint token={token}
       name={`色散-${displayName}-CCD${ccd + 1}`} render={options => render(printView, options)}

@@ -20,6 +20,7 @@ export function useDispersionLines(workspace: ReturnType<typeof useDispersionTas
   const [lockedPoint, setLockedPoint] = useState<number | null>(null)
   useEffect(() => { setLockedPoint(null) }, [active?.id])
   const [manualLine, setManualLine] = useState<number | null>(null)
+  const lineSelector = useRef<HTMLSelectElement>(null)
   const [targetPoint,setTargetPoint]=useState<{ccd:number;point:number}|null>(null)
   const [focusRevision, setFocusRevision] = useState(0)
   useEffect(()=>setTargetPoint(null),[active?.id])
@@ -103,7 +104,7 @@ export function useDispersionLines(workspace: ReturnType<typeof useDispersionTas
   </div>
   const focusedLine=view === 'curve' ? active?.lines.find(line=>line.id===manualLine&&line.ccd_index===selectedCcd) : undefined
   const focusPoint=focusedLine && prioritizeLine ? focusedLine.located_position??focusedLine.expected_position : targetPoint?.ccd===selectedCcd?targetPoint.point:null
-  const lineBar = <CaptureLineBar locate={value => void locateCoordinate(value)} coordinateOnly={view === 'capture'}
+  const lineBar = <CaptureLineBar lineSelector={lineSelector} locate={value => void locateCoordinate(value)} coordinateOnly={view === 'capture'}
     lines={view === 'curve' ? active?.lines.map(line => ({ id: String(line.id), label: `${line.element} ${line.wavelength_nm || '待填波长'}`, wavelength: line.wavelength_nm })) : []}
     value={view !== 'curve' || manualLine === null ? '' : String(manualLine)} disabled={!canInspectSaved || busy || Boolean(runningTask)}
     choose={id => {
@@ -128,7 +129,10 @@ export function useDispersionLines(workspace: ReturnType<typeof useDispersionTas
     lineMenu.open(event, { taskId: active.id, lineId: line.id })
   }
   const moveKey = (event: React.KeyboardEvent) => {
-    if (!canEditLines || !event.ctrlKey || !['ArrowLeft','ArrowRight'].includes(event.key) || processingOpen || (event.target as Element).closest('input,select,textarea,dialog')) return
+    if (!canEditLines || processingOpen || event.defaultPrevented || event.nativeEvent.isComposing ||
+      !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || !['ArrowLeft','ArrowRight'].includes(event.key) ||
+      (event.target !== lineSelector.current && (event.target as Element).closest('input,select,textarea,[contenteditable],[role="menu"]')) ||
+      document.querySelector('dialog[open], [aria-modal="true"]')) return
     const line = active?.lines.find(line => line.id === manualLine)
     if (line) {event.preventDefault();void updateLine(line,event.key === 'ArrowLeft' ? 'short' : 'long')}
   }
@@ -145,6 +149,6 @@ export function useDispersionLines(workspace: ReturnType<typeof useDispersionTas
         ] : [])} />
   return {
     lineActions, lineBar, curveActions, focusRevision, focusPoint, canInspectSaved, exposure, manualLine, setManualLine,
-    setLockedPoint, openLineMenu, moveKey, positionMenu, processingOpen, setProcessingOpen
+    setLockedPoint, openLineMenu, moveKey, positionMenu, processingOpen, setProcessingOpen, lineSelector
   }
 }

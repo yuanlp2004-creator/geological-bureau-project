@@ -6,11 +6,11 @@
 }
 .navigation-entry > .function-icon {
   align-self: center;
+  color-scheme: dark;
 }
 .navigation-entry.disabled > .function-icon {
   opacity: .45;
 }
-.sidebar .function-icon[data-icon='conditions'],
-:root[data-theme='dark'] .function-icon[data-icon='conditions'] {
-  filter: brightness(1.7);
+.navigation-entry:is(.active, :hover, :focus-visible):not(.disabled) .function-icon:not([data-icon='about']) {
+  filter: brightness(0) invert(1);
 }

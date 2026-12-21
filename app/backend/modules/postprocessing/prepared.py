@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import uuid
+from contextlib import nullcontext
 
 from ...db import utc_now
 from ..acquisition import evaporation_records, evaporation_sources
@@ -48,8 +49,8 @@ def prepared_collection_index_sql():
         ORDER BY target.updated_at, target.rowid DESC LIMIT 1"""
 
 
-def prepared_working_layout(database, source_sha256):
-    with database.read() as db:
+def prepared_working_layout(database, source_sha256, *, connection=None):
+    with (database.read() if connection is None else nullcontext(connection)) as db:
         row = db.execute('SELECT layout_json FROM postprocessing_prepared_dispersion WHERE source_sha256=?', (source_sha256,)).fetchone()
         return json.loads(row['layout_json']) if row else None
 

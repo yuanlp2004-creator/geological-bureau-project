@@ -16,7 +16,7 @@ def legacy_output(service, identifiers, fmt, printer, actor):
             raise PostProcessingError(exc.code, exc.message) from exc
     table = []
     for item in tables:
-        if table and table[0] != item['table'][0]:
+        if table and tables[0]['layout'] != item['layout']:
             raise PostProcessingError('intensity_columns_mismatch', '请选择相同谱线布局的 PDT，或分别打开输出')
         table = item['table'] if not table else table + item['table'][1:]
     files, job = [], None

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type AcquisitionTask } from '../../api'
 import { ApiError } from '../../api/client'
+import { repeatNotices, SampleNumber } from '../../components/SampleCompensation'
 import type { SampleQueue, SampleQueueItem } from '../../api/sampleQueues'
 import { acquireHardwareOperation, hardwareLockStore } from '../../stores/hardwareLockStore'
 import { stateLabel, type Props } from './acquisitionView'
@@ -10,7 +11,8 @@ import { sampleRecordTasks, sampleSessionId } from './captureRecords'
 import { updateCaptureTask } from './CaptureTurnPages'
 import { SpectroscopyTaskDialog } from './SpectroscopyTaskDialog'
 import { SampleInputToolButton } from './SampleInputToolButton'
-import { SampleQueuePage } from '../sampleQueues/SampleQueuePage'
+import { useConfirmation } from '../../components/ActionConfirmation'
+import { discardSampleEntry, SampleQueuePage } from '../sampleQueues/SampleQueuePage'
 
 function nextQueuedSample(queue: SampleQueue | undefined, task: AcquisitionTask | null | undefined) {
   if (!queue || !task || queue.id !== task.queue_id) return
@@ -43,6 +45,8 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
   const isSample = owner === 'sample-acquisition'
   const [sampleEditorOpen, setSampleEditorOpen] = useState(false)
   const [sampleEditorBusy, setSampleEditorBusy] = useState(false)
+  const [pendingEntry, setPendingEntry] = useState(false)
+  const confirm = useConfirmation()
   const [sampleEditorActions, setSampleEditorActions] = useState<HTMLSpanElement | null>(null)
   // An invalidated queue choice must never silently turn into an unnamed shot.
   const [sampleChoice, setSampleChoice] = useState<'selected' | 'empty' | 'cleared'>('selected')
@@ -192,12 +196,22 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
     setPreparedRow(null)
     setSampleChoice('selected')
   }
+  function restoreTask(task: AcquisitionTask) {
+    setSampleChoice('selected')
+    setCaptureQueueId(null)
+    const queue = options?.queues.find(item => item.id === task.queue_id)
+    const acquired = task.status === 'completed' && task.result_sha256 && queue?.items.some(item =>
+      item.id === task.queue_item_id && item.spectrum_hash === task.result_sha256)
+    const pending = acquired ? nextQueuedSample(queue, task) : undefined
+    setPreparedRow(pending ? { sourceId: task.id, row: pending } : null)
+  }
   function reset() {
     selectDraft()
     setCaptureQueueId(null)
   }
   const editor = (
-    <SpectroscopyTaskDialog open={sampleEditorOpen} title="预录样号" busy={sampleEditorBusy} dismissLabel="关闭" onCancel={() => {
+    <SpectroscopyTaskDialog open={sampleEditorOpen} title="预录样号" busy={sampleEditorBusy} dismissLabel="关闭" onCancel={async () => {
+      if (pendingEntry && !await confirm(discardSampleEntry)) return
       setSampleEditorOpen(false)
       const generation = selectionGeneration.current
       const request = ++queueRefresh.current
@@ -209,7 +223,7 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
       })
     }} actions={<span ref={setSampleEditorActions} />}>
       {sampleEditorOpen && canWriteSamples && <SampleQueuePage insertion={insertTarget} token={token} onToast={onToast}
-        onBusyChange={setSampleEditorBusy} confirmation={{
+        onBusyChange={setSampleEditorBusy} onPendingChange={setPendingEntry} confirmation={{
           target: sampleEditorActions,
           onConfirm: queue => {
             setOptions(current => current ? { ...current, queues: [...current.queues.filter(item => item.id !== queue.id), queue] } : current)
@@ -248,7 +262,8 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
     </SpectroscopyTaskDialog>
   )
   const input = <>
-    <label><span>{pending ? '待测样号:' : '样品编号:'}</span>
+    <label><span>{pending ? '待测样号:' : <SampleNumber notice={!inputCleared && inputTask
+      ? repeatNotices(inputTask.samples) : undefined}>样品编号:</SampleNumber>}</span>
       <select aria-label="样品编号" value={inputValue} title={pending ? '核对待测样号并装样，点击试样摄谱开始'
           : nextUnnamed ? '点击试样摄谱采集临时样品，可在摄谱后补录样号' : undefined}
         disabled={busy || loading || Boolean(runningTask)} onChange={event => void chooseCaptureSample(event.target.value)}>
@@ -276,6 +291,6 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
   return {
     input, toolbar, editor, sampleEditorBusy, sampleEditorOpen, openSampleEditor, inputQueue, sampleRecords,
     canRepeatStopped, pending, nextUnnamed, nextItem, existingNext, preview, inputCleared, clearedAfterTaskId,
-    sessionId, alreadyRetried, reset, selectDraft, refreshChangedQueue, chooseCaptureSample
+    sessionId, alreadyRetried, reset, selectDraft, restoreTask, refreshChangedQueue, chooseCaptureSample
   }
 }

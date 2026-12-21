@@ -11,7 +11,8 @@ def _display_intensity(value: float, legacy: bool) -> str:
     return f'{value:8.1f}'
 
 
-def record_measurement(repository, db, run, candidate, *, log_detail: bool):
+def record_measurement(repository, db, run, candidate, *, log_detail: bool) -> bool:
+    """Return whether the operator must inspect a reference shift before advancing."""
     from ..acquisition import AcquisitionService
 
     run_id = run['id']
@@ -28,12 +29,13 @@ def record_measurement(repository, db, run, candidate, *, log_detail: bool):
                             {'sample_position': sample_position, 'repeat': repeat + 1})
     offset = candidate['peak_position'] - candidate['corrected_expected_position']
     legacy = run['calculation_profile'] == 'legacy_2_0_2'
-    if candidate['line_type'] == 'baseline' and legacy and abs(offset) > 3:
+    warning = candidate['line_type'] == 'baseline' and legacy and abs(offset) > 3
+    if warning:
         repository._message(db, run_id, 'warning', 'analysis.reference_shift_warning',
                             f'基线偏移过大（{offset:+d} 点），可能飞样。请检查当前谱带。',
                             {'sample_position': sample_position, 'offset_points': offset})
     if not log_detail:
-        return
+        return warning
 
     ccd = candidate['ccd_index'] + 1
     point = candidate['peak_position'] + 1
@@ -53,3 +55,4 @@ def record_measurement(repository, db, run, candidate, *, log_detail: bool):
         'sample_position': sample_position, 'line_position': candidate['line_position'], 'line_id': candidate['line_id'],
         'ccd': ccd, 'point': point, 'interval': interval, 'peak': peak, 'background': background, 'angle_deg': angle,
     })
+    return warning

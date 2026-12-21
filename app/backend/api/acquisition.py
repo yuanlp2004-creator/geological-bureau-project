@@ -8,7 +8,8 @@ from ..modules.devices import DeviceError, prepare_motor_turn
 from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from ..schemas.acquisition import (AcquisitionTaskCreate, AcquisitionIntervalMark, AcquisitionRename,
-                                   AcquisitionDiscard, AcquisitionIntervention, AcquisitionObservationCalibration)
+                                   AcquisitionDiscard, AcquisitionIntervention, AcquisitionObservationCalibration,
+                                   AcquisitionSavedPositions)
 from ..schemas.acquisition_responses import AcquisitionInterventionResponse, AcquisitionTaskResponse
 from ..schemas.system import PreliminaryConditions
 from ..schemas.spectrum_responses import SpectrumPointFrames
@@ -351,12 +352,30 @@ def acquisition_measurement_frame(
 
 @router.get('/api/v1/acquisitions/tasks/{task_id}/observation-lines', tags=['acquisition'])
 def acquisition_observation_lines(task_id: int, turn_index: int = Query(ge=0),
+    repeat_index: int | None = Query(default=None, ge=0, le=10),
     _: Session = Depends(require_permission('acquisition.read')),
     _method: Session = Depends(require_permission('methods.read')),
     *, runtime: Runtime = Depends(get_runtime)) -> dict:
     with translate_errors(AcquisitionError, MethodDomainError), runtime.database.read() as db:
         db.execute('BEGIN')
-        return CaptureObservation(runtime.acquisition_service(), db, task_id, turn_index).method_lines()
+        observation = CaptureObservation(runtime.acquisition_service(), db, task_id, turn_index)
+        lines = observation.method_lines()
+        if repeat_index is not None:
+            lines['saved_positions'] = observation.saved_positions(repeat_index)
+        return lines
+
+
+@router.put('/api/v1/acquisitions/tasks/{task_id}/saved-positions', tags=['acquisition'])
+def save_acquisition_positions(task_id: int, payload: AcquisitionSavedPositions,
+    session: Session = Depends(require_permission('acquisition.write')),
+    _: Session = Depends(require_permission('acquisition.read')),
+    _method: Session = Depends(require_permission('methods.read')),
+    *, runtime: Runtime = Depends(get_runtime)) -> dict:
+    with translate_errors(AcquisitionError, MethodDomainError), runtime.database.write() as db:
+        db.execute('BEGIN IMMEDIATE')
+        observation = CaptureObservation(runtime.acquisition_service(), db, task_id, payload.turn_index)
+        return {'positions': observation.save_positions(payload.repeat_index, payload.positions,
+            payload.previous_positions, session.user_id)}
 
 
 @router.get('/api/v1/acquisitions/tasks/{task_id}/observation-band', tags=['acquisition'])

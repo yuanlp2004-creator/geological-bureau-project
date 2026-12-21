@@ -231,6 +231,34 @@ def test_alignment_io_failure_reopens_only_the_original_port_for_explicit_stop(d
     service.disconnect()
 
 
+def test_mixed_stop_blocks_ownership_until_an_independent_reply(database, wire_factory):
+    service = DeviceService(database)
+    profile = serial_profile(database)
+    damaged = bytearray(transfer(27))
+    damaged[8193] = 4
+    mixed = transfer(0x1111)[-42:] + transfer(0x2222)[:-42]
+    wire = Wire([bytes(damaged)], stop_replies=[mixed, mixed, transfer(0)])
+    wire_factory[0].append(wire)
+    service.connect(profile["id"])
+    service.start_debug({})
+    service.adapter._worker.join(4)
+    assert service.adapter._error.code == "acq_frame_header_invalid"
+    assert not service.diagnostics()["stop_confirmed"]
+    with pytest.raises(DeviceError) as failure:
+        service.stop_debug()
+    assert failure.value.code == "serial_stop_unconfirmed"
+    assert failure.value.details["response_error"]["code"] == "serial_stop_boundary"
+    assert service._ownership.snapshot()["state"] == "stop_unconfirmed"
+    with pytest.raises(DeviceError):
+        service.test_connection(profile["id"])
+    with pytest.raises(DeviceError):
+        service.start_debug({})
+    assert not service.diagnostics()["stop_confirmed"]
+    assert service.disconnect()["event"]["details"]["stop_confirmed"]
+    assert service._ownership.snapshot() is None and wire.closed
+    assert wire.writes == [bytes.fromhex("f0000400f0"), b"\x00", b"\x00", b"\x00"]
+
+
 def test_connected_display_patch_keeps_communication_and_active_port(database, wire_factory):
     service = DeviceService(database)
     profile = serial_profile(database)

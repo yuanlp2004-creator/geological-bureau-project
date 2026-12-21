@@ -16,6 +16,8 @@ export type ReportTemplate = {
 export type ReportRow = AnalysisValueRange & {
   report_number: string
   sample_name: string
+  sample_display_name?: string
+  sample_number_history?: { id: number; sample_name_original: string; capture_name?: string }[]
   element: string
   wavelength_nm: number
   calculated_value: number
@@ -38,6 +40,7 @@ export type ReportSummary = {
   template_name?: string
   template_version?: number
   source_run_ids: number[]
+  first_legacy_result_id?: number | null
   filter: Record<string, unknown>
   arrangement: 'standard' | 'exchange'
   model_sha256: string
@@ -81,7 +84,14 @@ export const reportsApi = {
     request<{ printers: PrinterOption[] }>('/api/v1/reports/printers', {
       headers: { Authorization: `Bearer ${token}` }
     }),
-  reports: (token: string) => request<ReportSummary[]>('/api/v1/reports', { headers: { Authorization: `Bearer ${token}` } }),
+  reports: (token: string, options: { beforeId?: number; limit?: number; reportNumber?: string; singleRunId?: number } = {}) => {
+    const query = new URLSearchParams()
+    if (options.limit) query.set('limit', String(options.limit))
+    if (options.beforeId) query.set('before_id', String(options.beforeId))
+    if (options.reportNumber) query.set('report_number', options.reportNumber)
+    if (options.singleRunId) query.set('single_run_id', String(options.singleRunId))
+    return request<ReportSummary[]>(`/api/v1/reports${query.size ? '?' + query : ''}`, { headers: { Authorization: `Bearer ${token}` } })
+  },
   report: (token: string, reportId: number) =>
     request<Report>(`/api/v1/reports/${reportId}`, { headers: { Authorization: `Bearer ${token}` } }),
   createReport: (

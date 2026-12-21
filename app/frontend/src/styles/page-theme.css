@@ -1,10 +1,11 @@
 /* Shared light, dark and compact values for refined pages and the method switcher. */
-:is(.refined-page, .page-heading-switcher) {
+:is(.refined-page, .page-heading-switcher, .spectrum-viewer-page) {
   --ui-text: #23374d;
   --ui-muted: #53677d;
   --ui-soft: #f5f8fc;
   --ui-border: #d8e2ec;
-  --ui-control-border: #8193a7;
+  --ui-control-border: #9eb2c9;
+  --ui-button-border: #c0d0e2;
   --ui-accent: var(--action-blue);
   --ui-selected: #edf4ff;
   --ui-success: #176b50;
@@ -17,6 +18,8 @@
   --ui-control: 36px;
   --ui-field-gap: 6px;
   --ui-form-row-gap: 12px;
+}
+:is(.refined-page, .page-heading-switcher) {
   --ink: var(--ui-text);
   --muted: var(--ui-muted);
   --line-strong: var(--ui-control-border);
@@ -25,12 +28,13 @@
   font-size: 14px;
   line-height: 1.55;
 }
-:root[data-theme='dark'] :is(.refined-page, .page-heading-switcher) {
+:root[data-theme='dark'] :is(.refined-page, .page-heading-switcher, .spectrum-viewer-page) {
   --ui-text: #e2ebf5;
   --ui-muted: #afbed0;
   --ui-soft: #122235;
   --ui-border: #3d5168;
-  --ui-control-border: #71869f;
+  --ui-control-border: #58718d;
+  --ui-button-border: #445f7d;
   --ui-accent: #9ac2ff;
   --ui-selected: #203e61;
   --ui-success: #95e0be;
@@ -82,8 +86,8 @@
 }
 :root .app-shell .refined-page .surface {
   border-color: var(--ui-border);
-  border-radius: 8px;
-  box-shadow: none;
+  border-radius: 10px;
+  box-shadow: 0 2px 5px rgb(11 39 74 / 3%);
 }
 :root .app-shell .refined-page .surface-heading {
   gap: 12px;
@@ -117,7 +121,7 @@
 }
 :root .app-shell .refined-page :is(.secondary-button, .tool-button, .icon-button) {
   color: var(--ui-text);
-  border: 1px solid var(--ui-control-border);
+  border: 1px solid var(--ui-button-border);
   background: var(--surface);
 }
 :root .app-shell .refined-page :is(.secondary-button, .tool-button, .icon-button):hover:not(:disabled) {

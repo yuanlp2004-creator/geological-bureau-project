@@ -42,6 +42,8 @@ test('an invalid internal standard cannot be waived like a repeatability warning
   group.warnings.push({ code: 'analysis_qc_internal_standard_invalid' })
   assert.equal(qcHasInvalidInternalStandard(group), true)
   assert.equal(qcGroupBlocksPublishing(group), true)
+  group.warnings = [{ code: 'analysis_qc_peak_missing' }]
+  assert.equal(qcGroupBlocksPublishing(group), true)
 })
 
 test('advancing checks each latest fit and reuses only a merge for those reviewed snapshots', () => {
@@ -69,41 +71,26 @@ test('advancing checks each latest fit and reuses only a merge for those reviewe
   assert.equal(currentCurveFit(lines[0], 7), undefined)
 })
 
-test('KPIs report six-place R, usable points and the magnitude of the largest active relative error', () => {
+test('the curve shows six-place R and counts usable points for the participation limit', () => {
   const points = [
     point(0), point(1), point(2), point(3, { active: false }), point(4, { adjusted_intensity: null }), point(5),
   ]
-  const shownSnapshot = snapshot({
-    diagnostics: {
-      correlation: 0.991234567,
-      points: [
-        diagnostic(points[0], null), diagnostic(points[1], -8.123), diagnostic(points[2], 5),
-        diagnostic(points[3], 60), diagnostic(points[5], Infinity),
-      ],
-    },
-  })
-  const kpis = computeCurveKpis({ points, currentFit: true, shownSnapshot })
+  const kpis = computeCurveKpis({ points, currentFit: true, shownSnapshot: snapshot() })
   assert.equal(formatCurveNumber(kpis.correlation, 6), '0.991235')
-  assert.equal(`${kpis.activeCount}/${kpis.totalCount}`, '4/6')
-  assert.equal(formatCurveNumber(kpis.maxRelativeErrorPercent, 2), '8.12')
+  assert.equal(kpis.activeCount, 4)
   assert.equal(kpis.pendingFit, false)
 })
 
-test('a zero standard has no relative error and a pending fit hides stale diagnostics', () => {
+test('unavailable correlation is blank and a pending fit hides stale correlation', () => {
   const points = [point(0)]
   const shownSnapshot = snapshot({ diagnostics: { correlation: null, points: [diagnostic(points[0], null)] } })
   const kpis = computeCurveKpis({ points, currentFit: true, shownSnapshot })
-  assert.equal(kpis.maxRelativeErrorPercent, null)
-  assert.equal(formatCurveNumber(kpis.maxRelativeErrorPercent, 2), '—')
   assert.equal(formatCurveNumber(kpis.correlation, 6), '—')
 
   const stale = snapshot({ diagnostics: { correlation: 0.99, points: [diagnostic(point(1), 8)] } })
   assert.deepEqual(computeCurveKpis({ points, currentFit: false, shownSnapshot: stale, previousSnapshot: shownSnapshot }), {
-    correlation: null, deltaR: null, activeCount: 1, totalCount: 1, maxRelativeErrorPercent: null, pendingFit: true,
+    correlation: null, deltaR: null, activeCount: 1, pendingFit: true,
   })
-  assert.equal(computeCurveKpis({
-    points, currentFit: true, shownSnapshot: snapshot({ diagnostics: { correlation: 1, points: [diagnostic(point(1), 0)] } }),
-  }).maxRelativeErrorPercent, 0)
 })
 
 test('ΔR compares distinct fits of the same line and coordinate, including recalculation drafts with the same ID', () => {

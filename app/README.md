@@ -49,7 +49,7 @@
 
 ## 开发环境（Windows PowerShell）
 
-浏览器开发需要 Python 3.11+、Node.js、pnpm。前端测试使用 Node 的 `--experimental-strip-types`，需支持该选项的 Node 版本。桌面编译另需 Rust stable、MSVC Build Tools 和 WebView2。构建旧 Access 读取器需要 .NET 8 SDK，运行 win-x86 读取器需要 x86 .NET 8 Runtime 与 32 位 Jet 4.0；读取器不可用不影响常规服务启动。
+浏览器开发需要 Python 3.11+、Node.js、pnpm。前端测试使用 Node 的 `--experimental-strip-types`，需支持该选项的 Node 版本。桌面编译另需 Rust stable、MSVC Build Tools 和 WebView2。桌面包用 Windows 自带的 .NET Framework 4 编译器构建 x86 谱文件读取器，读取旧谱时需要 32 位 Jet 4.0。独立的旧方法读取工具使用 .NET 8 SDK 和 x86 .NET 8 Runtime。保留 32 位 Windows PowerShell 兼容路径，读取器不可用不影响常规服务启动。
 
 以下初始化只需执行一次：
 
