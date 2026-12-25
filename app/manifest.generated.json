@@ -18,7 +18,10 @@
         "settings.update",
         "settings.reset",
         "runtime_event.create",
-        "runtime_event.clear"
+        "runtime_event.clear",
+        "work_file.save",
+        "work_file.failed",
+        "work_file.open"
       ],
       "dependencies": [],
       "capabilities": [
@@ -136,28 +139,13 @@
         {
           "key": "system.users",
           "group": "system",
-          "section_label": "身份与审计",
+          "section_label": "账户管理",
           "label": "用户与权限",
           "description": "本地账户、角色与授权",
           "page": "users",
           "order": 30,
           "required_any": [
             "users.read"
-          ],
-          "view": null,
-          "status": "normal",
-          "required_context": "none"
-        },
-        {
-          "key": "system.audit",
-          "group": "system",
-          "section_label": "身份与审计",
-          "label": "审计记录",
-          "description": "登录、权限与业务事件查询",
-          "page": "audit",
-          "order": 40,
-          "required_any": [
-            "audit.read"
           ],
           "view": null,
           "status": "normal",
@@ -192,6 +180,8 @@
         "method.rename",
         "method.metadata.update",
         "method.update",
+        "method.work_file.export",
+        "method.work_file.open",
         "method.publish",
         "method.daily_calibration.save",
         "method.legacy_semantics.upgrade",
@@ -601,8 +591,8 @@
           "key": "tools.devices",
           "group": "tools",
           "section_label": "设备与光学校准",
-          "label": "设备连接",
-          "description": "选择通讯口，测试连接并设置参数",
+          "label": "软件设置",
+          "description": "设置设备连接、软件参数和数据保存位置",
           "page": "acquisition",
           "order": 10,
           "required_any": [
@@ -767,6 +757,8 @@
         "acquisition.repeat.start",
         "acquisition.interval.mark",
         "acquisition.sample.positions.save",
+        "acquisition.sample.hide",
+        "acquisition.sample.order",
         "acquisition.sample.rename",
         "acquisition.sample.discard",
         "acquisition.turn.position",
@@ -796,6 +788,8 @@
         "post-acquisition-rename",
         "realtime-measurements",
         "saved-sample-line-positions",
+        "sample-session-line-positions",
+        "sample-list-management",
         "sample-discard",
         "method-owned-sample-turns",
         "arc-peak-monitoring",
@@ -853,6 +847,7 @@
         "acquisition_tasks",
         "acquisition_samples",
         "acquisition_frames",
+        "acquisition_sample_list",
         "hardware_tasks",
         "hardware_plan_steps",
         "hardware_frames"

@@ -24,6 +24,8 @@ class AppConfig:
     api_version: str = "v1"
     data_dir: Path = _default_data_dir()
     activation_public_key: str = field(default_factory=lambda: os.environ.get("GEOSPECTRUM_ACTIVATION_PUBLIC_KEY", ""))
+    # The desktop launcher keeps using this stable location across data moves.
+    startup_dir: Path | None = None
 
     @property
     def database_path(self) -> Path:

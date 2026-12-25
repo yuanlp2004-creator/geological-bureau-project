@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import {
   Activity, BarChart3, ChartSpline, CircleHelp, ClipboardList, DatabaseBackup, Droplets, FileInput,
-  FilePlus, FlaskConical, FolderOpen, History, Info, LayoutDashboard, Lightbulb, ListTree, Printer, RotateCw,
+  FilePlus, FlaskConical, FolderOpen, Info, LayoutDashboard, Lightbulb, ListTree, Printer, RotateCw,
   Save, Sigma, SlidersHorizontal, Usb, Users, Waves, Wrench, type LucideIcon
 } from 'lucide-react'
 import type { FunctionIconName } from './FunctionIcon'
@@ -23,7 +23,6 @@ const headingIcons: Record<FunctionIconName, LucideIcon> = {
   spectra: Activity,
   workspace: LayoutDashboard,
   users: Users,
-  audit: History,
   'import-methods': FileInput,
   'import-spectra': FileInput,
   'import-results': FileInput,

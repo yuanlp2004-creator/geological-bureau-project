@@ -344,6 +344,7 @@ def test_range_warnings_travel_with_result_without_changing_raw_values(tmp_path,
     database, run_id = _seed(tmp_path, result_count=16, ranges={
         0: {"range_label": "超上限·封顶", "range_limited": True, "range_status": "above", "range_max": 10},
         1: {"range_label": "", "range_status": "within", "content_status": "within"},
+        13: {"range_label": "低于下限", "range_limited": False, "range_status": "below", "value": -1e-8},
         14: {"range_label": "高于上限", "range_status": "above", "value": 1e38},
         15: {"range_label": "含量低于下限", "range_limited": False, "range_status": "within", "content_status": "below"},
     })
@@ -354,9 +355,10 @@ def test_range_warnings_travel_with_result_without_changing_raw_values(tmp_path,
     assert rows[0]["calculated_value"] == 42.75 and rows[0]["range_max"] == 10
     assert rows[0]["display_value"] == "超上限·封顶（兼容值 42.75）"
     assert rows[1]["display_value"] == "43.75" and rows[2]["display_value"] == "44.75"
+    assert rows[-3]["calculated_value"] == -1e-8 and rows[-3]["display_value"] == "低于下限（估计值 -1.00000E-8）"
     assert rows[-2]["calculated_value"] == 1e38 and rows[-2]["display_value"] == "高于上限（估计值 1.00000E+38）"
     assert rows[-1]["display_value"] == "含量低于下限（估计值 57.75）"
-    assert "3 项结果" in report["model"]["provenance_note"]
+    assert "4 项结果" in report["model"]["provenance_note"]
     ordinary = service.create({**payload, "filters": {"sample_name": "sample 03"}})
     assert "provenance_note" not in ordinary["model"]
     assert "range_label" not in ordinary["model"]["rows"][0]
@@ -371,7 +373,7 @@ def test_range_warnings_travel_with_result_without_changing_raw_values(tmp_path,
         else:
             outputs.append(Path(result["path"]).read_text(encoding="utf-8-sig"))
     for output in outputs:
-        for row in (rows[0], rows[1], rows[-2], rows[-1]):
+        for row in (rows[0], rows[1], rows[-3], rows[-2], rows[-1]):
             assert "".join(row["display_value"].split()) in "".join(output.split())
     assert service.get(report["id"])["model"] == report["model"]
 

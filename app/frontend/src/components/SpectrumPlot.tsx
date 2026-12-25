@@ -428,7 +428,7 @@ export function SpectrumPlot({
             aria-pressed={marker.select ? marker.selected : undefined}
             aria-label={marker.select ? marker.label : undefined}
             style={marker.move && tool === 'crosshair' ? { pointerEvents: 'auto', cursor: 'ew-resize' }
-              : { pointerEvents: marker.select ? 'auto' : undefined }}
+              : { pointerEvents: tool === 'box' ? 'none' : marker.select ? 'auto' : undefined }}
             onPointerDown={event => {
               if (marker.select && (!captureView || tool === 'crosshair')) event.stopPropagation()
               if (!marker.move || tool !== 'crosshair' || event.button !== 0 || !event.isPrimary) return

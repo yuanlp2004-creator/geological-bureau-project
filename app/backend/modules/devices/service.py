@@ -581,7 +581,7 @@ class DeviceService:
                 seed=int(payload.get("seed", 0)),
                 fault_frame=payload.get("fault_frame"),
                 correlation_id=correlation_id,
-                **({"alignment": True, "library": (self.database.path.parent, Request("alignment"))}
+                **({"alignment": True, "library": (self.database.installation_dir, Request("alignment"))}
                    if isinstance(self.adapter, AcqSimulatorAdapter) else {}),
             )
         except DeviceError as exc:

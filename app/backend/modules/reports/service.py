@@ -202,18 +202,7 @@ class ReportService:
                     "report_final_results_missing", "分析运行尚未保存最终曲线合并结果", 409, {"run_id": run_id}
                 )
             curve_ids = snapshot.curve_ids
-            active_ids = snapshot.active_curve_ids
-            curves = snapshot.curves
-            if (
-                not qc
-                or not qc["publishable"]
-                or not curves
-                or set(curve_ids) != set(active_ids)
-                or any(
-                    curve is None or curve["run_id"] != run_id or not curve["qc_current"]
-                    for curve in curves
-                )
-            ):
+            if not snapshot.is_current(run_id):
                 raise ReportError(
                     "report_results_stale",
                     "质控或已发布曲线已变化，请重新拟合、发布并合并结果后建立新报告",

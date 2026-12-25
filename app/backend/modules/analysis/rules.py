@@ -14,6 +14,19 @@ _INVALID_MEASUREMENTS = {
 }
 
 
+def internal_standard_diagnostic(line: dict, lines: list[dict], reason: str) -> str:
+    if line.get("internal_standard_mode") == "background":
+        return reason
+    identifier = str(line.get("internal_standard_line_id") or "")
+    if not identifier:
+        return "方法未指定普通内标线，请核对内标关联"
+    internal = next((item for item in lines if str(item["id"]) == identifier
+                     and item.get("line_type") == "internal_standard"), None)
+    if internal is None:
+        return f"未找到内标线 {identifier}，请核对方法中的内标关联"
+    return f"内标 {internal['element']} {internal['wavelength_nm']:.4f} nm，{reason}"
+
+
 def _measurement_flags(intermediates: dict[str, Any]) -> dict[str, bool]:
     """缺峰时的兼容读数只供观察。早期无寻峰记录的结果不据此推断失败。"""
     flags = {}
@@ -27,6 +40,8 @@ def _measurement_flags(intermediates: dict[str, Any]) -> dict[str, bool]:
 def quantitation_error(intermediates: dict[str, Any]) -> dict[str, str] | None:
     for flag in _measurement_flags(intermediates):
         code, message = _INVALID_MEASUREMENTS[flag]
+        if flag == "invalid_internal_standard" and isinstance(intermediates[flag], str):
+            message = intermediates[flag]
         return {"code": code, "message": message}
     return None
 
@@ -36,7 +51,13 @@ def _measurement_warnings(members: list[dict]) -> list[dict]:
     for flag, (code, message) in _INVALID_MEASUREMENTS.items():
         invalid = [str(m["repeat_index"] + 1) for m in members if m["included"] and m.get(flag)]
         if invalid:
-            warnings.append({"code": code, "message": f"第 {'、'.join(invalid)} 次重复{message}，未计入均值，请剔除该重复或重新测量"})
+            if flag == "invalid_internal_standard":
+                reasons = dict.fromkeys(m["internal_error"] for m in members if m["included"] and m.get("internal_error"))
+                message = "；".join(reasons) or message
+            action = "请剔除无效重复或重新测量" if any(
+                m["included"] and not any(m.get(key) for key in _INVALID_MEASUREMENTS) for m in members
+            ) else "本组无有效重复，请重新测量"
+            warnings.append({"code": code, "message": f"第 {'、'.join(invalid)} 次重复未计入均值。{message}。{action}"})
     return warnings
 
 
@@ -71,7 +92,7 @@ def _legacy_interval_lines(lines: list[dict[str, Any]], conditions: dict[str, An
     for line in lines:
         if line.get("internal_standard_mode") == "line":
             interval = exposure_interval(line, conditions)
-            requested.setdefault(str(line["internal_standard_line_id"]), {})[interval] = None
+            requested.setdefault(str(line.get("internal_standard_line_id")), {})[interval] = None
     mapped = []
     internal_ids = {}
     for line in lines:
@@ -89,7 +110,7 @@ def _legacy_interval_lines(lines: list[dict[str, Any]], conditions: dict[str, An
                            "legacy_map_order": len(mapped)})
     for line in mapped:
         if line.get("internal_standard_mode") == "line":
-            target = str(line["internal_standard_line_id"]), exposure_interval(line, conditions)
+            target = str(line.get("internal_standard_line_id")), exposure_interval(line, conditions)
             if target in internal_ids:
                 line["internal_standard_line_id"] = internal_ids[target]
                 line["legacy_mapped_internal"] = True

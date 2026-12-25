@@ -8,8 +8,36 @@ from ..calculation_profile import calculation_profile
 from ..methods import MethodService
 from ..spectral_lines import exposure_interval
 from ..spectrum_calibration import correct_workbench_positions
+from .sample_list import require_visible
 from .turns import band_rows, context
 from .values import AcquisitionError, _json
+
+
+def inherit_positions(db, task, sample_id):
+    """Freeze each turn at sample start. Never update an earlier or a manually adjusted sample."""
+    if task['task_kind'] != 'sample' or task['sample_kind'] == 'preheat' or not task['method_version_id']:
+        return
+    session = json.loads(task['excitation_condition_json']).get('sample_session_id')
+    # A prepared queue successor reuses its parent's frozen turn plan. Comparing that
+    # plan also excludes a changed angle, calibration, selection or CCD assignment.
+    db.execute("""
+        INSERT INTO acquisition_saved_line_positions
+            (sample_id,turn_index,positions_json,updated_at,inherited_from_sample_id)
+        SELECT ?,turn_index,positions_json,?,source FROM (
+            SELECT p.sample_id AS source,p.turn_index,p.positions_json,
+                   row_number() OVER (PARTITION BY p.turn_index ORDER BY p.updated_at DESC,p.sample_id DESC) AS rank
+            FROM acquisition_saved_line_positions p JOIN acquisition_samples s ON s.id=p.sample_id
+            JOIN acquisition_tasks t ON t.id=s.task_id
+            LEFT JOIN acquisition_turn_tasks plan ON plan.task_id=t.id
+            WHERE p.inherited_from_sample_id IS NULL AND s.status='completed' AND s.finalized=1
+              AND t.discarded_at IS NULL AND t.method_version_id=? AND t.ccd_layout_id=?
+              AND (t.id=? OR json_extract(t.excitation_condition_json,'$.sample_session_id')=?)
+              AND plan.config_json IS (SELECT config_json FROM acquisition_turn_tasks WHERE task_id=?)
+              AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id)
+              AND NOT EXISTS(SELECT 1 FROM acquisition_sample_list l WHERE l.sample_id=s.id AND l.hidden_at IS NOT NULL)
+        ) WHERE rank=1 AND positions_json!='{}'
+        ON CONFLICT(sample_id,turn_index) DO NOTHING
+        """, (sample_id, utc_now(), task['method_version_id'], task['ccd_layout_id'], task['id'], session, task['id']))
 
 
 def saved_line_positions(db, sample_id):
@@ -93,15 +121,23 @@ class CaptureObservation:
         return row
 
     def saved_positions(self, repeat):
+        return self.saved_calibration(repeat)['saved_positions']
+
+    def saved_calibration(self, repeat):
         sample = self._sample(repeat)
         row = self.db.execute(
-            'SELECT positions_json FROM acquisition_saved_line_positions WHERE sample_id=? AND turn_index=?',
+            'SELECT positions_json,inherited_from_sample_id FROM acquisition_saved_line_positions WHERE sample_id=? AND turn_index=?',
             (sample['id'], self.turn_index),
         ).fetchone()
-        return {key: value['point_index'] for key, value in json.loads(row['positions_json']).items()} if row else {}
+        positions = {key: value['point_index'] for key, value in json.loads(row['positions_json']).items()} if row else {}
+        result = {'saved_positions': positions}
+        if row and row['inherited_from_sample_id']:
+            result['inherited_from_sample_id'] = row['inherited_from_sample_id']
+        return result
 
     def save_positions(self, repeat, positions, previous_positions, actor):
         sample = self._sample(repeat)
+        require_visible(self.db, [sample['id']])
         if (self.task['task_kind'] != 'sample' or sample['sample_kind'] == 'preheat'
                 or sample['status'] != 'completed' or not sample['finalized']):
             raise AcquisitionError('acquisition_positions_sample_unfinished', '请在完成并保存的样品谱图上校正谱线', status_code=409)
@@ -122,7 +158,8 @@ class CaptureObservation:
             saved[line_id] = {'ccd_index': line['ccd_index'], 'point_index': point}
         self.db.execute(
             'INSERT INTO acquisition_saved_line_positions(sample_id,turn_index,positions_json,updated_at) VALUES (?,?,?,?) '
-            'ON CONFLICT(sample_id,turn_index) DO UPDATE SET positions_json=excluded.positions_json, updated_at=excluded.updated_at',
+            'ON CONFLICT(sample_id,turn_index) DO UPDATE SET positions_json=excluded.positions_json, '
+            'updated_at=excluded.updated_at,inherited_from_sample_id=NULL',
             (sample['id'], self.turn_index, _json(saved), utc_now()),
         )
         self.service.repository._audit(self.db, actor, 'acquisition.sample.positions.save', self.task['id'],

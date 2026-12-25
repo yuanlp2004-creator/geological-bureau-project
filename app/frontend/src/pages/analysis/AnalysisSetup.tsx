@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type AnalysisOptions, type AnalysisSampleOption } from '../../api'
-import type { LegacyOpened } from '../../components/OpenLegacyFile'
+import { orderSelection } from '../../components/sampleOrder'
+import type { LegacyOpened, OpenedSamples } from '../../components/OpenLegacyFile'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
 import { useFormFeedback } from '../../components/FormFeedback'
 import type { AnalysisPageSnapshot } from '../../stores/workbenchStore'
@@ -83,14 +84,12 @@ export function useAnalysisSetup({
       feedback.show('方法版本不同，已保留原选择。请先清空已选记录。', ['acquisition_sample_ids'])
       return
     }
-    // Completing a partly checked task keeps its place and restores the repeat order.
-    const first = draft.sampleIds.findIndex(id => ids.has(id))
+    // Use the same persisted order for manual picks and file opens.
     const next = draft.sampleIds.filter(id => !ids.has(id))
-    next.splice(first < 0 ? next.length : first, 0, ...ids)
-    change({ sampleIds: next })
+    change({ sampleIds: orderSelection([...next, ...ids], options?.samples ?? []) })
   }
 
-  const openSelection = async (input: Draft, selected: ReturnType<typeof describeSelection>) => {
+  const openSelection = async (input: Draft, selected: ReturnType<typeof describeSelection>, catalog = options) => {
     const { ids, method, profile } = selected
     const field = input.legacy ? 'record_ids' : 'acquisition_sample_ids'
     if (!ids.length) return feedback.show('请选择要分析的谱图', [field])
@@ -108,8 +107,8 @@ export function useAnalysisSetup({
       return api.createAnalysisRun(token, {
         name: input.legacy ? selected.name : input.name.trim() || selected.name,
         acquisition_sample_ids: sampleIds,
-        ...(!input.legacy && options && { confirmed_capture_numbers: sampleIds.map(id => {
-          const sample = options.samples.find(item => item.id === id)!
+        ...(!input.legacy && catalog && { confirmed_capture_numbers: sampleIds.map(id => {
+          const sample = catalog.samples.find(item => item.id === id)!
           return { sample_name: sample.sample_name, number_group: sample.number_group, number_position: sample.number_position }
         }) }),
         method_version_id: method.method_version_id,
@@ -139,6 +138,22 @@ export function useAnalysisSetup({
     if (busy || !selection || !reportInvalidNumericInput(event.currentTarget)) return
     if (!canExecute) return feedback.show('当前账户没有执行分析的权限')
     await openSelection(draft, selection)
+  }
+
+  const openSamples = async (result: OpenedSamples) => {
+    if (!canExecute) return
+    const valid = ticket()
+    const next = await loadOptions('after-import')
+    if (!valid() || !next) return
+    const sampleIds = orderSelection(result.sample_ids, next.samples)
+    const input = { ...initialDraft, sampleIds }
+    const selected = describeSelection(next, input)
+    if (selected.missing || selected.mixed || selected.method?.method_version_id !== result.method_version_id) {
+      throw new Error('样品记录或采集方法版本不匹配，请核对工作文件')
+    }
+    change(input)
+    if (!await openSelection(input, selected, next) && valid()) onOpenSetup()
+    if (result.warning && valid()) onToast(result.warning)
   }
 
   const openLegacy = async (result: LegacyOpened) => {
@@ -173,7 +188,7 @@ export function useAnalysisSetup({
   }
 
   return {
-    draft, restoreDraft, change, feedback, selection, create, toggleSamples, openLegacy,
+    draft, restoreDraft, change, feedback, selection, create, toggleSamples, openLegacy, openSamples,
     pickerTitle: draft.legacy ? '选择旧样品' : '选择谱图',
     openPicker: () => { change({ legacy: false }); onOpenSetup() },
   }

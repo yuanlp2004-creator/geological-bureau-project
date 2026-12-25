@@ -336,12 +336,13 @@ class CaptureRecords:
     @staticmethod
     def spectrum_index_sql(*, sample_session: bool = False) -> str:
         """Composable metadata for completed, published samples."""
-        session_column = 's.queue_item_id,' if sample_session else ''
+        from .sample_list import SLOT_TIME_SQL
         session_filter = """ AND t.task_kind='sample' AND t.discarded_at IS NULL
             AND json_extract(t.excitation_condition_json, '$.sample_session_id')=:sample_session_id""" if sample_session else ''
-        return f"""SELECT s.id, s.task_id, {session_column} s.repeat_index, s.result_sha256, s.completed_at, s.storage_mode,
+        return f"""SELECT s.id, s.task_id, s.queue_item_id, s.repeat_index, s.result_sha256, s.completed_at, s.storage_mode,
             CASE WHEN n.sample_id IS NULL THEN s.sample_name ELSE n.number_name END AS sample_name,
             s.sample_name AS capture_name, s.sample_name_original, n.number_position, n.number_group,
+            {SLOT_TIME_SQL} AS sort_time,slot.id AS sort_slot,
             t.name AS task_name, t.task_kind, t.method_id, t.method_version,
             json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name,
             (SELECT json_group_array(json_object('turn_index', b.turn_index, 'angle_deg', b.angle_deg,
@@ -356,8 +357,11 @@ class CaptureRecords:
                 THEN json_extract(t.excitation_condition_json, '$.capture_turn') END AS capture_turn_json
             FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id
             LEFT JOIN acquisition_sample_numbers n ON n.sample_id=s.id
+            LEFT JOIN acquisition_sample_list active ON active.sample_id=s.id
+            JOIN acquisition_samples slot ON slot.id=coalesce(active.sort_slot,s.id)
+            JOIN acquisition_tasks source ON source.id=slot.task_id
             JOIN ({OpticalCatalog.LAYOUT_SIZES_SQL}) l ON l.id=t.ccd_layout_id
-            WHERE s.finalized=1 AND s.status='completed'
+            WHERE s.finalized=1 AND s.status='completed' AND active.hidden_at IS NULL
                 AND t.sample_kind!='preheat' AND s.sample_kind!='preheat'
                 AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id){session_filter}"""
 

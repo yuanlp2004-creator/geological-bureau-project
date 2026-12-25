@@ -139,19 +139,20 @@ def preview(monkeypatch):
     return run, points, conditions, line
 
 
-def test_turn_drift_does_not_cross_turns_and_legacy_clamp_stays_visible(preview):
+def test_turn_drift_does_not_cross_turns_and_legacy_extrapolation_is_visible(preview):
     run, points, _, _ = preview
     row = run()
     assert row["expected_point_index"] == 64 and row["concentration"] == pytest.approx(20)
     points[64] = 3010
     high = run()
-    assert high["concentration"] == pytest.approx(40)
+    assert high["concentration"] == pytest.approx(60)
     assert high["code"] == "analysis_curve_out_of_range" and high["range_status"] == "above"
-    assert high["range_limited"] and "封顶" in high["message"]
+    assert not high["range_limited"] and "外推" in high["message"] and high["content_status"] == "above"
     points[64] = 410
     low = run()
     assert low["range_status"] == "below" and "低于" in low["message"]
     assert low["concentration"] == pytest.approx(8)
+    assert not low["range_limited"] and low["content_status"] == "below"
 
 
 @pytest.mark.parametrize("profile", ["legacy_2_0_2", "modern_v1"])

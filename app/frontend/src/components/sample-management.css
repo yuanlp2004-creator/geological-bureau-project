@@ -1,0 +1,23 @@
+:root .app-shell tr[data-capture-sample] > td,
+:root .app-shell tr[data-capture-sample] > td button { cursor: grab; user-select: none; touch-action: none; }
+:root .app-shell tr[data-capture-sample]:active > td { cursor: grabbing; }
+:root .app-shell tr[data-insert-sample="before"] > td { box-shadow: inset 0 2px var(--primary, #2676db); }
+:root .app-shell tr[data-insert-sample="after"] > td { box-shadow: inset 0 -2px var(--primary, #2676db); }
+:root .app-shell .sample-management { display: inline-flex; align-items: center; margin-left: auto; margin-right: 5px; gap: 2px; }
+:root .app-shell .refined-page header .sample-management button {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  min-width: 23px;
+  height: 23px;
+  min-height: 23px;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ui-muted);
+  box-shadow: none;
+}
+:root .app-shell .refined-page header .sample-management button:hover:not(:disabled) { background: var(--ui-selected); color: var(--ui-accent); }
+:root .app-shell .refined-page header .sample-management button.sample-remove:hover:not(:disabled) { color: var(--ui-danger); }
+:root .app-shell .refined-page header .sample-management button:disabled { opacity: .45; }

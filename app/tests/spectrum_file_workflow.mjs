@@ -33,6 +33,11 @@ async function checkConcentrationPreview(page, viewer, method, line) {
         { element: 'Mn', peak_found: false, concentration: null, message: '未达到方法阈值' },
         { element: 'Pb', code: 'analysis_internal_standard_missing', concentration: null, message: '内标净强度不足' },
         { element: 'Ag', code: 'analysis_curve_points_insufficient', concentration: null, message: '有效的标准点不足' },
+        { element: 'Sn', concentration: 183.75, range_status: 'above', range_limited: false, content_status: 'above',
+          quantitative_signal: 120, range_min: 0, range_max: 100, code: 'analysis_curve_out_of_range' },
+        { element: 'Cr', concentration: -12.34, range_status: 'below', range_limited: false, code: 'analysis_curve_out_of_range' },
+        { element: 'Al', concentration: -0.000001, range_status: 'below', range_limited: false },
+        { element: 'Co', concentration: 1.25e30, range_status: 'above', range_limited: false },
       ))
       case 3:
         await stale.promise
@@ -53,16 +58,20 @@ async function checkConcentrationPreview(page, viewer, method, line) {
     const lines = panel.getByRole('listitem')
     assert.deepEqual(await lines.allTextContents(), [
       'Cu4.00 ug/g', 'Fe 248.327 nm信号高于上限（封顶）', 'Fe 259.94 nm信号低于下限（限低）',
-      'Zn4.00 ug/g含量高于上限', 'Ni4.00 ug/g含量低于下限', 'Mn未检出峰', 'Pb内标无效', 'Ag标准点不足',
+      'Zn4.00 ug/g含量高于上限（估计值）', 'Ni4.00 ug/g含量低于下限（估计值）', 'Mn未检出峰', 'Pb内标无效', 'Ag标准点不足',
+      'Sn183.75 ug/g信号高于上限（估计值）', 'Cr-12.34 ug/g信号低于下限（估计值）', 'Al-1.00000e-6 ug/g信号低于下限（估计值）',
+      'Co1.25000e+30 ug/g信号高于上限（估计值）',
     ])
     assert.match(await lines.nth(1).getAttribute('title'), /定量信号 120.*范围 0 – 100.*按旧版规则封顶的兼容值 99\.00 ug\/g，仅供参考/s)
     assert.match(await lines.nth(2).getAttribute('title'), /按旧版规则限低的兼容值 4\.00 ug\/g/)
     assert.match(await lines.nth(5).getAttribute('aria-label'), /未达到方法阈值/)
     assert.match(await lines.nth(6).getAttribute('title'), /内标净强度不足/)
+    assert.match(await lines.nth(8).getAttribute('title'), /183\.75 ug\/g.*定量信号 120.*范围 0 – 100.*超出标定范围.*含量高于上限/s)
     for (const size of [{ width: 1060, height: 680 }, { width: 1440, height: 900 }]) {
       await page.setViewportSize(size)
       await setWorkspaceTheme(page, size.width === 1060 ? 'light' : 'dark')
       assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+      assert.ok(await lines.evaluateAll(rows => rows.every(row => row.scrollWidth <= row.clientWidth + 1)))
       assert.equal(await panel.evaluate(node => new Set([node, node.querySelector('.spectrum-concentration-warning'),
         node.querySelector('.spectrum-concentration-error')].map(el => getComputedStyle(el).color)).size), 3)
       assert.ok(await toggle.evaluate(node => {
@@ -231,9 +240,11 @@ export async function checkSpectrumFileWorkflows(page, data, checks, logIn) {
   const openSelectedFile = async () => {
     await open.click()
     await page.getByRole('textbox', { name: '打开谱文件路径' }).fill(source)
+    const classified = page.waitForResponse(response => response.url().endsWith('/settings/open-work-file'))
     const pending = page.waitForResponse(response => response.url().endsWith('/legacy-migration/open-file'), { timeout: 90000 })
     const detail = page.waitForResponse(response => /\/spectra\/raw:\d+$/.test(decodeURIComponent(new URL(response.url()).pathname)), { timeout: 90000 })
     await page.getByRole('button', { name: '打开并保存', exact: true }).click()
+    assert.deepEqual(await (await classified).json(), { legacy: true })
     const response = await pending
     assert.ok(response.ok(), await response.text())
     const result = await response.json()

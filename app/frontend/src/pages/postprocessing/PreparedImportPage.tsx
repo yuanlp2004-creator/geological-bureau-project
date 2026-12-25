@@ -127,6 +127,7 @@ export function PreparedImportPage({ token, currentMethod, canWrite, onToast, on
           </select>
         </label>
         <OpenLegacyFile token={token} purpose="edt-conversion" label="打开蒸发文件" disabled={disabled || !canWrite}
+          onSpectral={async result => { await selectSource(`task:${result.task_id}`) }}
           onBusyChange={setBusy} onOpened={async result => { await selectSource(result.source_sha256) }} />
         <label className="prepared-interval field"><span>导入区间</span><input {...feedback.field('start_frame', 'end_frame')} aria-label="导入区间" value={interval} disabled={disabled}
           placeholder="例如 1-20" onChange={event => setInterval(event.target.value)} /></label>

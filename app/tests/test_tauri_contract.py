@@ -28,7 +28,7 @@ def test_tauri_minimal_capability_and_lifecycle_contract() -> None:
     handlers = re.search(r"generate_handler!\s*\[([^]]+)\]", rust)
     assert handlers is not None
     assert {name.strip() for name in handlers.group(1).split(',') if name.strip()} == {
-        'runtime_config', 'retry_backend_start', 'save_export_file', 'select_backup_directory',
-        'select_legacy_directory', 'select_legacy_files', 'select_sample_file',
+        'runtime_config', 'retry_backend_start', 'save_export_file', 'select_backup_directory', 'select_data_directory',
+        'select_legacy_directory', 'select_legacy_files', 'select_sample_file', 'open_sample_directory',
         'check_update', 'stage_update', 'finish_update', 'discard_update',
     }

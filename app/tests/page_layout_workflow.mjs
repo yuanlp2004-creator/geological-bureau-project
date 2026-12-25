@@ -65,11 +65,11 @@ export async function checkPageLayout(page, result, output) {
         const decorative=['dispersion','sample-acquisition','evaporation-acquisition','analysis'].includes(entry.page)
         if(!decorative) assert.equal(await page.locator('.main-area .page-content h1:visible').count(),0,entry.label)
         if(!decorative) {
-          const title = entry.page === 'methods' ? '光谱方法' : entry.page === 'acquisition' ? '设备调试' : entry.label
+          const title = entry.page === 'methods' ? '光谱方法' : entry.page === 'acquisition' ? '软件设置' : entry.label
           await checkPageHeading(page,title)
         }
         if(['sample-acquisition','evaporation-acquisition'].includes(entry.page)) await page.getByRole('heading',{name:'摄谱工作台',exact:true}).waitFor()
-        const designedPages=['settings','users','audit','migration','maintenance','help','evaporation-curves','samples','spectra','reports','postprocessing','acquisition']
+        const designedPages=['settings','users','migration','maintenance','help','evaporation-curves','samples','spectra','reports','postprocessing','acquisition']
         if(entry.key==='tools.alignment') {
           await page.getByRole('region',{name:'调试对中工作台'}).waitFor()
         } else if(designedPages.includes(entry.page)) {
@@ -81,7 +81,7 @@ export async function checkPageLayout(page, result, output) {
         assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),theme)
         assert.ok(size.scroll<=size.width+1,`${entry.label}: horizontal overflow ${JSON.stringify(size)}`)
         assert.equal(await page.locator('.page-content .page-intro:visible, .page-content > .hero-row:visible').count(),0,`${entry.label}: old title gap`)
-        const reflowPages=['users','audit','about','migration','maintenance','help','evaporation-curves','samples','spectra','reports','postprocessing']
+        const reflowPages=['users','about','migration','maintenance','help','evaporation-curves','samples','spectra','reports','postprocessing']
         if(reflowPages.includes(entry.page)) {
           if(theme==='light') await page.waitForLoadState('networkidle')
           assert.equal(await page.locator('.main-area .page-content').first().locator(':scope > .page-action-toolbar:visible').count(),0,`${entry.label}: detached action row`)

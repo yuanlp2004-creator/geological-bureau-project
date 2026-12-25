@@ -11,6 +11,33 @@ Severity = Literal["debug", "info", "success", "warning", "error"]
 EventCategory = Literal["system", "action", "import", "acquisition", "analysis", "export"]
 
 
+class DataLocationRequest(BaseModel):
+    directory: str = Field(min_length=1, max_length=4096)
+
+
+class DataLocationResponse(BaseModel):
+    current: str
+    pending: str | None = None
+    error: str | None = None
+
+
+class WorkDirectoryRequest(BaseModel):
+    directory: str = Field(max_length=4096)
+
+
+class WorkDirectoryResponse(BaseModel):
+    directory: str
+    default_directory: str
+    last_error: str | None
+    failed_count: int
+
+
+class OpenWorkFileRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    purpose: Literal["analysis", "recalculate", "intensity", "reports", "spectra", "full-time",
+                     "methods", "dispersion", "evaporation", "edt-conversion"]
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"]
     app: str

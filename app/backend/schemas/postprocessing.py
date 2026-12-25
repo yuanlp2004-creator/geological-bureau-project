@@ -85,6 +85,7 @@ class PostProcessingRecalculateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_record_ids: list[str] = Field(min_length=1, max_length=200)
+    intensity_run_id: int | None = Field(default=None, ge=1)
     allow_older_method: bool = False
     method_version_id: int = Field(ge=1)
     calculation_profile: Literal["legacy_2_0_2", "modern_v1"] = "legacy_2_0_2"

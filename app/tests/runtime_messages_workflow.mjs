@@ -156,6 +156,8 @@ export async function checkRuntimeMessages(page, result, output) {
     await page.reload();await page.getByTestId('workspace').waitFor()
     await workspaceReady()
     await page.locator(`.app-shell[data-theme="${theme}"][data-density="${density}"]`).waitFor()
+    assert.equal(await panel.locator('.runtime-message-list').isVisible(),false)
+    await panel.getByRole('button',{name:'展开信息记录', expanded:false}).click()
     assert.equal(await panel.locator('.runtime-message-list').isVisible(),true)
     if(process.env.QA_CDP) await page.evaluate(({width,height})=>window.__TAURI__.core.invoke('plugin:window|set_size',{value:{Logical:{width,height}}}),{width,height})
     else await page.setViewportSize({width,height})
@@ -206,5 +208,6 @@ export async function checkRuntimeMessages(page, result, output) {
     await panel.getByRole('button',{name:'展开信息记录'}).click()
   }
   await page.unroute(settingsRoute)
+  check('The footer starts folded after reload even when previously open and can be expanded manually')
   check(`All ${entries.length} entries keep the footer visible in large/light and minimum/dark layouts without horizontal overflow`)
 }

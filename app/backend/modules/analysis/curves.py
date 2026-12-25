@@ -39,6 +39,18 @@ def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
     return curves
 
 
+def _check_line_internal_standard(groups: list[dict]) -> None:
+    for group in groups:
+        warning = next((w for w in group["warnings"] if w["code"] == "analysis_qc_internal_standard_invalid"), None)
+        if warning:
+            raise AnalysisError(
+                "analysis_curve_qc_unresolved",
+                f"{group['element']} {group['wavelength_nm']:.4f} nm 暂不能拟合。"
+                f"{group['sample_name']} {warning['message']}",
+                details={"line_id": group["line_id"], "sample_name": group["sample_name"], "warning": warning["code"]},
+            )
+
+
 def fit_standard_points(points, fit_mode, coordinate, profile):
     check_standard_sources(points)
     active = [item for item in points if item["adjusted_intensity"] is not None and item["active"]]
@@ -46,7 +58,7 @@ def fit_standard_points(points, fit_mode, coordinate, profile):
                     [item["standard_value"] for item in active], fit_mode, coordinate,
                     calculation_profile=profile)
     if profile == "legacy_2_0_2":
-        # CalResult caps against the standard series, including its disabled points.
+        # Keep the original series maximum as metadata, including disabled points.
         fit["legacy_maximum_content"] = max(item["standard_value"] for item in points)
     return fit
 
@@ -148,6 +160,7 @@ class CurveService:
                     raise AnalysisError(code, "曲线或质控已变化，请先刷新并重新拟合")
                 base_fit = json.loads(snapshot["fit_json"])
                 groups = self.repository._line_qc_groups(qc, line_id)
+                _check_line_internal_standard(groups)
                 if not all(_qc_group_publishable(group) for group in groups):
                     raise AnalysisError("analysis_curve_qc_unresolved", "请先处理当前谱线的重复性质控提示")
             if action == "auto_correct":
@@ -357,6 +370,7 @@ class CurveService:
             if line is None:
                 raise AnalysisError("analysis_curve_line_not_found", "分析线不存在", status_code=404)
             qc = self.repository._latest_qc(db, run_id)
+            _check_line_internal_standard(self.repository._line_qc_groups(qc, line_id))
             workspace = self.repository._curve_workspace(db, run_id, line, qc, CurveSources(db, run, payload))
             if request.get("initial_only"):
                 if workspace["adjustment_set_id"] is not None:
@@ -381,6 +395,9 @@ class CurveService:
         fit_mode = workspace["fit_mode"]
         coordinate = workspace["coordinate_type"]
         fit, diagnostics, chart = self._fit_points(workspace["points"], fit_mode, coordinate, profile)
+        if profile == "legacy_2_0_2":
+            # Version saved predictions without changing the identity of temporary curve drafts.
+            fit["extrapolation"] = "unbounded_v1"
         if workspace["adjustment_set_id"] is not None:
             adapted = db.execute(
                 "SELECT snapshot_json FROM analysis_control_adaptations WHERE adjustment_set_id=?",
@@ -472,13 +489,17 @@ class CurveService:
         return snapshot_id
 
     def recalculation_curves(self, limit: int, *, method_version_id: int | None = None,
-                             before_id: int | None = None, calculation_profile: str | None = None) -> list[dict[str, Any]]:
+                             before_id: int | None = None, calculation_profile: str | None = None,
+                             active_run: int | None = None) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
         options = []
         cache = {}
         filters = ["cs.publishable=1"]
         parameters = []
+        if active_run is not None:
+            filters.append("cs.id IN (SELECT curve_snapshot_id FROM analysis_active_curves WHERE run_id=?)")
+            parameters.append(active_run)
         for condition, value in (("ar.method_version_id=?", method_version_id), ("cs.id<?", before_id),
                                  ("ar.calculation_profile=?", calculation_profile)):
             if value is not None:
@@ -823,7 +844,7 @@ class CurveService:
                             "unit": line.get("unit", ""),
                             "decimal_places": line.get("decimal_places", 2),
                             "intensity": float(row["intensity"]),
-                            **curve_range_status(fit, row["intensity"], snapshot["coordinate_type"], row["calculated_value"]),
+                            **curve_range_status(fit, row["intensity"], snapshot["coordinate_type"], row["calculated_value"], stored=True),
                             "valid_range_min": float(line.get("valid_range_min", 0)),
                             "valid_range_max": float(line.get("valid_range_max", 9_999_999)),
                             "line_order": int(line.get("order", 0)),

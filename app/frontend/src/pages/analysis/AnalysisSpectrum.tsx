@@ -3,6 +3,8 @@ import { getAnalysisSpectrum, type AnalysisRun, type AnalysisSpectrum as Spectru
 import { previewDailyCalibration, saveDailyCalibration, type CalibrationPreview } from '../../api/analysis'
 import { SpectrumPlot, type SpectrumPlotCursor } from '../../components/SpectrumPlot'
 import { displayIntensity, spectrumCoordinate } from '../../components/spectrumCoordinates'
+import { displayLines } from '../../components/spectrumLineOrder'
+import { lineMagnification, lineViewport } from '../../components/spectrumZoom'
 import { limitSpectrumRange, stepSpectrumRange, ZOOM_IN, ZOOM_OUT, type SpectrumAxis } from '../../components/spectrumZoom'
 import { NumericInput } from '../../components/NumericInput'
 import { SpectrumPointDetails } from '../../components/SpectrumPointDetails'
@@ -80,10 +82,13 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
   const points = band?.mean_points ?? []
   const full = { xMin: 1, xMax: Math.max(2, points.length), yMin: Math.min(0, ...points), yMax: Math.max(1, ...points) }
   const view = limitSpectrumRange(range, full)
-  // 新谱带恢复全部视野及点位，避免沿用旧 CCD 的坐标。
+  const followZoom = useRef<{ sample: number; zoom: ReturnType<typeof lineMagnification> } | null>(null)
   useEffect(() => {
+    if (!band) return
     const center = focus?.ccd === ccd ? focus.point + 1 : null
-    setRange(center === null ? full : limitSpectrumRange({ ...full, xMin: center - 30, xMax: center + 30 }, full))
+    const zoom = followZoom.current?.sample === sample ? followZoom.current.zoom : undefined
+    setRange(center === null ? full : zoom ? lineViewport(full, zoom, center)
+      : limitSpectrumRange({ ...full, xMin: center - 30, xMax: center + 30 }, full))
     setPoint(center === null ? 1 : Math.round(center))
     setCursor(null)
     setLocked(false)
@@ -132,7 +137,8 @@ export function AnalysisSpectrum({ token, run, canSaveMethod = false, onToast = 
         count={observation.count} interval={activeInterval} busy={observation.busy}
         onApply={observation.apply} onReset={observation.reset} />}
       <div className="analysis-actions">
-        {data?.lines.map(/* 定位方法谱线并放大周边窗口。 */ line => <button className="secondary-button" key={line.id} onClick={/* 切换谱线 CCD 和窗口。 */ () => {
+        {displayLines(data?.lines ?? []).map(line => <button className="secondary-button" key={line.id} onClick={() => {
+          followZoom.current = { sample, zoom: lineMagnification(view, full) }
           const result = run.line_results.find(/* 优先定位本次样品的实测峰位。 */ item => item.sample_position === sample && item.line_id === line.id)
           setSelectedLineId(line.id)
           setCcd(line.ccd_index)

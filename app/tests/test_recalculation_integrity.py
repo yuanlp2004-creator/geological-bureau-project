@@ -12,6 +12,7 @@ from backend.db import Database
 from backend.modules.acquisition import CaptureObservation
 from backend.modules.analysis import fit_curve
 from backend.modules.postprocessing import PostProcessingError
+from backend.modules.postprocessing import recalculation
 from backend.runtime import Runtime
 from tests.test_s16_analysis import _finish, _seed
 from tests.test_s17_quality_curves import _seed_completed_run
@@ -57,13 +58,35 @@ def test_invalid_signal_has_a_diagnosis_and_no_export(tmp_path, monkeypatch, lin
     assert not list(tmp_path.rglob("*.csv"))
 
 
+def test_new_calculation_does_not_reuse_a_capped_batch(tmp_path, monkeypatch):
+    _, service, recalculate, (a, _) = _calculation(tmp_path, monkeypatch, "A-none")
+    original_sha = recalculation._sha
+
+    def old_sha(data):
+        if isinstance(data, dict) and "recalculation_revision" in data:
+            data = {key: value for key, value in data.items() if key != "curve_evaluation"}
+        return original_sha(data)
+
+    with monkeypatch.context() as prior:
+        prior.setattr(recalculation, "_sha", old_sha)
+        prior.setattr(recalculation, "evaluate_curve", lambda *_: 40)
+        prior.setattr(recalculation, "curve_range_status", lambda *_: {"range_label": "超上限·封顶", "range_limited": True})
+        old = recalculate(a)
+    fresh = recalculate(a)
+    assert fresh["id"] != old["id"]
+    assert float(_csv(service, fresh, tmp_path)[0]["calculated_value"]) == pytest.approx(79)
+    saved = _csv(service, old, tmp_path)[0]
+    assert float(saved["calculated_value"]) == 40 and saved["range_label"] == "超上限·封顶"
+
+
 def test_saved_position_changes_the_recalculation_key_and_preserves_the_prior_export(tmp_path, monkeypatch):
     runtime, service, recalculate, (a, b) = _calculation(tmp_path, monkeypatch, "A-none")
     first = recalculate(b)
     assert recalculate(b)["id"] == first["id"]
     before = _csv(service, first, tmp_path)[0]
-    assert before["range_label"] == "超上限·封顶" and float(before["calculated_value"]) == 40
-    assert before["range_limited"] == "True" and before["source_record_id"] == b
+    assert before["range_label"] == "高于上限" and float(before["calculated_value"]) == pytest.approx(79)
+    assert before["range_status"] == before["content_status"] == "above"
+    assert before["range_limited"] == "False" and before["source_record_id"] == b
     assert recalculate("recalc:" + first["id"])["status"] == "completed"
     with runtime.database.write() as db:
         observer = CaptureObservation(runtime.acquisition_service(), db, int(before["acquisition_task_id"]), 0)
@@ -130,10 +153,11 @@ def test_intensity_table_uses_analysis_repeats_and_preserves_capture_identity(tm
     assert [row[0] for row in rows] == ["Y [1]", "Y [2]"]
     assert [row[header.index("原采集序号")] for row in rows] == [1, 1]
     assert [row[header.index("采集记录 ID")] for row in rows] == samples
+    assert sum(file["filename"].endswith(".pdt") for file in result["files"]) == 1
     for file in result["files"]:
         text = base64.b64decode(file["content_base64"]).decode("utf-8-sig")
         assert "Y [1]" in text and "Y [2]" in text and "第 903 点" in text
-        if file["filename"].endswith(".json"):
+        if file["filename"].endswith(".pdt"):
             assert [item["analysis_repeat_number"] for item in json.loads(text)["sample_sources"]] == [1, 2]
 
     split_db = Database(tmp_path / "split.sqlite3")

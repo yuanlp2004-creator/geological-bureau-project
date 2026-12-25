@@ -3,7 +3,6 @@ export const manifestPages = [
   "about",
   "acquisition",
   "analysis",
-  "audit",
   "dispersion",
   "evaporation-acquisition",
   "evaporation-curves",

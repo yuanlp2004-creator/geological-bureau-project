@@ -39,6 +39,13 @@ class ReportResultSnapshot:
     _results_json: str
     _curve_fits: dict[int, tuple[dict, str]] = field(default_factory=dict)
 
+    def is_current(self, run_id: int) -> bool:
+        return bool(
+            self.merge_id and self.quality and self.quality["publishable"] and self.curves
+            and set(self.curve_ids) == set(self.active_curve_ids)
+            and all(curve and curve["run_id"] == run_id and curve["qc_current"] for curve in self.curves)
+        )
+
     def rows(self) -> list[dict[str, Any]]:
         # Preserve decoding after the caller has checked result validity.
         results = json.loads(self._results_json or "[]")

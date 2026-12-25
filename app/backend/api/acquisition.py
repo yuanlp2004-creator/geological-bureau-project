@@ -1,7 +1,7 @@
 """Acquisition API boundary; business services retain their existing behavior."""
 
 from __future__ import annotations
-from ..schemas.acquisition import QueuedSampleSelection, SampleSessionCreate
+from ..schemas.acquisition import QueuedSampleSelection, SampleSessionCreate, SampleListChange, SampleListResult
 from ..schemas.preliminary import PreliminaryCaptureCreate
 from .preliminary import create_preliminary_session
 from ..modules.devices import DeviceError, prepare_motor_turn
@@ -24,6 +24,23 @@ from .deployment_access import require_activation
 from .errors import translate_errors
 
 router = APIRouter()
+
+
+@router.post('/api/v1/acquisitions/samples/manage', tags=['acquisition'], response_model=SampleListResult)
+def manage_samples(payload: SampleListChange, session: Session = Depends(require_permission('acquisition.write')),
+                   *, runtime: Runtime = Depends(get_runtime)) -> dict:
+    if payload.analysis_run_id and not {'analysis.read', 'analysis.execute'}.issubset(session.permissions):
+        raise HTTPException(status_code=403, detail='permission denied')
+    with translate_errors(AcquisitionError, AnalysisError, MethodDomainError), runtime.database.write() as db:
+        db.execute('BEGIN IMMEDIATE')
+        service = runtime.acquisition_service()
+        service.manage_samples(db, payload.sample_ids, payload.remove_id, payload.original_sample_ids, session.user_id,
+                               analysis_run_id=payload.analysis_run_id)
+        run_id = None
+        if payload.analysis_run_id:
+            run_id = runtime.analysis_service().rebuild_sample_list(
+                db, payload.analysis_run_id, payload.sample_ids, payload.remove_id, session.user_id)
+        return {'run_id': run_id}
 
 
 @router.post('/api/v1/acquisitions/evaporation-sessions', status_code=201, tags=['acquisition'],
@@ -361,7 +378,7 @@ def acquisition_observation_lines(task_id: int, turn_index: int = Query(ge=0),
         observation = CaptureObservation(runtime.acquisition_service(), db, task_id, turn_index)
         lines = observation.method_lines()
         if repeat_index is not None:
-            lines['saved_positions'] = observation.saved_positions(repeat_index)
+            lines.update(observation.saved_calibration(repeat_index))
         return lines
 
 

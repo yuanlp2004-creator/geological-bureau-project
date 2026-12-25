@@ -13,13 +13,10 @@ from typing import Any
 
 from ..errors import DomainError
 from ..db import Database, utc_now
-from .legacy_migration import LegacyMigrationService
+from .legacy_migration import DAT_HEAD, PDT_HEAD, EXP_SEG_PDT_HEAD, LegacyMigrationService, file_family
 from ..serialization import stable_json as _json
 
 
-DAT_HEAD = 0x0A64
-PDT_HEAD = 0x0A70
-EXP_SEG_PDT_HEAD = 0x0A73
 NAME_WIDTH = 10
 ELEMENT_WIDTH = 4
 MAX_SAMPLES = 1000
@@ -37,6 +34,8 @@ class ResultMigrationError(DomainError):
 def _snapshot(path: Path) -> dict[str, Any]:
     try:
         stat = path.stat()
+        if file_family(path) == "work":
+            raise ResultMigrationError("result_work_file", "新版工作文件无需迁移，请在重新计算或打印与导出中打开")
         raw = path.read_bytes()
     except OSError as exc:
         raise ResultMigrationError(

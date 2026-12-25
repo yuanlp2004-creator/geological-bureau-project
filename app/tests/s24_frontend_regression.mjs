@@ -100,7 +100,6 @@ try {
     ['migration'],
     ['settings'],
     ['users'],
-    ['audit'],
     ['maintenance'],
     ['help'],
     ['about']

@@ -12,6 +12,7 @@ from .db import Database
 from .printing import SystemPrinters
 from .services import AppService
 from .runtime_messages import RuntimeMessages
+from .work_files import WorkFiles
 from .sidecar_recovery import SidecarRecovery
 from .auth import AuthService
 from .modules.activation import ActivationService
@@ -40,11 +41,12 @@ class Runtime:
     def __init__(self, config: AppConfig, *, database: Database | None = None, process_key: str = "",
                  sidecar_recovery: SidecarRecovery | None = None):
         self.config = config
-        self.database = database if database is not None else Database(config.database_path)
+        self.database = database if database is not None else Database(config.database_path, installation_dir=config.startup_dir)
         self.service = AppService(self.database, config.runtime_log_path)
         self.messages = RuntimeMessages(self.service)
+        self.work_files = WorkFiles(self.database, self.service)
         self.auth_service = AuthService(self.database)
-        self.activation = ActivationService(config.data_dir, config.activation_public_key)
+        self.activation = ActivationService(config.startup_dir or config.data_dir, config.activation_public_key)
         self.support_diagnostics = SupportDiagnostics()
         self.process_key = process_key
         self.sidecar_recovery = sidecar_recovery
@@ -122,6 +124,7 @@ class Runtime:
             '_dispersion_service_instance', DispersionService, exit_gate=self.device_exit_gate,
             ownership=self.device_ownership, handoff=self._release_alignment,
             on_frame_saved=partial(self.messages.capture_frame, source='dispersion'),
+            on_work_file=self.work_files.save,
             on_serial_notice=partial(self.messages.serial_notice, source='dispersion'),
         )
 
@@ -130,6 +133,7 @@ class Runtime:
             '_acquisition_service_instance', AcquisitionService, exit_gate=self.device_exit_gate,
             ownership=self.device_ownership, handoff=self._release_alignment,
             on_frame_saved=partial(self.messages.capture_frame, source='acquisition'),
+            on_work_file=self.work_files.save,
             on_serial_notice=partial(self.messages.serial_notice, source='acquisition'),
         )
 
@@ -193,7 +197,7 @@ class Runtime:
             return errors
 
     def analysis_service(self) -> AnalysisService:
-        return AnalysisService(self.database, methods=self.methods_service())
+        return AnalysisService(self.database, methods=self.methods_service(), on_work_file=self.work_files.save)
 
     def reports_service(self) -> ReportService:
         return ReportService(self.database, printers=SystemPrinters(), analysis=self.analysis_service(), results=self.result_migration_service())

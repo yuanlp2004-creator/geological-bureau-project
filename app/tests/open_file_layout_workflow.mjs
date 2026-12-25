@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { expandMigrationSource, setWorkspaceTheme } from './contract_browser_support.mjs'
+import { call, expandMigrationSource, setWorkspaceTheme } from './contract_browser_support.mjs'
 
 async function navigate(page, group, label, selector) {
   await page.locator(`[data-navigation-group="${group}"]`).focus()
@@ -73,10 +73,16 @@ export async function checkOpenFileLayout(page, fixture, result, output) {
     assert.ok(directory.endsWith('\\') || directory.endsWith('/'))
     assert.equal(directory,await page.evaluate(()=>localStorage.getItem('geospectrum.last-open-directory')))
     await control.getByRole('button',{name:'关闭文件打开面板'}).click()
+    await navigate(page,'analysis-tests','色散曲线','[data-testid="dispersion-page"]')
+    await page.locator('[data-purpose="dispersion"] > button').click()
+    assert.equal(await page.locator('[data-purpose="dispersion"] textarea').inputValue(),directory)
+    await page.getByRole('button',{name:'关闭文件打开面板'}).click()
+    const work = (await call(page, '/api/v1/settings/work-directory')).directory
+    const expected = work.replace(/[\\/]+$/, '') + (work.includes('\\') ? '\\' : '/')
     await navigate(page,'analysis-tests','样品分析','.analysis-workbench')
     await page.locator('[data-purpose="analysis"] > button').click()
-    assert.equal(await page.locator('[data-purpose="analysis"] textarea').inputValue(),directory)
+    assert.equal(await page.locator('[data-purpose="analysis"] textarea').inputValue(),expected)
     await page.getByRole('button',{name:'关闭文件打开面板'}).click()
   }
-  result.checks.push('11 个打开入口统一在标题栏操作区，1440/1060宽度及明暗主题无越界；浏览器路径入口共用最近目录')
+  result.checks.push('11 个打开入口统一在标题栏操作区，1440/1060宽度及明暗主题无越界；谱图和色散共用最近目录，样品分析使用工作目录')
 }

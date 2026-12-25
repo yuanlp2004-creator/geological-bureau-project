@@ -75,6 +75,10 @@ export function restorePostProcessingSelection(
     }[]
   }
 ) {
+  if (snapshot.intensityFile) {
+    // A missing page must not narrow a saved file selection or switch its method.
+    return { ...snapshot, selectedSources: [...snapshot.selectedSources], selectedCurves: [...snapshot.selectedCurves] }
+  }
   const methodVersionId = availableId(options.methods.map(method => method.method_version_id), snapshot.methodVersionId)
   const sourceIds = new Set(options.sources.map(source => source.id))
   const curveIds = options.curve_snapshots.filter(curve =>

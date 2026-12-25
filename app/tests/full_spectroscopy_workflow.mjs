@@ -153,9 +153,9 @@ export async function checkFullSpectroscopy(page, result, output) {
     }
   }
   const item = tasks[0], host = await go(item), scope = host.locator('.spectrum-inspector')
-  const rows = host.locator('.capture-record-table tbody tr')
+  const rows = host.locator('.capture-record-table tbody tr[aria-selected]')
   assert.equal(await rows.count(), 2)
-  await rows.first().getByRole('button').click(); await waitForSpectrumInk(scope)
+  await rows.first().locator('button[aria-pressed]').click(); await waitForSpectrumInk(scope)
   const saved = await call(page, `/api/v1/acquisitions/samples/${item.task.samples[0].id}/bands?include_points=true`)
   assert.ok(Math.abs(await pointValue(scope, 124) - saved[0].mean_points[123]) < .000001)
   const printResponse = page.waitForResponse(response => response.url().includes('/print-pdf') && response.request().method() === 'POST')
@@ -194,7 +194,7 @@ export async function checkFullSpectroscopy(page, result, output) {
     const pdf = await readFile(destination); assert.equal(pdf.subarray(0, 4).toString(), '%PDF'); assert.ok(pdf.length > 1000)
   }
   check('工作台已保存谱带按当前可见范围生成真实PDF，桌面取消保存不改变谱带')
-  assert.equal(await rows.last().getByRole('button').isDisabled(), false)
+  assert.equal(await rows.last().locator('button[aria-pressed]').isDisabled(), false)
   await scope.getByRole('button', { name: '下一谱带', exact: true }).click()
   assert.equal(await rows.last().getAttribute('aria-selected'), 'true')
   check('已保存均值谱带点值与后端原值一致；移除记录锁后列表和谱带前后切换正常')
@@ -203,12 +203,12 @@ export async function checkFullSpectroscopy(page, result, output) {
     assert.equal(await host.getByRole('button', { name: '返回当前谱图', exact: true }).count(), 0)
     const route = `**/acquisitions/samples/${item.task.samples[0].id}/bands*`
     await page.route(route, route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'QA已保存谱带读取失败' }) }))
-    await rows.first().getByRole('button').click()
+    await rows.first().locator('button[aria-pressed]').click()
     await host.getByRole('alert').filter({ hasText: 'QA已保存谱带读取失败' }).waitFor()
     assert.equal(await scope.locator('svg').count(), 0)
     await page.unroute(route)
     await host.getByRole('button', { name: '返回当前谱图', exact: true }).click()
-    await rows.first().getByRole('button').click(); await waitForSpectrumInk(scope)
+    await rows.first().locator('button[aria-pressed]').click(); await waitForSpectrumInk(scope)
     check('读取已保存谱带失败时明确提示并清空曲线，切回后可重试，无实时数据冒充')
   }
   const dispersion = tasks[2], dh = await go(dispersion), ds = dh.locator('.spectrum-inspector')

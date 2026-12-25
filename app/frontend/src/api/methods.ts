@@ -175,6 +175,13 @@ export const methodsApi = {
     request<MethodRecord[]>(`/api/v1/methods${includeDeleted ? '?include_deleted=true' : ''}`, {
       headers: { Authorization: `Bearer ${token}` }
     }),
+  exportMethodFile: async (token: string, methodId?: number) => {
+    const query = methodId === undefined ? '' : `?method_id=${methodId}`
+    const response = await requestRaw('/api/v1/methods/work-file/export' + query, {
+      headers: { Authorization: `Bearer ${token}` }, timeoutMs: 120000
+    })
+    return response.blob()
+  },
   methodVersions: (token: string, methodId: number) =>
     request<MethodVersion[]>(`/api/v1/methods/${methodId}/versions`, { headers: { Authorization: `Bearer ${token}` } }),
   methodOptions: (token: string) =>

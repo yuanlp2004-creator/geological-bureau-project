@@ -88,7 +88,7 @@ export function SpectroscopyTaskList({ title, tasks, busy, runningId, onChoose, 
       }>
       <Trash2 className="task-delete-symbol" aria-hidden="true" />
       <p className="task-delete-question">确定删除任务「<strong>{deleteTarget?.name}</strong>」吗？</p>
-      <p className="task-delete-note">已保存的原始采集帧将保留供审计。</p>
+      <p className="task-delete-note">已保存的原始采集帧将保留。</p>
     </SpectroscopyTaskDialog>}
   </section>
 }

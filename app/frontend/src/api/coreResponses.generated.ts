@@ -216,9 +216,12 @@ export type AcquisitionSampleResponse = {
   "queue_item_id": number | null
   "repeat_index": number
   "result_sha256": string | null
+  "sample_hidden"?: boolean
   "sample_kind": "evaporation" | "blank" | "normal" | "standard" | "test" | "preheat"
   "sample_name": string
   "sample_name_original": string
+  "sample_order"?: number | null
+  "sample_session_id"?: string | null
   "status": "collecting" | "completed" | "failed" | "stopped"
   "storage_mode": "averaged" | "full_interval"
   "task_id": number
@@ -991,6 +994,7 @@ export type AnalysisSampleOption = {
   "acquisition_task_id": number
   "acquisition_task_name": string
   "compensation_notice"?: string
+  "completed_at"?: string | null
   "id": number
   "input_sha256": string | null
   "method_id": number | null
@@ -999,9 +1003,12 @@ export type AnalysisSampleOption = {
   "number_group"?: string | null
   "number_position"?: number | null
   "repeat_index": number
+  "sample_hidden"?: boolean
   "sample_kind": "evaporation" | "blank" | "normal" | "standard" | "test" | "preheat"
   "sample_name": string
   "sample_name_original"?: string | null
+  "sample_order"?: number | null
+  "sample_session_id"?: string | null
   [key: string]: unknown
 }
 
@@ -1106,6 +1113,22 @@ export type CaptureTurnResponse = {
   "group"?: string
   "multiple": boolean
   "turn_index": number
+  [key: string]: unknown
+}
+
+export type CompletedSampleConcentrations = {
+  "calculation_profile": "legacy_2_0_2" | "modern_v1"
+  "method_name": string
+  "method_notice"?: string
+  "method_version": number
+  "method_version_id": number
+  "record_id": string
+  "repeat_index": number
+  "rows": Array<SpectrumConcentrationRow>
+  "sample_id": number
+  "sample_name": string
+  "status": "available" | "partial" | "unavailable"
+  "task_id": number
   [key: string]: unknown
 }
 
@@ -2298,6 +2321,7 @@ export type CoreResponses = {
   "GET /api/v1/acquisitions/tasks": Array<AcquisitionTaskResponse>
   "GET /api/v1/acquisitions/tasks/{task_id}": AcquisitionTaskResponse
   "GET /api/v1/acquisitions/tasks/{task_id}/observation-point-frames": SpectrumPointFrames
+  "GET /api/v1/analyses/completed-samples/{sample_id}/concentrations": CompletedSampleConcentrations
   "GET /api/v1/analyses/options": AnalysisOptionsResponse
   "GET /api/v1/analyses/run-summaries": Array<AnalysisRunSummary>
   "GET /api/v1/analyses/runs": Array<AnalysisRunResponse>

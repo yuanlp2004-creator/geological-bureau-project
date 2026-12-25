@@ -83,8 +83,8 @@ export async function openMethodLines(page, id) {
 }
 
 export async function openDeviceSettings(page) {
-  await navigate(page, 'tools', '设备连接', '#device-panel-device')
-  const panel = page.getByRole('tabpanel', { name: '连接与参数', exact: true })
+  await navigate(page, 'tools', '软件设置', '#device-panel-device')
+  const panel = page.getByRole('tabpanel', { name: '软件设置', exact: true })
   await panel.waitFor()
   return panel
 }

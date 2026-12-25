@@ -111,8 +111,9 @@
 .spectrum-plot.tool-pan:active {
   cursor: grabbing;
 }
-.spectrum-plot.tool-box {
-  cursor: crosshair;
+.spectrum-plot.tool-box,
+.legacy-grayscale.tool-box {
+  cursor: zoom-in;
   touch-action: none;
 }
 .plot-background {

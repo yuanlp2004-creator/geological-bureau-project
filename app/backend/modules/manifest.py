@@ -95,7 +95,8 @@ CORE_MANIFEST = ModuleManifest(
     api_prefix="/api/v1",
     route="/workspace",
     permissions=("settings.read", "settings.write", "runtime-events.read", "runtime-events.write"),
-    audit_actions=("settings.update", "settings.reset", "runtime_event.create", "runtime_event.clear"),
+    audit_actions=("settings.update", "settings.reset", "runtime_event.create", "runtime_event.clear",
+                   "work_file.save", "work_file.failed", "work_file.open"),
     capabilities=("health", "settings", "runtime-events"),
     navigation_entries=(
         nav(
@@ -151,10 +152,7 @@ AUTH_MANIFEST = ModuleManifest(
     dependencies=("core",),
     capabilities=("local-authentication", "role-management", "audit"),
     navigation_entries=(
-        nav("system.users", "system", "身份与审计", "用户与权限", "本地账户、角色与授权", "users", 30, ("users.read",)),
-        nav(
-            "system.audit", "system", "身份与审计", "审计记录", "登录、权限与业务事件查询", "audit", 40, ("audit.read",)
-        ),
+        nav("system.users", "system", "账户管理", "用户与权限", "本地账户、角色与授权", "users", 30, ("users.read",)),
     ),
 )
 
@@ -172,6 +170,8 @@ METHOD_MANIFEST = ModuleManifest(
         "method.rename",
         "method.metadata.update",
         "method.update",
+        "method.work_file.export",
+        "method.work_file.open",
         "method.publish",
         'method.daily_calibration.save',
         'method.legacy_semantics.upgrade',
@@ -452,8 +452,8 @@ DEVICE_MANIFEST = ModuleManifest(
             "tools.devices",
             "tools",
             "设备与光学校准",
-            "设备连接",
-            "选择通讯口，测试连接并设置参数",
+            "软件设置",
+            "设置设备连接、软件参数和数据保存位置",
             "acquisition",
             10,
             ("devices.read", "settings.read"),
@@ -544,6 +544,7 @@ ACQUISITION_MANIFEST = ModuleManifest(
     diagnostic_path='/api/v1/acquisitions/tasks?limit=1',
     diagnostic_tables=(
         'acquisition_tasks', 'acquisition_samples', 'acquisition_frames',
+        'acquisition_sample_list',
         'hardware_tasks', 'hardware_plan_steps', 'hardware_frames',
     ),
     version="0.1.0",
@@ -568,6 +569,8 @@ ACQUISITION_MANIFEST = ModuleManifest(
         "acquisition.repeat.start",
         "acquisition.interval.mark",
         "acquisition.sample.positions.save",
+        "acquisition.sample.hide",
+        "acquisition.sample.order",
         "acquisition.sample.rename",
         "acquisition.sample.discard",
         "acquisition.turn.position",
@@ -591,6 +594,8 @@ ACQUISITION_MANIFEST = ModuleManifest(
         "post-acquisition-rename",
         "realtime-measurements",
         "saved-sample-line-positions",
+        "sample-session-line-positions",
+        "sample-list-management",
         "sample-discard",
         "method-owned-sample-turns",
         "arc-peak-monitoring",

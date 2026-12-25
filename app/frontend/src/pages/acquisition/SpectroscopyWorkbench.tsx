@@ -106,6 +106,7 @@ export function SpectroscopyWorkbench({ mode, sampleRequest, view = 'capture', t
                 canWrite={permissions.includes('acquisition.write')} canExecute={permissions.includes('acquisition.execute')}
                 canExport={permissions.includes('spectra.read') && permissions.includes('spectra.export')}
                 canReadSpectra={permissions.includes('spectra.read')}
+                canReadAnalysis={permissions.includes('analysis.read')}
                 canReadMethods={permissions.includes('methods.read')}
                 canWriteSamples={permissions.includes('samples.write')}
                 onViewSpectra={viewSpectra}

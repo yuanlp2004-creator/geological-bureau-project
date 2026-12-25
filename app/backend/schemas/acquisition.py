@@ -4,6 +4,21 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+SampleId = Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]
+
+
+class SampleListChange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    sample_ids: list[SampleId] = Field(max_length=1000)
+    original_sample_ids: list[SampleId] | None = Field(default=None, max_length=1000)
+    remove_id: SampleId | None = None
+    analysis_run_id: SampleId | None = None
+
+
+class SampleListResult(BaseModel):
+    run_id: int | None
+
+
 class AcquisitionMonitoringOptions(BaseModel):
     anomaly_policy: Literal["warn", "stop", "manual"] = "warn"
     retry_limit: int = Field(default=0, ge=0, le=5, strict=True)

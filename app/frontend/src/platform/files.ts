@@ -1,4 +1,15 @@
 /** Native file commands and the browser download fallback. */
+export async function selectDataDirectory(): Promise<string | null> {
+  const invoke = window.__TAURI__?.core?.invoke
+  return invoke ? invoke<string | null>('select_data_directory') : null
+}
+
+export async function openSampleDirectory(): Promise<void> {
+  const invoke = window.__TAURI__?.core?.invoke
+  if (!invoke) throw new Error('请在桌面版打开样品文件夹')
+  await invoke<void>('open_sample_directory')
+}
+
 export async function selectBackupDirectory(current: string): Promise<string | null> {
   const invoke = window.__TAURI__?.core?.invoke
   if (invoke) return invoke<string | null>('select_backup_directory')
@@ -16,7 +27,7 @@ const exportContentType = (fileName: string): string => {
   const extension = fileName.toLocaleLowerCase().split('.').pop()
   if (extension === 'pdf') return 'application/pdf'
   if (extension === 'csv') return 'text/csv'
-  if (extension === 'json') return 'application/json'
+  if (extension === 'json' || extension === 'pdt' || extension === 'mtd') return 'application/json'
   if (extension === 'xls') return 'application/vnd.ms-excel'
   if (extension === 'xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   return 'text/plain'

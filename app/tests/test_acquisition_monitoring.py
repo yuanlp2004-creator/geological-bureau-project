@@ -46,6 +46,72 @@ def test_windows_ignore_large_peaks_on_other_pixels_and_ccds():
     assert not unrelated['baseline_monitored'] and not unrelated['peak_monitored']
 
 
+@pytest.mark.parametrize('stored_widths', [False, True], ids=['existing-task', 'new-task'])
+def test_nearby_hg_and_reference_peaks_win_over_stronger_unrelated_lines(stored_widths):
+    # Reconstruct the reported maxima of task 73, burn frame 20, not a full raw frame.
+    spec = {
+        'monitored': True,
+        'positioning': {'ccd_index': 0, 'point_index': 1074.9999999999964, 'search_radius_points': 64},
+        'baseline': {'ccd_index': 1, 'point_index': 1452.0000000000036, 'search_radius_points': 64},
+    }
+    if stored_widths:
+        spec['positioning']['scan_width_points'] = 9
+        spec['baseline']['scan_width_points'] = 11
+    curves = [
+        spectrum(0, (1046, 17104), (1073, 7358), (1075, 6756), (1085, 2153), (1093, 2505), (1095, 2512)),
+        spectrum(1, (1397, 12834), (1434, 4270), (1447, 2382), (1452, 2132), (1454, 2532), (1470, 3036)),
+    ]
+    result = evaluate_event_monitoring(curves, spec, normalize_thresholds(None))
+    hg, reference = result['observations']
+    assert (hg['peak_position'], hg['raw_peak_value']) == (1073, 7358)
+    assert (reference['baseline_position'], reference['baseline_intensity']) == (1454, 2532)
+    assert not result['detected'] and result['correction_offset'] is None
+
+
+def test_drift_search_rejects_noise_and_rising_flanks_and_honors_radius():
+    baseline = spectrum(0, (100, 182), (137, 1400), background=180)
+    positioning = spectrum(1, (269, 4000), background=180)
+    positioning['points'][276:300] = range(420, 180, -10)
+    result = evaluate_event_monitoring([baseline, positioning], SPEC, normalize_thresholds(None))
+    assert result['detected'] == ['baseline_shift', 'peak_shift']
+    assert result['observations'][0]['baseline_position'] == 137
+    assert result['correction_offset'] == 31
+    limited = evaluate_event_monitoring([spectrum(0, (101, 1300), (104, 3200))], SPEC,
+                                        normalize_thresholds(None), radius_override=2)
+    assert limited['observations'][0]['baseline_position'] == 101
+
+
+def test_monitoring_follows_a_peak_straddling_scan_edge_without_crossing_a_valley():
+    # Local archive D7A, burn frame 4, CCD1. The crest is one point beyond
+    # the left edge of the nine-point scan around 791.
+    curve = spectrum(0, (855, 15586), background=1900)
+    curve['points'][783:800] = [4471, 4629, 4764, 4799, 4770, 4610, 4370, 3974, 3479,
+                                3049, 2713, 2502, 2323, 2171, 2139, 2007, 1991]
+    curve['points'][781] = 9100
+    line = {'ccd_index': 0, 'point_index': 791.066932873433, 'scan_width_points': 9}
+    result = evaluate_event_monitoring([curve], {'monitored': True, 'positioning': line}, normalize_thresholds(None))
+    assert result['observations'][0]['peak_position'] == 786
+    assert not result['abnormal']
+
+
+def test_local_peak_still_checked_against_configured_limits():
+    result = evaluate_event_monitoring([
+        spectrum(0, (102, 61000), (135, 65000)),
+        spectrum(1, (297, 700), (330, 6500)),
+    ], SPEC, normalize_thresholds({'peak_position_tolerance': 2, 'baseline_position_tolerance': 2}))
+    assert result['detected'] == ['baseline_high', 'peak_shift']
+    assert result['correction_offset'] == 3
+    assert result['observations'][0]['baseline_intensity'] == 61000
+
+
+def test_drift_exactly_at_limit_is_allowed_but_fractional_excess_is_not():
+    curves = [spectrum(0, (1100, 1200)), spectrum(1, (1427, 1900))]
+    for error, expected in [(4e-12, []), (0.01, ['peak_shift', 'baseline_shift'])]:
+        spec = {'monitored': True, 'positioning': {'ccd_index': 0, 'point_index': 1075 - error},
+                'baseline': {'ccd_index': 1, 'point_index': 1452 + error}}
+        assert evaluate_event_monitoring(curves, spec, normalize_thresholds(None))['detected'] == expected
+
+
 @pytest.mark.parametrize('case, expected, label', [
     ('low', ['baseline_low'], '基线强度过低'),
     ('high', ['baseline_high'], '基线强度过高'),
@@ -112,6 +178,37 @@ def deterministic_capture(monkeypatch, *, persistent=False, incomplete=False):
 
 def task_for(service, method, **options):
     return service.create_task({'method_id': method, 'method_version': 2, 'repeat_count': 1, **options})
+
+
+def test_sample_monitoring_uses_frozen_method_widths_without_retrying_or_rewriting_frames(tmp_path, monkeypatch):
+    database, method = seed(tmp_path, multiple=False)
+    with database.write() as db:
+        payload = json.loads(db.execute('SELECT payload_json FROM method_versions WHERE method_id=? AND version=2',
+                                        (method,)).fetchone()[0])
+        payload['conditions']['reference_width_points'] = 11
+        next(line for line in payload['lines'] if line['line_type'] == 'positioning')['scan_width_points'] = 13
+        db.execute("INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at)"
+                   " VALUES (?,3,'published',?,'[]',?)", (method, json.dumps(payload), utc_now()))
+
+    def signals(event, *, phase, **_):
+        if phase != 'burn':
+            return event
+        return replace(event, ccds=[spectrum(0, (502, 1200), (508, 3400), (540, 9000),
+                                             (606, 1700), (635, 8000))])
+
+    monkeypatch.setattr(acquisition_service, '_seeded_acquisition_event', signals)
+    service = AcquisitionService(database)
+    task = task_for(service, method, method_version=3, anomaly_policy='stop', retry_limit=1)
+    result = advance(service, service.start(task['id']))
+    assert result['status'] == 'completed' and result['monitoring']['state']['status'] == 'normal'
+    decision, = result['monitoring']['decisions']
+    assert (decision['decision'], decision['attempt'], decision['anomaly_kinds']) == ('accept', 0, [])
+    binding = result['turns']['plan'][0]['monitoring']
+    assert (binding['baseline']['scan_width_points'], binding['positioning']['scan_width_points']) == (11, 13)
+    observed = result['monitoring']['state']['observation']['observations'][0]
+    assert (observed['baseline_position'], observed['peak_position']) == (502, 606)
+    frames = service.frames(task['id'], ccd_index=0, phase='burn', evidence=True, include_points=True)
+    assert len(frames) == 2 and all(f['accepted'] and f['attempt'] == 0 and f['points'][540] == 9000 for f in frames)
 
 
 @pytest.mark.parametrize('multiple', [False, True], ids=['fixed', 'multiple'])

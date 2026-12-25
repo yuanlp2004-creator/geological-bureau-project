@@ -7,9 +7,9 @@
 | 我要做什么 | 推荐入口 | 说明 |
 |---|---|---|
 | 离线阅读或分享完整手册 | [GeoSpectrum_使用手册.html](GeoSpectrum_使用手册.html) | 带目录与全文搜索的独立 HTML，双击即可用浏览器打开，分享时只需复制这一个文件 |
-| 直接阅读或编辑手册原文 | [GeoSpectrum_使用说明.md](GeoSpectrum_使用说明.md) | Markdown 源文件，也是生成独立 HTML 手册的唯一正文来源 |
+| 直接阅读或编辑手册原文 | [GeoSpectrum_使用说明.md](GeoSpectrum_使用说明.md) | 核心操作步骤的 Markdown 原文。目录和补充说明由生成脚本组织 |
 | 重新生成与校验独立 HTML 手册 | [手册源文件/README.md](手册源文件/README.md) | 说明 [build.mjs](手册源文件/build.mjs) 与 [verify.mjs](手册源文件/verify.mjs) 的依赖安装、构建与验证命令 |
-| 维护软件内置「帮助 → 离线帮助」 | [离线帮助维护说明.md](离线帮助维护说明.md) | 对应后端 [offline_help.py](../../app/backend/modules/offline_help.py) 与前端 [helpIllustrations.ts](../../app/frontend/src/pages/help/helpIllustrations.ts)（33 个主题、6 张内置示例图） |
+| 维护软件内置「帮助 → 离线帮助」 | [离线帮助维护说明.md](离线帮助维护说明.md) | 对应后端 [offline_help.py](../../app/backend/modules/offline_help.py) 与前端 [helpIllustrations.ts](../../app/frontend/src/pages/help/helpIllustrations.ts)，共 38 个主题、35 张示例图 |
 
 ## 两套帮助的区别
 

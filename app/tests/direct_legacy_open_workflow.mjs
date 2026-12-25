@@ -6,13 +6,16 @@ import { call, navigate, expandMigrationSource } from './contract_browser_suppor
 export async function checkDirectOpen(page, fixture, result, output) {
   const paths = fixture.open_paths
   const mark = text => { result.checks.push(text); console.log(`PASS ${text}`) }
-  async function open(purpose, file, label, expected = 200) {
+  async function open(purpose, file, label, rejectWrongType = false) {
     await page.waitForLoadState('networkidle')
     const control = page.locator(`.open-legacy-file[data-purpose="${purpose}"]`).filter({visible:true}).first()
     await control.locator(':scope > button').waitFor()
     await page.waitForFunction(purpose=>{const b=document.querySelector(`.open-legacy-file[data-purpose="${purpose}"] > button`);return b && !b.disabled},purpose)
-    const ready = page.waitForResponse(response => response.url().endsWith('/legacy-migration/open-file') && response.request().postDataJSON()?.purpose === purpose, {timeout:300000})
-    ready.catch(() => {})
+    const calls = []
+    const track = r => { if (/\/(open-file|open-work-file)$/.test(r.url())) calls.push(r.url()) }
+    const ready = rejectWrongType ? null : page.waitForResponse(response => response.url().endsWith('/legacy-migration/open-file') && response.request().postDataJSON()?.purpose === purpose, {timeout:300000})
+    ready?.catch(() => {})
+    if (rejectWrongType) page.on('request', track)
     if (process.env.QA_CDP) {
       // Exercise the packaged native command consumer with selected paths; OS picker requires separate manual QA.
       await page.evaluate(file => {
@@ -46,16 +49,25 @@ export async function checkDirectOpen(page, fixture, result, output) {
       await control.getByRole('textbox').fill(Array.isArray(file) ? file.join('\n') : file)
       await control.getByRole('button',{name:'打开并保存',exact:true}).click()
     }
-    const response = await ready
-    assert.equal(response.status(),expected,await response.text())
-    if (expected === 200) {
-      await control.getByRole('status').filter({hasText:'个文件已打开并保存'}).waitFor({timeout:300000})
-      await page.waitForFunction(({purpose,label}) => {
-        const button = document.querySelector(`.open-legacy-file[data-purpose="${purpose}"] > button`)
-        return button && !button.disabled && button.textContent === label
-      }, {purpose,label}, {timeout:300000})
+    if (rejectWrongType) {
+      await control.getByRole('alert').filter({ hasText: '请选择支持的文件类型' }).waitFor()
+      page.off('request', track)
+      assert.deepEqual(calls, [])
+      await control.getByRole('button', { name: '关闭文件打开面板' }).click()
+      return
     }
-    else await control.getByRole('alert').waitFor()
+    const response = await ready
+    assert.equal(response.status(),200,await response.text())
+    await control.getByRole('status').filter({hasText:'个文件已打开并保存'}).waitFor({timeout:300000})
+    await page.waitForFunction(({purpose,label}) => {
+      const button = document.querySelector(`.open-legacy-file[data-purpose="${purpose}"] > button`)
+      return button && !button.disabled && button.textContent === label
+    }, {purpose,label}, {timeout:300000})
+    if (response.headers()['content-type']?.startsWith('application/x-ndjson')) {
+      const event = JSON.parse((await response.text()).trim().split('\n').at(-1))
+      assert.equal(event.type, 'opened')
+      return event.data
+    }
     return response.json()
   }
   await navigate(page,'methods','方法管理与参数','.methods-page')
@@ -116,7 +128,7 @@ export async function checkDirectOpen(page, fixture, result, output) {
   await page.locator('.intensity-table-scroll tbody tr').first().waitFor()
   await page.screenshot({path:`${output}/intensity.png`})
   const snapshot = await page.locator('.intensity-table-scroll').innerText()
-  await open('intensity',paths.dat,'打开文件',422)
+  await open('intensity',paths.dat,'打开文件',true)
   assert.equal(await page.locator('.intensity-table-scroll').innerText(),snapshot)
   mark('强度页直接打开PDT并预览，错误格式拒绝且保留当前表')
 

@@ -112,6 +112,9 @@ def test_s20_backup_verify_restore_and_reclaim(tmp_path: Path, monkeypatch) -> N
         "/acquisition",
         "/dispersion",
         "/sample-acquisition",
+        "/evaporation-acquisition",
+        "/evaporation-curves",
+        "/prepared-import",
         "/hardware-acquisition",
         "/mercury-calibration",
         "/analysis",
@@ -120,8 +123,8 @@ def test_s20_backup_verify_restore_and_reclaim(tmp_path: Path, monkeypatch) -> N
         "/help",
         "/about",
         "/users",
-        "/audit",
     } <= covered_routes
+    assert "/audit" not in covered_routes
 
 
 def assert_routine_maintenance_reads(database, service, backup_id, monkeypatch):
@@ -247,6 +250,12 @@ def test_manual_refreshes_existing_database_without_changing_method_records(tmp_
     assert service.help_topics()[0]["slug"] == "quickstart"
     assert service.help_topics("斜杠作用于队尾")[0]["slug"] == "samples"
     assert service.help_topics("不存在的中文主题词") == []
+    assert service.help_topics("估计值")[0]["slug"] == "concentration"
+    assert service.help_topics("全时数据")[0]["slug"] == "full-time-output"
+    assert service.help_topics("备份方法库")[0]["slug"] == "methods"
+    assert service.help_topics("SAMPLE_WORK_FILE_MISMATCH")[0]["slug"] == "files"
+    assert service.help_topics("data_location_invalid")[0]["slug"] == "devices"
+    assert service.help_topics("analysis_capture_saturated")[0]["slug"] == "concentration"
     assert not any(topic["slug"] == "quality" for topic in service.help_topics())
     assert service.help_topic("quality")["slug"] == "quality"
     assert service.help_topic("quality")["body"] == service.help_topic("analysis")["body"]

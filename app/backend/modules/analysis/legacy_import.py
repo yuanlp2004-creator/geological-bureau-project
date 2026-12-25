@@ -8,6 +8,7 @@ import sqlite3
 from typing import Any
 
 from ...db import utc_now
+from ..acquisition import AcquisitionService
 from ..acquisition_import import AcquisitionRecordImporter
 from ..calculation_profile import calculation_profile
 from ..devices import DeviceService
@@ -137,6 +138,9 @@ def import_legacy_sources(
             "旧样品数据不足或包含损坏帧，导入已回滚",
             details={"reason": str(exc)},
         ) from exc
+    visible = AcquisitionService.ordered_sample_ids(db, method_version_id, samples)
+    if not visible:
+        raise AnalysisError('analysis_sample_discarded', '所选样品已从可用列表移除，请选择其他样品', status_code=409)
     repository._audit(
         db,
         actor_user_id,
@@ -152,7 +156,7 @@ def import_legacy_sources(
         },
     )
     return {
-        "sample_ids": samples,
+        "sample_ids": visible,
         "method_version_id": method_version_id,
         "calculation_profile": "legacy_2_0_2",
         "name_mappings": name_mappings,

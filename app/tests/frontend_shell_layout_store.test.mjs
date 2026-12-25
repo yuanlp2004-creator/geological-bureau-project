@@ -12,38 +12,47 @@ function setup() {
   return { storage, entries, store: createShellLayoutStore(storage) }
 }
 
-test('sidebar starts expanded and each account remembers its own manual layout', () => {
+test('each account remembers its sidebar but starts with the information drawer folded', () => {
   const { store, storage, entries } = setup()
   store.startSession(1)
   assert.deepEqual(store.getSnapshot().view, expandedSidebar)
   store.toggleSidebar()
   store.setInformationExpanded(true)
-  assert.deepEqual(JSON.parse(entries.get(layoutKey(1))), { sidebarCollapsed: true, informationExpanded: true })
+  assert.deepEqual(JSON.parse(entries.get(layoutKey(1))), { sidebarCollapsed: true })
+  assert.equal(store.getSnapshot().view.informationExpanded, true)
 
   store.startSession(2)
   assert.deepEqual(store.getSnapshot().view, expandedSidebar)
   assert.equal(entries.has(layoutKey(2)), false)
   store.setInformationExpanded(true)
-  assert.deepEqual(JSON.parse(entries.get(layoutKey(2))), { sidebarCollapsed: false, informationExpanded: true })
+  assert.equal(entries.has(layoutKey(2)), false)
+  assert.equal(store.getSnapshot().view.informationExpanded, true)
 
   const reopened = createShellLayoutStore(storage)
   reopened.startSession(1)
-  assert.deepEqual(reopened.getSnapshot().view, { sidebarCollapsed: true, informationExpanded: true, focusMode: false })
+  assert.deepEqual(reopened.getSnapshot().view, { ...expandedSidebar, sidebarCollapsed: true })
   reopened.toggleSidebar()
   reopened.startSession(2)
-  assert.deepEqual(reopened.getSnapshot().view, { ...expandedSidebar, informationExpanded: true })
+  assert.deepEqual(reopened.getSnapshot().view, expandedSidebar)
 })
 
-test('the current layout key is the source of the saved drawer preference', () => {
+test('old expansion preferences are ignored on startup, account switch and sign-in', () => {
   const { store, entries } = setup()
+  entries.set(layoutKey(1), JSON.stringify({ sidebarCollapsed: true, informationExpanded: true }))
   entries.set('geospectrum:information-panel:1', JSON.stringify({ layoutVersion: 2, collapsed: false, height: 230 }))
   store.startSession(1)
-  assert.equal(store.getSnapshot().view.informationExpanded, false)
+  assert.deepEqual(store.getSnapshot().view, { ...expandedSidebar, sidebarCollapsed: true })
   store.setInformationExpanded(true)
+  store.startSession(1)
+  assert.equal(store.getSnapshot().view.informationExpanded, true)
   store.startSession(2)
   assert.equal(store.getSnapshot().view.informationExpanded, false)
   store.startSession(1)
-  assert.equal(store.getSnapshot().view.informationExpanded, true)
+  assert.equal(store.getSnapshot().view.informationExpanded, false)
+  store.setInformationExpanded(true)
+  store.stopSession()
+  store.startSession(1)
+  assert.equal(store.getSnapshot().view.informationExpanded, false)
 })
 
 test('storage failures and corrupt preferences leave usable session state', () => {
@@ -115,7 +124,7 @@ test('focus is discarded on logout and account switch', () => {
   assert.deepEqual(store.getSnapshot().view, expandedSidebar)
 
   store.startSession(1)
-  assert.deepEqual(store.getSnapshot().view, { sidebarCollapsed: true, informationExpanded: true, focusMode: false })
+  assert.deepEqual(store.getSnapshot().view, { ...expandedSidebar, sidebarCollapsed: true })
 })
 
 test('unread counts use raw event IDs, select the highest severity and return the newest event ID', () => {
@@ -144,7 +153,7 @@ test('reading advances the account watermark independently of layout, filtering 
   store.markEventsSeen(1, 6)
   assert.equal(store.getSnapshot().lastSeenEventId, 7)
   assert.equal(JSON.parse(entries.get(seenKey(1))), 7)
-  assert.deepEqual(JSON.parse(entries.get(layoutKey(1))), { sidebarCollapsed: false, informationExpanded: true })
+  assert.equal(entries.has(layoutKey(1)), false)
 
   store.startSession(2)
   store.markEventsSeen(1, 100)

@@ -1,4 +1,5 @@
 import { runPageAction } from '../../layout/runPageAction'
+import { displayLines } from '../../components/spectrumLineOrder'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, saveFile, type AcquisitionTask, type AnalysisRun, type SpectrumRecord } from '../../api'
 import { printAnalysisSpectrum, previewDailyCalibration, saveDailyCalibration, type AnalysisRepeatDefaults, type AnalysisSampleNumber, type AnalysisSampleOption, type AnalysisSpectrum, type CalibrationPreview, type ManualAnalysisPoints, type MeasurementCalibration } from '../../api/analysis'
@@ -8,6 +9,7 @@ import { SpectrumInspector, type SpectrumViewRange } from '../../components/Spec
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { LegacyViewingDesk } from '../../components/LegacyViewingDesk'
+import { useSampleManagement, type ManageSamples } from '../../components/useSampleManagement'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
 import { CompensationNotice, SampleNumber } from '../../components/SampleCompensation'
 import { analysisSampleLabel } from './analysisSampleNames'
@@ -28,6 +30,8 @@ type Props = {
   token: string; run: AnalysisRun | null; canReadMethods: boolean; canSaveMethod: boolean; canPrint: boolean; canExecute: boolean
   busy: boolean; switchingRun: boolean; railCollapsed: boolean; paused: boolean; reviewOpen: boolean
   revision: number
+  onManageSamples?: ManageSamples
+  initialSampleId?: number
   sampleSources?: AnalysisSampleOption[]
   repeatDefaults?: AnalysisRepeatDefaults
   sampleNamesOptionsStatus: ReactNode
@@ -62,7 +66,7 @@ export function AnalysisDesk(p: Props) {
   const { token, run, onToast, onObservationReady, readObservation } = p
   const fixed = useFixedSpectrumView()
   const emptyMenu = useContextMenu<null>()
-  const [sample, setSample] = useState(0), [ccd, setCcd] = useState(0)
+  const [sample, setSample] = useState(() => run?.samples.find(item => item.acquisition_sample_id === p.initialSampleId)?.position ?? 0), [ccd, setCcd] = useState(0)
   const [turnIndex, setTurnIndex] = useState<number | undefined>()
   const [lineId, setLineId] = useState<string | null>(null), [wave, setWave] = useState('')
   const [data, setData] = useState<AnalysisSpectrum | null>(null)
@@ -148,6 +152,11 @@ export function AnalysisDesk(p: Props) {
     p.onRequestSampleNames()
     setDialog('names')
   }
+  const management = useSampleManagement(run?.samples.map(item => ({
+    id: item.acquisition_sample_id, name: analysisSampleLabel(run, item.position)
+  })) ?? [], active?.acquisition_sample_id ?? null,
+    !run || sampleNavigationLocked || measuring || p.switchingRun || p.reviewOpen || !!dialog,
+    p.onManageSamples, onToast, run?.id, async () => (await api.analysisOptions(token)).samples)
   const namesDisabled = !run || !p.canExecute || p.busy || measuring
   useEffect(() => {
     let live = true
@@ -360,6 +369,7 @@ export function AnalysisDesk(p: Props) {
     finally { setCalibrating(false) }
   }
   const lines = data?.lines ?? []
+  const lineChoices = displayLines(lines)
   const chooseLine = (line: AnalysisSpectrum['lines'][number], position = viewLinePosition(line)) => {
     setLineId(line.id); setWave(''); setFocus(position); setFocusRevision(value => value + 1)
   }
@@ -446,7 +456,7 @@ export function AnalysisDesk(p: Props) {
         run: () => adjustPeak(checkpoint.automatic_position) },
     ]]
     const measuredIds = [...new Set([...Object.keys(measuredPositions), ...Object.keys(manualPositions)])]
-    return spectralLineMenuGroups(navigationLocked ? [line] : lines, line, chooseLine,
+    return spectralLineMenuGroups(navigationLocked ? [line] : lineChoices, line, chooseLine,
       { label: '优先显示', checked: priority, run: () => setPriority(value => !value) }, [
         { label: '移向短波', disabled: !canMoveLine || shiftedPoint(line, -1) === null, run: () => moveLine(line, -1) },
         { label: '移向长波', disabled: !canMoveLine || shiftedPoint(line, 1) === null, run: () => moveLine(line, 1) },
@@ -508,9 +518,10 @@ export function AnalysisDesk(p: Props) {
     <div ref={shortcuts} className="legacy-view-top analysis-desk-top" role="toolbar" aria-label="样品分析工具">
       <div className="spectroscopy-line-bar" aria-label="谱线与曝光区间">
         <label><span>选择谱线:</span><select ref={lineSelector} aria-label="选择分析谱线" value={lineId ?? ''} disabled={!data?.lines.length || navigationLocked} onChange={event => { setLineId(event.target.value || null); setWave('') }}>
-          <option value="" />{data?.lines.map(line => <option key={line.id} value={line.id}>
+          {lineChoices.map(line => <option key={line.id} value={line.id}>
             {`${line.element} ${line.wavelength_nm.toFixed(4)}${line.exposure_interval ? ' ' + intervalLabel(line.exposure_interval) : ''}`}
           </option>)}
+          <option value="" aria-label="取消选择" />
         </select></label>
         <label><span>定位谱线:</span><input aria-label="定位分析谱线" value={wave} disabled={!points.length || navigationLocked} onChange={event => setWave(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); locate() } }} /></label>
         {observation.count > 0 && <AnalysisExposureControls key={`${sample}:${bandPosition}:${lineId}:${refresh}`}
@@ -539,7 +550,7 @@ export function AnalysisDesk(p: Props) {
     {measurementStatus && <div className="analysis-measurement-status" role="status">{measurementStatus}</div>}
     <div className={`legacy-view-body analysis-desk-body${p.railCollapsed ? ' left-hidden' : ''}`}>
       {!p.railCollapsed && <aside className="legacy-view-rail analysis-sample-rail">
-        <header><h2>{source?.storage_mode === 'full_interval' ? '全时样品' : '均值样品'}</h2><button aria-label="隐藏样品列表" onClick={p.onHideRail}>×</button></header>
+        <header><h2>{source?.storage_mode === 'full_interval' ? '全时样品' : '均值样品'}</h2>{management.button}<button aria-label="隐藏样品列表" onClick={p.onHideRail}>×</button></header>
         <div className="legacy-record-toolbar" role="toolbar" aria-label="分析样品列表操作">
           <SpectroscopyToolButton icon="sample-list-input" label="录入列表样品编号" disabled={namesDisabled} onClick={inputNames} />
           <SpectroscopyToolButton icon="sample-list-clear" label="清除样品编号" disabled={namesDisabled || !run?.samples.some(item => item.sample_name)}
@@ -551,7 +562,7 @@ export function AnalysisDesk(p: Props) {
           <tbody>{run?.samples.map(item => {
             const label = analysisSampleLabel(run, item.position)
             const role = resolveSampleSemanticRole({ name: item.sample_name, methodStandardNames, ...roleEvidenceFor(item.acquisition_sample_id) })
-            return <tr key={item.id} aria-selected={sample === item.position} data-sample-role={role} onClick={() => chooseSample(item.position)}>
+            return <tr key={item.id} {...management.rowProps(item.acquisition_sample_id)} aria-selected={sample === item.position} data-sample-role={role} onClick={() => chooseSample(item.position)}>
               <td className="row-indicator">{sample === item.position && <RowSelectionArrow />}</td><td>{item.position + 1}</td>
               <td><button disabled={sampleNavigationLocked}
                 title={role === 'neutral' ? label : `${label} · ${sampleRoleLabels[role]}`}>
@@ -573,7 +584,8 @@ export function AnalysisDesk(p: Props) {
           legacyTitle={`记录号：[${sample + 1}]  样品编号：[${analysisSampleLabel(run, sample)}]  ${bandLabel}${observation.interval ? `  临时曝光：[${observation.interval.join('-')}]` : ''}`}
           points={points} pointOrigin={1} ccdIndex={ccd} wavelengths={wavelengths} label={`分析样品 ${active?.sample_name ?? ''} CCD ${ccd + 1}`}
           focusPoint={focus} focusRevision={focusRevision} markers={markers} onPick={setPicked} onPrint={range => void print(range)}
-          context={{ fixed, scope: `${run?.id}:${turnIndex}:${ccd}`, extras: () => extras, lineMenu, pointDetails }}
+          context={{ fixed, scope: `${run?.id}:${turnIndex}:${ccd}`, extras: () => extras, lineMenu, pointDetails,
+            record: `${run?.id}:${sample}`, followingLine: Boolean(lineId) }}
           printDisabledReason={!p.canPrint ? '需要分析打印权限' : printing || observation.busy ? '正在准备谱图' : undefined}
           physicalScale={task ? { pointWidthUm: task.layout.point_width_um, screenWidthMm: task.profile.screen_width_mm, screenResolutionPx: task.profile.screen_resolution_px } : undefined}
           ccdNavigation={{ current: bandPosition, indices: navigationLocked ? [bandPosition] : data?.bands.map((_, index) => index) ?? [],

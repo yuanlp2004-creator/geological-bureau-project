@@ -19,7 +19,7 @@ function sameRecoveryAccount(before: AuthUser, after: AuthUser) {
 }
 
 function App() {
-  const [mode, setMode] = useState<'loading' | 'startup-error' | 'bootstrap' | 'login' | 'authenticated'>('loading')
+  const [mode, setMode] = useState<'loading' | 'waiting-data' | 'startup-error' | 'bootstrap' | 'login' | 'authenticated'>('loading')
   const [token, setToken] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [authError, setAuthError] = useState<Error | string | null>(null)
@@ -83,7 +83,9 @@ function App() {
       showAuthScreen('login')
     } catch {
       if (signal.aborted) return
-      setMode('startup-error')
+      // Copying and checking a large database can outlast the initial health probe.
+      const runtime = await desktopRuntimeStatus().catch(() => null)
+      if (!signal.aborted) setMode(runtime?.status === 'starting' ? 'waiting-data' : 'startup-error')
     } finally {
       if (authAttempt.current === controller) {
         authAttempt.current = null
@@ -96,6 +98,10 @@ function App() {
     void startAuth()
     return () => authAttempt.current?.abort()
   }, [startAuth])
+
+  useEffect(() => {
+    if (mode === 'waiting-data' && backendStatus === 'running') void startAuth()
+  }, [backendStatus, mode, startAuth])
 
   useEffect(() => {
     if (!window.__TAURI__?.core?.invoke) return
@@ -226,7 +232,8 @@ function App() {
         <WorkspaceApp key={`${user.id}:${workspaceRevision}`} token={token} user={user}
           onCurrentMethodObserved={rememberMethod} onLogout={handleLogout} />
       </div>}
-    {(mode === 'loading' || recovering) && <StartupScreen recovering={recovering && connectedGeneration.current !== null} />}
+    {(mode === 'loading' || mode === 'waiting-data' || recovering) &&
+      <StartupScreen recovering={recovering && connectedGeneration.current !== null} waitingData={mode === 'waiting-data'} />}
     {!recovering && mode === 'startup-error' && <ErrorPage title="本机服务启动失败" onRetry={retryConnection} />}
     {!recovering && mode === 'bootstrap' && <AuthForm mode="bootstrap" error={authError} onSubmit={handleBootstrap} />}
     {!recovering && mode === 'login' && <AuthForm mode="login" error={authError} onSubmit={handleLogin}

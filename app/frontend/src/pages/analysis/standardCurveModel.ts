@@ -55,7 +55,7 @@ export const formatCurveNumber = (value: number | null | undefined, digits: numb
 
 export function sampleValueText(value: number | null, digits: number, range: AnalysisValueRange, unit?: string) {
   if (!finiteNumber(value)) return range.range_label || '—'
-  const number = range.range_label && Math.abs(value) >= 1e15 ? value.toExponential(5) : formatAnalysisValue(value, digits)
+  const number = formatAnalysisValue(value, digits)
   const text = unit ? `${number} ${unit}` : number
   if (!range.range_label) return text
   return `${range.range_label}（${range.range_limited ? '兼容值' : '估计值'} ${text}）`

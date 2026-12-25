@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
-from ..legacy_migration import LegacyMigrationError, LegacyMigrationService
+from ..legacy_migration import LegacyMigrationError, LegacyMigrationService, file_family
 from .parsing import SpectrumParser
 from .queries import SpectrumSources
 from .reader import SpectrumAccessReader
@@ -142,6 +142,8 @@ class SpectrumMigrationService:
     def _source_snapshot(path: Path) -> dict[str, Any]:
         try:
             stat = path.stat()
+            if file_family(path) == "work":
+                raise LegacyMigrationError("spectrum_work_file", "新版谱图文件无需迁移，请在谱图查看或对应业务页面打开")
             with path.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256")
         except OSError as exc:

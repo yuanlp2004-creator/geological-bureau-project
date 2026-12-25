@@ -202,10 +202,24 @@ def test_manual_point_and_internal_standard_must_pass_their_own_thresholds(tmp_p
     assert group['members'][0]['invalid_peak'] and group['members'][0]['invalid_internal_standard']
 
 
-@pytest.mark.parametrize('slope', [False, True])
-def test_repeated_f6_cannot_walk_across_an_empty_window_to_another_peak(tmp_path, slope):
+@pytest.mark.parametrize('slope, expected', [(False, 898), (True, 906)])
+def test_f6_takes_first_window_maximum_even_on_a_plateau_or_slope(tmp_path, slope, expected):
     def setup(payload, geometry, values):
         values[880:1021] = list(range(100, 241)) if slope else [10] * 141
+        values[894] = 580  # outside this click's window
+
+    runtime, sample = _spectrum(tmp_path, setup)
+    service = runtime.analysis_service()
+    run = service.create_run({'acquisition_sample_ids': [sample]})
+    preview = service.calibration_preview(run['id'], 0, measurement_passes=64, search_points={REF: 502, CU: 902})
+    copper = next(row for row in preview['positions'] if row['line_id'] == CU)
+    assert copper['found'] and copper['measured_point'] == expected
+    assert copper['offset_points'] == expected - 902 and not preview['measurement_ready']
+
+
+def test_repeated_f6_cannot_walk_across_a_zero_window_to_another_peak(tmp_path):
+    def setup(payload, geometry, values):
+        values[880:1021] = [0] * 141
         values[893:896] = [150, 580, 150]
 
     runtime, sample = _spectrum(tmp_path, setup)
@@ -224,6 +238,26 @@ def test_repeated_f6_cannot_walk_across_an_empty_window_to_another_peak(tmp_path
     assert missing.value.code == 'analysis_measurement_peak_missing'
     manual = service.calibration_preview(run['id'], 0, measurement_passes=1, search_points={CU: 895, REF: 502})
     assert next(row for row in manual['positions'] if row['line_id'] == CU)['measured_point'] == 894
+
+
+@pytest.mark.parametrize('peaks, expected', [([510], 510), ([490, 510], 490), ([], None)])
+def test_f5_and_f6_include_both_edges_and_keep_first_positive_maximum(tmp_path, peaks, expected):
+    def setup(payload, geometry, values):
+        payload['conditions']['calculation_profile'] = 'legacy_2_0_2'
+        values[490:511] = [0] * 21
+        for index in peaks:
+            values[index] = 25
+
+    runtime, sample = _spectrum(tmp_path, setup)
+    service = runtime.analysis_service()
+    rid = service.create_run({'acquisition_sample_ids': [sample]})['id']
+    f5 = service.calibration_preview(rid, 0, scope='reference', measurement_passes=1, search_points={REF: 500})
+    row, = f5['positions']
+    assert row['measured_point'] == (expected if expected is not None else 500)
+    assert row['found'] == f5['measurement_ready'] == (expected is not None)
+    f6 = service.calibration_preview(rid, 0, measurement_passes=1, search_points={REF: 500})
+    ref = next(line for line in f6['positions'] if line['line_id'] == REF)
+    assert (ref['found'], ref['measured_point']) == (row['found'], row['measured_point'])
 
 
 def test_saved_reference_offset_is_applied_once_before_f5_and_f6(tmp_path):

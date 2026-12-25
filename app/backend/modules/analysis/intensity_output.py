@@ -15,23 +15,33 @@ _POINT_SOURCES = {
     "saved_capture": "摄谱保存", "automatic": "自动寻峰",
 }
 
+MAX_ANALYSIS_BYTES = 64 * 1024 * 1024
 
-def intensity_output(service,run_id: int,options: dict,actor: int) -> dict:
-    with service.database.read() as db:
-        run,payload,lines=service.repository._context(db,run_id)
-        if run['status']!='completed':raise AnalysisError('analysis_intensity_incomplete','分析完成后才能输出强度表',status_code=409)
-        samples = db.execute(
-            "SELECT a.position, a.sample_name, a.acquisition_sample_id, s.task_id, s.repeat_index "
-            f"FROM analysis_run_samples a JOIN {SampleQueries.REPEATS_SQL} s ON s.id=a.acquisition_sample_id "
-            "WHERE a.run_id=? ORDER BY a.position", (run_id,),
-        ).fetchall()
-        frozen = json.loads(run["input_snapshot_json"])
-        results=[dict(row) for row in db.execute('SELECT * FROM analysis_line_results WHERE run_id=? ORDER BY sample_position,line_position',(run_id,))]
-        preview = None
-        if samples and options.get('save_positions'):
-            preview = completed_calibration(service, db, run, payload, lines, samples[-1]['position'])
-            if not preview['save_allowed']:
-                raise AnalysisError('analysis_calibration_peak_missing', '存在无效定位，不能保存校正波长')
+
+def check_analysis_size(size: int) -> None:
+    if size > MAX_ANALYSIS_BYTES:
+        raise AnalysisError("analysis_file_size", "分析文件超过 64 MiB 限制，请分批处理", status_code=413)
+
+
+def snapshot_bytes(snapshot: dict, *, for_file: bool = True) -> bytes:
+    try:
+        content = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+        raise AnalysisError("analysis_file_invalid", "分析数据格式错误或含无效数值", status_code=422) from exc
+    if for_file:
+        check_analysis_size(len(content))
+    return content
+
+
+def intensity_snapshot(db, run_id, run, payload, lines):
+    if run['status']!='completed':raise AnalysisError('analysis_intensity_incomplete','分析完成后才能输出强度表',status_code=409)
+    samples = db.execute(
+        "SELECT a.position, a.sample_name, a.acquisition_sample_id, s.task_id, s.repeat_index "
+        f"FROM analysis_run_samples a JOIN {SampleQueries.REPEATS_SQL} s ON s.id=a.acquisition_sample_id "
+        "WHERE a.run_id=? ORDER BY a.position", (run_id,),
+    ).fetchall()
+    frozen = json.loads(run["input_snapshot_json"])
+    results=[dict(row) for row in db.execute('SELECT * FROM analysis_line_results WHERE run_id=? ORDER BY sample_position,line_position',(run_id,))]
     columns=[line for line in lines if line['line_type']!='baseline']
     by_line = {(item["sample_position"], str(item["line_id"])): item for item in results}
     if not samples or not columns or any((sample["position"], str(line["id"])) not in by_line for sample in samples for line in columns):
@@ -69,7 +79,21 @@ def intensity_output(service,run_id: int,options: dict,actor: int) -> dict:
     snapshot={'format':'geospectrum-intensity-v1','run_id':run_id,'method_version_id':run['method_version_id'],
               'calculation_profile':run['calculation_profile'],'table':table,'sample_sources':sources,
               'line_results':results,'method':payload,'input_snapshot_sha256':run['input_sha256']}
-    content=json.dumps(snapshot,ensure_ascii=False,sort_keys=True,default=str).encode('utf-8')
+    return snapshot
+
+
+def intensity_output(service,run_id: int,options: dict,actor: int) -> dict:
+    with service.database.read() as db:
+        run,payload,lines=service.repository._context(db,run_id)
+        snapshot = intensity_snapshot(db, run_id, run, payload, lines)
+        table = snapshot["table"]
+        samples = snapshot["sample_sources"]
+        preview = None
+        if samples and options.get('save_positions'):
+            preview = completed_calibration(service, db, run, payload, lines, samples[-1]['sample_position'])
+            if not preview['save_allowed']:
+                raise AnalysisError('analysis_calibration_peak_missing', '存在无效定位，不能保存校正波长')
+    content = snapshot_bytes(snapshot, for_file=bool(options.get("save_intensity")))
     digest=hashlib.sha256(content).hexdigest(); files=[]
     fmt = options.get('export_format')
     if fmt not in {None, 'excel', 'pdf'}:
@@ -84,7 +108,7 @@ def intensity_output(service,run_id: int,options: dict,actor: int) -> dict:
         pdf = table_pdf(table, '分析强度表', printing, f"分析批次 #{run_id}")
         if fmt == 'pdf':
             files.append({'filename':f'analysis-{run_id}-intensity.pdf','content_base64':base64.b64encode(pdf).decode(),'media_type':'application/pdf'})
-    if options.get('save_intensity'):files.append({'filename':f'analysis-{run_id}-intensity.json','content_base64':base64.b64encode(content).decode(),'media_type':'application/json'})
+    if options.get('save_intensity'):files.append({'filename':f'analysis-{run_id}-intensity.pdt','content_base64':base64.b64encode(content).decode(),'media_type':'application/json'})
     if options.get('print_to_text'):
         stream=io.StringIO(newline='');csv.writer(stream,delimiter='\t',lineterminator='\r\n').writerows(table)
         files.append({'filename':f'analysis-{run_id}-intensity.txt','content_base64':base64.b64encode(('\ufeff'+stream.getvalue()).encode('utf-8')).decode(),'media_type':'text/plain'})

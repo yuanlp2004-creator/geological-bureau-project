@@ -66,14 +66,20 @@ class PostProcessingService:
     def recalculation_options(self, limit: int = 300, *, page: str = 'all', before_result: int | None = None,
                               before_sample: int | None = None, before_curve: int | None = None,
                               focus_result: int | None = None, method_version_id: int | None = None,
-                              calculation_profile: str | None = None) -> dict[str, Any]:
+                              calculation_profile: str | None = None, focus_run: int | None = None) -> dict[str, Any]:
         limit = max(1, min(int(limit), 500))
         curves = self.recalculation.analysis.recalculation_curves(
             limit + 1, method_version_id=method_version_id, before_id=before_curve,
             calculation_profile=calculation_profile,
         ) if page in {'all', 'curves'} else []
+        focus = None
+        if focus_run is not None:
+            try:
+                focus = self.recalculation.analysis.recalculation_focus(focus_run)
+            except AnalysisError as exc:
+                raise PostProcessingError(exc.code, exc.message, status_code=exc.status_code, details=exc.details) from exc
         return self.repository.recalculation_options(limit, curves, page=page, before_result=before_result,
-                                                     before_sample=before_sample, focus_result=focus_result)
+                                                     before_sample=before_sample, focus_result=focus_result, focus=focus)
 
     def recalculation_curve(self, snapshot_id: int, draft: dict[str, Any] | None = None) -> dict[str, Any]:
         try:

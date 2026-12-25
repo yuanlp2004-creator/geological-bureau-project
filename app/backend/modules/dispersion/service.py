@@ -2,6 +2,7 @@ from __future__ import annotations
 from contextlib import ExitStack, nullcontext
 from functools import partial
 import json
+import logging
 import sqlite3
 import threading
 from typing import Any
@@ -37,7 +38,7 @@ class DispersionService:
         return open_records(self, identifiers, actor_user_id)
 
     def __init__(self, database: Database, *, exit_gate=None, on_frame_saved=None, on_serial_notice=None,
-                 ownership=None, handoff=None):
+                 ownership=None, handoff=None, on_work_file=None):
         self.database = database
         self._locks: dict[int, threading.Lock] = {}
         self._locks_guard = threading.Lock()
@@ -48,6 +49,7 @@ class DispersionService:
         self.drafts = DispersionDrafts(self.repository, self.calibrations)
         self._exit_gate = exit_gate
         self._on_frame_saved = on_frame_saved
+        self._on_work_file = on_work_file
         self._on_serial_notice = on_serial_notice
         self._sequence = CaptureSequence(DispersionError, exit_gate)
         self._hardware = CaptureDevice("dispersion", ("dispersion",), self._adapters, self._locks,
@@ -218,7 +220,7 @@ class DispersionService:
                 args = {'sample': condition.get('sample') or '280-288.acq', 'seed': int(condition.get('seed') or 0),
                         'fault_frame': None, 'correlation_id': correlation_id}
                 task = context.task
-                args["library"] = (self.database.path.parent, ReplayRequest(
+                args["library"] = (self.database.installation_dir, ReplayRequest(
                     "dispersion", condition.get("band_name") or task["name"],
                     pre=task["pre_excitation_seconds"], burn=task["sampling_period_seconds"],
                     dark=task["sampling_period_seconds"], burn_count=task["frame_count"],
@@ -322,9 +324,7 @@ class DispersionService:
                 self.repository._audit(db, actor_user_id, "dispersion.frame.capture", task_id, {"phase": "burn", "frame_index": 0})
             if self._on_frame_saved is not None:
                 self._on_frame_saved(task_id, "burn", 0, stored.details)
-            if new_state == "completed":
-                self._close_adapter(task_id)
-            return self.repository._task_dict(task_id)
+            return self._after_frame(task_id, new_state, actor_user_id)
         if status not in {DispersionState.PRE_EXCITATION.value, DispersionState.BURN.value, DispersionState.DARK.value}:
             raise DispersionError(
                 "dispersion_task_not_running", "当前任务未处于可采集状态", details={"status": status}, status_code=409
@@ -404,9 +404,19 @@ class DispersionService:
             )
         if self._on_frame_saved is not None:
             self._on_frame_saved(task_id, phase, phase_index, event.details)
+        return self._after_frame(task_id, new_state, actor_user_id)
+
+    def _after_frame(self, task_id, new_state, actor):
         if new_state == "completed":
             self._close_adapter(task_id)
-        return self.repository._task_dict(task_id)
+        task = self.repository._task_dict(task_id)
+        if new_state == 'completed' and self._on_work_file and not task['condition'].get('preheat'):
+            try:
+                self._on_work_file('dispersion', task_id, actor, task['name'])
+            except Exception:
+                # The frame transaction is committed. Never repeat an excitation on a disk error.
+                logging.getLogger(__name__).exception('色散任务 %s 已入库，保存工作文件失败', task_id)
+        return task
 
     @_task_command
     def step_task(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:

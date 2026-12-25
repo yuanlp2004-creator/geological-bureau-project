@@ -219,7 +219,7 @@ def prepare_motor_turn(database: Database, profile, angles, *, preflight=True) -
     if missing:
         raise DeviceError("motor_angle_not_calibrated", "本次方法存在未标定的电机转角", details={"angles": missing}, status_code=409)
     try:
-        key = (database.path.parent / "motor-api.key").read_text(encoding="utf-8").strip()
+        key = (database.installation_dir / "motor-api.key").read_text(encoding="utf-8").strip()
         if len(key) < 32 or not key.isascii() or any(char.isspace() for char in key):
             raise ValueError("invalid local key")
     except (ValueError, OSError) as exc:

@@ -43,11 +43,10 @@ function preferences(key: string) {
     const savedHeight = Number.isFinite(value.expandedHeight) ? value.expandedHeight
       : Number.isFinite(value.height) && value.height > 184 ? value.height : defaultHeight
     return {
-      legacyCollapsed: value.layoutVersion !== 2 || value.collapsed !== false,
       height: limitHeight(savedHeight),
       level: (['detailed', 'default', 'brief'].includes(value.level) ? value.level : 'default') as Level
     }
-  } catch { return { legacyCollapsed: true, height: defaultHeight, level: 'default' as Level } }
+  } catch { return { height: defaultHeight, level: 'default' as Level } }
 }
 
 function RuntimeDeviceStatus() {
@@ -104,9 +103,8 @@ export function MessagePanel({ userId, health, canReadDevices, onHeightChange, e
   const rows = useMemo(() => matching.filter(event => channelOf(event) === channel).sort((a, b) => a.id - b.id), [matching, channel])
 
   useEffect(() => {
-    // Preserve the old expansion preference for accounts still reading it on startup.
-    try { localStorage.setItem(storageKey, JSON.stringify({ layoutVersion: 2, collapsed: initial.legacyCollapsed, expandedHeight: preferredHeight, level })) } catch { /* Storage may be unavailable. */ }
-  }, [storageKey, initial.legacyCollapsed, preferredHeight, level])
+    try { localStorage.setItem(storageKey, JSON.stringify({ layoutVersion: 2, expandedHeight: preferredHeight, level })) } catch { /* Storage may be unavailable. */ }
+  }, [storageKey, preferredHeight, level])
   useEffect(() => {
     if (expanded && events === runtimeEventsStore.getSnapshot()) shellLayoutStore.markEventsSeen(userId, maxEventId)
   }, [expanded, events, maxEventId, userId])

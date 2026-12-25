@@ -84,3 +84,19 @@ test('method and profile changes clear incompatible curves without losing source
     ...initialSelection, methodVersionId: 1, selectedSources: ['result:42']
   })
 })
+
+test('work-file intensity follows the original subset order and curves, and clears on incompatible input', () => {
+  const sources = ['sample:3', 'sample:2']
+  const intensityFile = { runId: 42, sources }
+  const opened = { ...state, selectedSources: sources, intensityFile }
+  const subset = changeSelection(opened, { type: 'sources', ids: ['sample:3'], invert: true })
+  assert.deepEqual(subset.selectedSources, ['sample:2'])
+  assert.equal(subset.intensityFile, intensityFile)
+  assert.deepEqual(changeSelection(subset, { type: 'sources', ids: ['sample:3'], invert: false }), opened)
+  assert.equal(changeSelection(opened, { type: 'curve', curve: available[0], available }).intensityFile, intensityFile)
+  for (const action of [
+    { type: 'sources', ids: ['sample:4'], invert: false },
+    { type: 'method', id: 2 }, { type: 'profile', profile: 'modern_v1' },
+    { type: 'opened', ids: ['result:1'] },
+  ]) assert.equal(changeSelection(opened, action).intensityFile, undefined)
+})

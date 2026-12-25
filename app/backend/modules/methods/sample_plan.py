@@ -9,7 +9,8 @@ def _monitor_line(line, position):
     return {'line_id': str(line['id']), 'line_type': line['line_type'],
             'ccd_index': position.ccd_index, 'point_index': position.point, 'pixel_index': position.point,
             'wavelength_nm': line.get('actual_wavelength_nm') or line['wavelength_nm'],
-            'search_radius_points': 64, 'search_window_source': 'monitoring_default'}
+            'scan_width_points': line.get('scan_width_points'),
+            'search_radius_points': 64, 'search_window_source': 'method_scan_with_drift_fallback'}
 
 
 def monitoring_spec(lines):

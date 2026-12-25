@@ -109,14 +109,15 @@ def test_legacy_gaussian_failure_and_background_switch():
 def test_legacy_curve_bounds_smoothing_and_degenerate_fallback():
     x = [10, 20, 30, 40]
     linear = fit_curve(x, [1, 2, 3, 4], 'linear', calculation_profile='legacy_2_0_2')
-    assert evaluate_curve(linear, 100) == 4
+    assert evaluate_curve(linear, 100) == pytest.approx(10)
     assert evaluate_curve(linear, 1) == pytest.approx(.1)
     quadratic = fit_curve(x, [1, 4, 9, 16], 'quadratic', calculation_profile='legacy_2_0_2')
-    assert evaluate_curve(quadratic, 1) == pytest.approx(1 / 3, rel=1e-7)
-    assert evaluate_curve(quadratic, 100) == 16
+    # The low-end extension still follows the first two standards, without the old floor.
+    assert evaluate_curve(quadratic, 1) == pytest.approx(-1.7)
+    assert evaluate_curve(quadratic, 100) == pytest.approx(100)
     logarithmic = fit_curve(x, [1, 2, 3, 4], 'cubic', 'logarithmic', calculation_profile='legacy_2_0_2')
     assert logarithmic['source_point_count'] == 4 and len(logarithmic['x']) == 16 and logarithmic['smoothed']
-    assert evaluate_curve(logarithmic, 1) == pytest.approx(math.exp(-1.10), rel=1e-7)
+    assert evaluate_curve(logarithmic, 1) == pytest.approx(.1, rel=2e-4)
     assert evaluate_curve(logarithmic, 25) == pytest.approx(2.5, rel=2e-4)
     repeated = fit_curve([1, 1, 2, 2], [1, 2, 3, 4], 'cubic', calculation_profile='legacy_2_0_2')
     assert repeated['linear_fallback'] and evaluate_curve(repeated, 1.5) == pytest.approx(2.5)
@@ -285,7 +286,10 @@ def test_interval_defaults_cached_curve_report_and_daily_positions(tmp_path):
     analysis.publish_standard_curve(run['id'], line_id, curve['id'], 'golden')
     run = analysis.merge_results(run['id'], 'golden')
     report = runtime.reports_service().create({'analysis_run_ids': [run['id']]})
-    assert report['model']['rows'][0]['calculated_value'] == 4
+    report_row = report['model']['rows'][0]
+    assert report_row['calculated_value'] == pytest.approx(4.8)
+    assert report_row['range_status'] == 'above' and not report_row['range_limited']
+    assert '估计值' in report_row['display_value']
     before = methods_hash = method['published_version']['content_sha256']
     preview = analysis.calibration_preview(run['id'], 0)
     assert preview['save_allowed'] and len(preview['positions']) == 2

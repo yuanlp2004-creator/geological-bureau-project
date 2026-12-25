@@ -65,8 +65,9 @@ def _checkpoint_and_close(connection: sqlite3.Connection) -> None:
 class Database:
     """SQLite gateway with one process-wide write lock and idempotent migrations."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, installation_dir: Path | None = None):
         self.path = path
+        self.installation_dir = installation_dir or path.parent
         self._write_lock = threading.Lock()
 
     def connect(self) -> sqlite3.Connection:

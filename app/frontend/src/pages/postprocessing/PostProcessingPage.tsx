@@ -3,7 +3,7 @@ import { Database, RefreshCw } from 'lucide-react'
 import { api, type PostProcessingRun } from '../../api'
 import { SectionHeading } from '../../components/SectionHeading'
 import { PageFileActions } from '../../components/PageFileActions'
-import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { OpenLegacyFile, type LegacyOpened, type OpenedOutput } from '../../components/OpenLegacyFile'
 import { ConfirmationContext } from '../../components/ActionConfirmation'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 import { useWorkbenchVisit, type WorkbenchIdentity } from '../../stores/workbenchStore'
@@ -45,7 +45,7 @@ export function PostProcessingPage({
 }: Props) {
   const visit = useWorkbenchVisit('postprocessing', { userId, permissionsKey, methodVersionId: scopedMethodVersionId }, token)
   const [selection, change] = useReducer(changeSelection, initialSelection)
-  const { methodVersionId, profile, selectedSources, selectedCurves } = selection
+  const { methodVersionId, profile, selectedSources, selectedCurves, intensityFile } = selection
   const [sourceQuery, setSourceQuery] = useState('')
   const [viewedId, setViewedId] = useState<number>()
   const [confirmedSelection, setConfirmedSelection] = useState<string>()
@@ -70,7 +70,7 @@ export function PostProcessingPage({
     }
     const { methodVersionId, profile, selectedSources, selectedCurves, sourceQuery, viewedCurveId,
       format, filename, setupOpen } = saved
-    change({ type: 'restore', selection: { methodVersionId, profile, selectedSources, selectedCurves } })
+    change({ type: 'restore', selection: { methodVersionId, profile, selectedSources, selectedCurves, intensityFile: saved.intensityFile } })
     setSourceQuery(sourceQuery)
     setViewedId(viewedCurveId)
     setTarget(current => ({ ...current, format, filename }))
@@ -121,10 +121,10 @@ export function PostProcessingPage({
   }, [active, dirty, registerDirtyGuard])
   useLayoutEffect(() => {
     if (active && ready) visit.save({
-      methodVersionId, profile, selectedSources, sourceQuery, selectedCurves, viewedCurveId: curveId,
+      methodVersionId, profile, selectedSources, sourceQuery, selectedCurves, intensityFile, viewedCurveId: curveId,
       allowOlderMethod, format: target.format, filename: target.filename, setupOpen
     })
-  }, [active, ready, visit, methodVersionId, profile, selectedSources, sourceQuery, selectedCurves, curveId,
+  }, [active, ready, visit, methodVersionId, profile, selectedSources, sourceQuery, selectedCurves, intensityFile, curveId,
     allowOlderMethod, target, setupOpen])
 
   const pendingBatch = useRef<symbol | null>(null)
@@ -156,6 +156,7 @@ export function PostProcessingPage({
       const batch = await api.recalculatePostprocessing(token, {
         ...(allowOlderMethod ? { allow_older_method: true } : {}),
         source_record_ids: selectedSources,
+        ...(intensityFile && { intensity_run_id: intensityFile.runId }),
         method_version_id: methodVersionId,
         calculation_profile: profile,
         curve_snapshot_ids: selectedCurves,
@@ -180,24 +181,38 @@ export function PostProcessingPage({
   }
 
   const [recalculateActionsTarget, setRecalculateActionsTarget] = useState<HTMLDivElement | null>(null)
+  const openIntensity = async (result: LegacyOpened | OpenedOutput): Promise<void | false> => {
+    if (dirty && !await confirm?.({ title: '切换强度文件', message: '当前重算曲线有未提交的草稿，切换文件将放弃这些调整。', confirmLabel: '放弃并切换' })) return false
+    const work = 'source_record_ids' in result
+    const catalog = await refresh(work ? undefined : result.record_ids[0], false, work ? result.run_id : undefined)
+    if (!catalog) return false
+    const next = work ? {
+      intensityFile: { runId: result.run_id, sources: result.source_record_ids },
+      methodVersionId: result.method_version_id, profile: result.calculation_profile,
+      selectedSources: result.source_record_ids, selectedCurves: result.curve_snapshot_ids,
+    } : changeSelection(initialSelection, { type: 'opened', ids: result.record_ids.map(id => `result:${id}`) })
+    if (work && (!next.selectedSources.length || unloadedChoices(catalog, next).sources.length)) {
+      throw new Error('未找到强度文件对应的全部样品，无法切换重算批次')
+    }
+    const opened = selectPdt(catalog, next, true)
+    if (work && opened.selectedCurves.length !== next.selectedCurves.length) {
+      throw new Error('强度文件对应的曲线版本不可用，请核对批次')
+    }
+    clearDrafts()
+    setLastBatch(undefined)
+    change({ type: 'restore', selection: opened })
+    if (pdtStatus(catalog, opened).issue || !opened.selectedCurves.length) setSetupOpen(true)
+    setViewedId(undefined)
+    setConfirmedSelection(undefined)
+    recalculateFeedback.clear()
+    setSourceQuery('')
+  }
   const refreshActions = <PageFileActions target={view === 'recalculate' ? recalculateActionsTarget : actionsTarget} hidden={!active}>
-    <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="recalculate" label="打开强度文件" disabled={busy || !ready} onOpened={async result => {
-      if (dirty && !await confirm?.({ title: '切换强度文件', message: '当前重算曲线有未提交的草稿，切换文件将放弃这些调整。', confirmLabel: '放弃并切换' })) return
-      const catalog = await refresh(result.record_ids[0])
-      if (!catalog) return
-      clearDrafts()
-      const next = changeSelection(initialSelection, { type: 'opened', ids: result.record_ids.map(id => `result:${id}`) })
-      const opened = selectPdt(catalog, next, true)
-      change({ type: 'restore', selection: opened })
-      if (pdtStatus(catalog, opened).issue || !opened.selectedCurves.length) setSetupOpen(true)
-      setViewedId(undefined)
-      setConfirmedSelection(undefined)
-      recalculateFeedback.clear()
-      setSourceQuery('')
-    }}/>
+    <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="recalculate" label="打开强度文件"
+      disabled={busy || !ready} onOpened={async result => { await openIntensity(result) }} onOutput={openIntensity} />
 
     <span className="postprocessing-count-pill"><Database size={14}/>{options.sources.length} 条源记录</span>
-    <button className="secondary-button" disabled={busy} onClick={() => void refresh(focusResult)}><RefreshCw size={15}/>刷新数据</button>
+    <button className="secondary-button" disabled={busy} onClick={() => void refresh(focusResult, false, intensityFile?.runId)}><RefreshCw size={15}/>刷新数据</button>
   </PageFileActions>
   const executeButton = <button type="button" className="primary-button postprocessing-recalculate-button"
     disabled={!canExecute || !selectedSources.length || !selectedCurves.length || busy || draftPending
@@ -229,6 +244,9 @@ export function PostProcessingPage({
               onClick={() => setSetupOpen(true)}>重算设置 · {selectedSources.length} 源 / {selectedCurves.length} 曲线</button>}
             <div ref={setRecalculateActionsTarget} className="page-file-actions-slot" />
           </div>
+          {intensityFile && <div className="recalculation-pdt-info" role="status">
+            使用文件强度 · 分析批次 #{intensityFile.runId}
+          </div>}
           {!setupOpen && <FormFeedback feedback={recalculateFeedback} />}
           {view === 'recalculate' && ready && missingChoices && !setupOpen &&
             <div role="status">部分已选记录或曲线未加载，请在重算设置中加载更早的数据或取消对应选择。</div>}

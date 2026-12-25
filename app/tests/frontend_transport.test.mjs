@@ -28,6 +28,20 @@ function transport(fetch, { desktop = true, timeout = false, onTimer, runtime } 
   return exports
 }
 
+test('live API requests bypass WebView2 disk cache, including after a restart', async () => {
+  const calls = []
+  const { requestRaw } = transport(async (url, init) => {
+    calls.push([url, init.cache])
+    return { ok: true, status: 200 }
+  })
+  await requestRaw('/diagnostics')
+  await requestRaw('/messages', { cache: 'force-cache' })
+  assert.deepEqual(calls, [
+    ['http://localhost/diagnostics', 'no-store'],
+    ['http://localhost/messages', 'no-store'],
+  ])
+})
+
 test('a command whose response is lost is sent only once', async () => {
   let writes = 0
   const { requestRaw } = transport(async () => {

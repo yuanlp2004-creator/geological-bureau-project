@@ -1,10 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FolderOpen, X } from 'lucide-react'
 import { api, type CurrentMethodState, type MethodRecord } from '../../api'
-import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { OpenLegacyFile, type OpenedMethods } from '../../components/OpenLegacyFile'
 
 function isPublished(method: MethodRecord) {
   return Boolean(method.published_version && method.status !== 'deleted')
+}
+
+export function describeMethodFile(result: OpenedMethods) {
+  const created = result.created_count ?? 0
+  const note = result.warning || (created ? `已恢复 ${created} 个草稿，请核对后保存。` : '')
+  return `已读取 ${result.method_ids.length} 个方法。${note}`
 }
 
 export async function openPublishedMethod(token: string, id: number): Promise<CurrentMethodState> {
@@ -33,11 +39,13 @@ export function OpenMethodDialog({ token, methods, selectedId, busy, loading = f
   error: string | null
   onOpen: (id: number) => void
   onCancel: () => void
-  onImported: () => Promise<void>
+  onImported: (result?: OpenedMethods) => Promise<void>
   onBusyChange: (busy: boolean) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [choice, setChoice] = useState<number | null>(selectedId)
+  const [file, setFile] = useState<OpenedMethods>()
+  const imported = new Set(file?.method_ids)
   const selected = methods.find(method => method.id === choice)
     ?? methods.find(method => method.id === selectedId)
     ?? methods.find(isPublished)
@@ -61,17 +69,24 @@ export function OpenMethodDialog({ token, methods, selectedId, busy, loading = f
         <select autoFocus aria-label="选择要打开的方法" value={selected?.id ?? ''} disabled={busy || loading || !methods.length} onChange={event => setChoice(Number(event.target.value))}>
           {!selected && <option value="">{loading ? '正在读取方法列表…' : '暂无已发布方法'}</option>}
           {methods.map(method => <option key={method.id} value={method.id} disabled={!isPublished(method)}>
-            {method.name}{method.is_current ? ' · 当前运行' : ''}{!method.published_version ? ' · 尚未保存' : method.status === 'paused' ? ' · 打开时恢复使用' : ''}
+            {method.name}{imported.has(method.id) ? ' · 本次读取' : ''}{method.is_current ? ' · 当前运行' : ''}{!method.published_version ? ' · 尚未保存' : method.status === 'paused' ? ' · 打开时恢复使用' : ''}
           </option>)}
         </select>
       </label>
-      <p>确认后载入已保存的参数和谱线，并设为当前运行方法。</p>
+      {file && <p role="status">{describeMethodFile(file)}</p>}
+      {available ? <p>确认后载入已保存的参数和谱线，并设为当前运行方法。</p>
+        : selected && <p>此方法尚未保存。请先在“方法管理与参数”中核对并保存。</p>}
       {error && <p className="auth-error" role="alert">{error}</p>}
       <footer><button type="button" className="secondary-button" disabled={busy} onClick={onCancel}>取消</button>
         <button type="submit" className="primary-button" disabled={busy || loading || !available}><FolderOpen size={15} />{busy ? '正在打开…' : '打开所选方法'}</button></footer>
     </form>
     <div className="method-open-file"><OpenLegacyFile token={token} purpose="methods" label="打开方法文件" disabled={busy || loading} onBusyChange={onBusyChange}
-      onOpened={async result => { await onImported(); if (result.method_ids.length) setChoice(result.method_ids[0]) }} /></div>
+      onMethods={async result => {
+        await onImported(result)
+        setFile(result)
+        setChoice(result.method_ids[0])
+      }}
+      onOpened={async result => { await onImported(); setFile(undefined); if (result.method_ids.length) setChoice(result.method_ids[0]) }} /></div>
   </dialog>
 }
 

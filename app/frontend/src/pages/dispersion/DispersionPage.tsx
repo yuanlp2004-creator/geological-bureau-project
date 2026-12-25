@@ -190,7 +190,8 @@ export function DispersionPage({ token, canWrite, canExecute, canReadMethods = t
             />
 
   const fileActions = <PageFileActions target={actionsTarget}>
-        {view === 'curve' && <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="dispersion" label="打开色散文件" disabled={busy || Boolean(runningTask)} onOpened={async result => {
+        {view === 'curve' && <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="dispersion" label="打开色散文件" disabled={busy || Boolean(runningTask)}
+          onSpectral={async result => { await load(); await choose(result.task_id) }} onOpened={async result => {
         await load()
         if (result.task_ids?.[0]) await choose(result.task_ids[0])
       }}/>}

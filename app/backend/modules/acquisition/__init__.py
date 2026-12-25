@@ -8,3 +8,4 @@ from .service import AcquisitionService
 from .legacy_hardware import LegacyHardwareService
 from .observations import CaptureObservation
 from .preparation import evaporation_bands, evaporation_records, evaporation_sources
+from .work_files import open_evaporation, write_evaporation

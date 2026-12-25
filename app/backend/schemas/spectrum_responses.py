@@ -259,6 +259,17 @@ class SpectrumConcentrationPreview(OpenResponse):
     rows: list[SpectrumConcentrationRow]
 
 
+class CompletedSampleConcentrations(SpectrumConcentrationPreview):
+    record_id: str
+    sample_id: int
+    task_id: int
+    repeat_index: int
+    sample_name: str
+    method_version_id: int
+    calculation_profile: Literal["legacy_2_0_2", "modern_v1"]
+    status: Literal["available", "partial", "unavailable"]
+
+
 class SpectrumVisibleRange(OpenResponse):
     x_min: JsonNumber
     x_max: JsonNumber

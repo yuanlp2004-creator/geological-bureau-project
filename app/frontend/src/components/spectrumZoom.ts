@@ -12,6 +12,19 @@ export function spectrumZoomLevels(view: SpectrumViewRange, full: SpectrumViewRa
   }
 }
 
+export function lineMagnification(view: SpectrumViewRange, full: SpectrumViewRange) {
+  return { ...spectrumZoomLevels(view, full), bottom: (view.yMin - full.yMin) / (full.yMax - full.yMin) }
+}
+
+// CCDs and exposure intervals can have different signal ranges. Carry ratios,
+// never the absolute ADC limits or point coordinates of the previous band.
+export function lineViewport(full: SpectrumViewRange, zoom: ReturnType<typeof lineMagnification>, center: number) {
+  const half = (full.xMax - full.xMin) / zoom.x / 2
+  const height = full.yMax - full.yMin
+  const yMin = full.yMin + height * zoom.bottom
+  return limitSpectrumRange({ xMin: center - half, xMax: center + half, yMin, yMax: yMin + height / zoom.y }, full)
+}
+
 export function spectrumAxisZoomState(level = 1) {
   return { canEnlarge: level < MAX_SPECTRUM_ZOOM - 1e-6, canShrink: level > 1 + 1e-6 }
 }

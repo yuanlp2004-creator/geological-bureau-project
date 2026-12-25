@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
-from .legacy_migration import LegacyMigrationError
+from .legacy_migration import LegacyMigrationError, file_family
 
 SourceKind = Literal["methods", "spectra", "results"]
 MAX_ENTRIES = 10_000
@@ -85,7 +85,13 @@ def discover_sources(kind: SourceKind, root: str | None = None) -> dict[str, Any
         except OSError:
             warnings.append(f"无法完整读取目录：{directory}")
         if kind == "methods":
-            if "direct.mtd" in files:
+            method_file = files.get("direct.mtd")
+            try:
+                is_candidate = method_file is not None and file_family(method_file[0]) != "work"
+            except OSError:
+                warnings.append(f"无法读取文件头：{directory / 'DIRECT.MTD'}")
+                is_candidate = False
+            if is_candidate:
                 paths = {
                     key: str(files[name][0]) if name in files else ""
                     for key, name in (
@@ -112,6 +118,12 @@ def discover_sources(kind: SourceKind, root: str | None = None) -> dict[str, Any
         else:
             for path, info in sorted(files.values(), key=lambda item: item[0].name.casefold()):
                 if path.suffix.casefold() in suffixes[kind]:
+                    try:
+                        if file_family(path) == "work":
+                            continue
+                    except OSError:
+                        warnings.append(f"无法读取文件头：{path}")
+                        continue
                     candidates.append(
                         {
                             "path": str(path),

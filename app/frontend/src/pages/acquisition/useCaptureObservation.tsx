@@ -9,6 +9,7 @@ import type { SpectrumPlotMarker } from '../../components/SpectrumPlot'
 import { useButtonShortcuts } from '../../components/useButtonShortcuts'
 import { ccdLeftStep, stepToWavelength } from '../../components/wavelength'
 import { CaptureLineBar } from './CaptureLineBar'
+import { displayLines } from '../../components/spectrumLineOrder'
 import { bandSeries } from './captureWorkflow'
 
 type Interval = [number, number]
@@ -38,6 +39,7 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
   const [selection, setSelection] = useState({ methodKey: '', id: '', viewKey: '' })
   const [manual, setManual] = useState<{ key: string; ccd: number; point: number }>()
   const [focusRevision, setFocusRevision] = useState(0)
+  const [positionRevision, setPositionRevision] = useState(0)
   const [priorityLine, setPriorityLine] = useState(true)
   const [calibration, setCalibration] = useState<{ key: string; positions: Record<string, number> }>()
   const [calibrating, setCalibrating] = useState(false)
@@ -63,6 +65,8 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
 
   const loaded = active && canReadMethods && snapshot?.key === snapshotKey ? snapshot : undefined
   const methodLines = loaded?.data?.lines ?? []
+  const lineChoices = displayLines(methodLines)
+  const inherited = loaded?.data?.inherited_from_sample_id
   const selectedLine = methodLines.find(line => selection.methodKey === methodKey && line.id === selection.id)
   const lineId = selectedLine?.id ?? ''
   const savedPositions = loaded?.data?.saved_positions
@@ -255,9 +259,10 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
       const result = await api.saveAcquisitionPositions(token, taskId, turnIndex, savedRepeat, positions, savedPositions, request.signal)
       if (request.signal.aborted) return
       setSnapshot(current => current?.key === snapshotKey && current.data
-        ? { ...current, data: { ...current.data, saved_positions: result.positions } } : current)
+        ? { ...current, data: { ...current.data, saved_positions: result.positions, inherited_from_sample_id: undefined } } : current)
       setCalibration(undefined)
-      onToast('已保存此样品的谱线位置，后续新建分析将使用这些位置')
+      setPositionRevision(revision => revision + 1)
+      onToast('已保存谱线位置，同批次后续样品在相同方法版本和转角下会沿用')
     } catch (error) {
       if (!request.signal.aborted) onToast(error instanceof Error ? error.message : '保存谱线位置失败')
     } finally {
@@ -273,12 +278,14 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
     const corrected = positions?.[line.id]
     const point = corrected ?? line.point_index
     return [{ key: line.id, kind: 'located' as const, position: point + 1,
-      label: `${line.element} ${line.actual_wavelength_nm ?? line.wavelength_nm} nm · ${corrected === undefined ? '方法位置' : corrected === savedPositions?.[line.id] ? '样品保存位置' : '观察位置'} ${point + 1}`,
+      label: `${line.element} ${line.actual_wavelength_nm ?? line.wavelength_nm} nm · ${corrected === undefined ? '方法位置' : corrected !== savedPositions?.[line.id] ? '观察位置' : inherited ? '同批沿用位置' : '样品保存位置'} ${point + 1}`,
       select: canChoose ? () => choose(line.id) : undefined, selected: line.id === lineId }]
   })
 
   return {
     markers, focusRevision, chooseMarker: choose, reading, appliedBand, wavelengths,
+    followingLine: Boolean(selectedLine && selectedLine.ccd_index === ccd && selection.viewKey === viewKey),
+    positionRevision, inherited: Boolean(inherited && !changed),
     // The display subtracts the reference displacement. Spectrum outputs add a step offset.
     observationAxis: evaporation && wavelengths ? { wavelengths, offsetPoints: -referenceOffset } : undefined,
     focusPoint: manual?.key === viewKey && manual.ccd === ccd ? manual.point
@@ -287,7 +294,7 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
     lineMenu: (id: string) => {
       const line = methodLines.find(item => item.id === id)
       if (!canChoose || !line) return undefined
-      return spectralLineMenuGroups(methodLines, line, value => choose(value.id),
+      return spectralLineMenuGroups(lineChoices, line, value => choose(value.id),
         { label: '优先显示', checked: priorityLine, run: () => setPriorityLine(value => !value) }, [], [
           ...(samplePositions && canEditPositions && manual?.key === viewKey && manual.ccd === line.ccd_index ?
             [{ label: '移到当前定位点', run: () => moveLine(line, manual.point) }] : []),
@@ -316,11 +323,12 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
         <button type="button" className="secondary-button inspector-icon-button" aria-label="谱线右移一点"
           title={evaporation ? '向长波移动一点（Ctrl+→），仅本次观察有效' : '谱线右移一点（Ctrl+→）'}
           disabled={!canNudge(1)} onClick={() => nudge(1)}>→</button>
-        {samplePositions && <button type="button" className="secondary-button capture-position-save" title="保存本样品当前转角的校正点位"
+        {samplePositions && <button type="button" className="secondary-button capture-position-save"
+          title={`${inherited ? '已沿用同批样品记录 ' + inherited + ' 的校正。' : ''}保存后，同批后续样品在相同方法版本和转角下会沿用`}
           disabled={!canEditPositions || !changed} onClick={() => void save()}>保存位置</button>}
       </div>}
     </div>,
-    lineBar: <CaptureLineBar key={viewKey} lineSelector={lineSelector} lines={methodLines.map(line => ({ id: line.id,
+    lineBar: <CaptureLineBar key={viewKey} lineSelector={lineSelector} lines={lineChoices.map(line => ({ id: line.id,
       label: `${line.element} ${line.wavelength_nm}`, wavelength: line.actual_wavelength_nm ?? line.wavelength_nm }))}
       value={lineId} choose={choose} locate={locate} disabled={!canChoose}
       defaultExposure={task ? exposure.join('-') : ''} exposureDisabled={!readScope?.canExpose}

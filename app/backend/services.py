@@ -176,7 +176,8 @@ class AppService:
         before = self.get_settings()
         now = utc_now()
         with self.database.write() as connection:
-            connection.execute("DELETE FROM app_settings")
+            # A settings reset must not discard recoverable work-file failures or redirect sample exports.
+            connection.execute("DELETE FROM app_settings WHERE key NOT GLOB 'work_files.*'")
             connection.execute(
                 "INSERT INTO audit_events(actor_user_id, action, target_type, target_id, details_json, created_at) "
                 "VALUES (?, 'settings.reset', 'settings', NULL, ?, ?)",

@@ -202,11 +202,11 @@ def _measurement_positions(inputs, scope, passes, legacy, search_points=None):
 
     def locate(i):
         _, _, values, width = inputs[i]
-        result = _search_peak(values, centers[i], width, checked=False, lower_peak=0, minimum_ratio=0)
-        # A stronger edge means that the maximum is not bracketed by this
-        # window. Do not lock onto a smaller ripple on an ascending flank.
-        found = (result['found'] and result['peak'] > 0
-                 and result['peak'] >= max(values[result['window_start']], values[result['window_end']]))
+        # SpecDirect F5 and F6 share LocateLine -> SeekMaxMin. The first
+        # positive maximum wins, including either endpoint of the window.
+        result = _search_peak(values, centers[i], width, checked=False, lower_peak=0, minimum_ratio=0,
+                              maximum=True)
+        found = result['peak'] > 0
         point = result['position'] if found else centers[i]
         moved = point - centers[i]
         centers[i] = point

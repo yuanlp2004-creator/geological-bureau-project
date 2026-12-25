@@ -116,6 +116,10 @@ class AnalysisSpectrumResponse(OpenResponse):
 
 
 class AnalysisSampleOption(OpenResponse):
+    sample_session_id: str | None = None
+    sample_order: int | None = None
+    completed_at: str | None = None
+    sample_hidden: bool = False
     sample_name_original: str | None = None
     number_group: str | None = None
     number_position: int | None = None

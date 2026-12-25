@@ -9,6 +9,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import __version__
 from ..auth import Session
+from .. import data_location
+from ..errors import DomainError
 from ..migrations import SCHEMA_VERSION
 from ..runtime import Runtime
 from ..modules.manifest import registered_manifests
@@ -16,6 +18,11 @@ from ..schemas.system import (
     AboutResponse,
     CapabilitiesResponse,
     Capability,
+    DataLocationRequest,
+    DataLocationResponse,
+    WorkDirectoryRequest,
+    WorkDirectoryResponse,
+    OpenWorkFileRequest,
     DiagnosticsResponse,
     HealthResponse,
     RuntimeEvent,
@@ -23,7 +30,8 @@ from ..schemas.system import (
     SettingsPatch,
     SettingsResponse,
 )
-from .dependencies import get_runtime, require_permission
+from .dependencies import get_runtime, require_permission, require_session
+from .errors import translate_errors
 from .module_diagnostics import database_tables, inspect_modules, summarize_modules
 
 router = APIRouter()
@@ -136,6 +144,68 @@ def get_settings(
     _: Session = Depends(require_permission("settings.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> SettingsResponse:
     return SettingsResponse(**runtime.service.get_settings())
+
+
+@router.get("/api/v1/settings/data-location", tags=["settings"])
+def get_data_location(
+    _: Session = Depends(require_permission("settings.read")), *, runtime: Runtime = Depends(get_runtime)
+) -> DataLocationResponse:
+    return DataLocationResponse(**data_location.location(runtime.database))
+
+
+@router.put("/api/v1/settings/data-location", tags=["settings"])
+def set_data_location(
+    request: DataLocationRequest, session: Session = Depends(require_permission("settings.write")),
+    *, runtime: Runtime = Depends(get_runtime),
+) -> DataLocationResponse:
+    try:
+        return DataLocationResponse(**data_location.schedule(runtime.database, request.directory, session.user_id))
+    except (ValueError, OSError, RuntimeError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) else "无法写入保存位置，请检查磁盘和文件夹权限"
+        raise HTTPException(status_code=422, detail={
+            "code": "data_location_invalid", "message": message, "details": {"field": "directory"}
+        }) from exc
+
+
+@router.get("/api/v1/settings/work-directory", tags=["settings"])
+def get_work_directory(
+    _: Session = Depends(require_session), *, runtime: Runtime = Depends(get_runtime),
+) -> WorkDirectoryResponse:
+    with translate_errors(DomainError):
+        return WorkDirectoryResponse(**runtime.work_files.status())
+
+
+@router.put("/api/v1/settings/work-directory", tags=["settings"], deprecated=True)
+def set_work_directory(
+    request: WorkDirectoryRequest, _: Session = Depends(require_permission("settings.write")),
+    *, runtime: Runtime = Depends(get_runtime),
+) -> WorkDirectoryResponse:
+    with translate_errors(DomainError):
+        # Older clients may still request a reset. Never persist a separate path.
+        directory = request.directory.strip()
+        if directory and directory != str(runtime.work_files.default):
+            raise DomainError("work_directory_invalid", "样品文件夹随数据保存位置切换，请在软件设置中更改数据保存位置")
+        return WorkDirectoryResponse(**runtime.work_files.status())
+
+
+@router.post("/api/v1/settings/retry-work-files", tags=["settings"])
+def retry_work_files(
+    session: Session = Depends(require_permission("settings.write")), *, runtime: Runtime = Depends(get_runtime),
+) -> WorkDirectoryResponse:
+    with translate_errors(DomainError):
+        return WorkDirectoryResponse(**runtime.work_files.retry(session.user_id))
+
+
+@router.post("/api/v1/settings/open-work-file", tags=["settings"])
+def open_work_file(
+    request: OpenWorkFileRequest, session: Session = Depends(require_session),
+    *, runtime: Runtime = Depends(get_runtime),
+) -> dict:
+    with translate_errors(DomainError):
+        try:
+            return runtime.work_files.open(request.path, request.purpose, session.user_id, session.permissions)
+        except (OSError, RuntimeError) as exc:
+            raise DomainError("work_file_invalid", "无法读取工作文件，请检查路径、权限和文件内容") from exc
 
 
 @router.patch("/api/v1/settings", response_model=SettingsResponse, tags=["settings"])

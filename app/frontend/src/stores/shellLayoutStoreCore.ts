@@ -47,13 +47,6 @@ export function createShellLayoutStore(storage?: Pick<Storage, 'getItem' | 'setI
     listeners.forEach(listener => listener())
   }
 
-  function updateLayout(layout: Layout) {
-    const { userId, view: { focusMode } } = snapshot
-    if (userId === null) return
-    if (!focusMode) write(layoutKey(userId), layout)
-    publish({ ...snapshot, view: { ...layout, focusMode } })
-  }
-
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -63,15 +56,14 @@ export function createShellLayoutStore(storage?: Pick<Storage, 'getItem' | 'setI
     startSession(userId: number) {
       if (snapshot.userId === userId) return
       beforeFocus = null
-      const saved = read(layoutKey(userId)) as Partial<Layout> | null
+      const saved = read(layoutKey(userId)) as { sidebarCollapsed?: boolean } | null
       const seen = read(seenKey(userId))
       publish({
         ...initialShellLayout,
         userId,
         view: {
-          focusMode: false,
-          sidebarCollapsed: saved?.sidebarCollapsed === true,
-          informationExpanded: saved?.informationExpanded === true
+          ...initialShellLayout.view,
+          sidebarCollapsed: saved?.sidebarCollapsed === true
         },
         lastSeenEventId: typeof seen === 'number' && Number.isSafeInteger(seen) && seen > 0 ? seen : 0
       })
@@ -81,13 +73,16 @@ export function createShellLayoutStore(storage?: Pick<Storage, 'getItem' | 'setI
       if (snapshot.userId !== null) publish(initialShellLayout)
     },
     toggleSidebar() {
-      const { focusMode, sidebarCollapsed, informationExpanded } = snapshot.view
-      if (focusMode) return
-      updateLayout({ sidebarCollapsed: !sidebarCollapsed, informationExpanded })
+      const { userId, view } = snapshot
+      if (userId === null || view.focusMode) return
+      const sidebarCollapsed = !view.sidebarCollapsed
+      write(layoutKey(userId), { sidebarCollapsed })
+      publish({ ...snapshot, view: { ...view, sidebarCollapsed } })
     },
     setInformationExpanded(expanded: boolean) {
-      if (snapshot.view.informationExpanded === expanded) return
-      updateLayout({ sidebarCollapsed: snapshot.view.sidebarCollapsed, informationExpanded: expanded })
+      // Keep the drawer open across page changes, but start every session folded.
+      if (snapshot.userId === null || snapshot.view.informationExpanded === expanded) return
+      publish({ ...snapshot, view: { ...snapshot.view, informationExpanded: expanded } })
     },
     toggleFocusMode() {
       if (snapshot.userId === null) return

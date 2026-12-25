@@ -197,7 +197,8 @@ class PostProcessingRepository:
 
     def recalculation_options(self, limit: int, curves: list[dict[str, Any]], *, page: str = 'all',
                               before_result: int | None = None, before_sample: int | None = None,
-                              focus_result: int | None = None) -> dict[str, Any]:
+                              focus_result: int | None = None,
+                              focus: tuple[list[int], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
         maximum = max(1, min(int(limit), 500))
         cursors = {}
         if len(curves) > maximum:
@@ -251,6 +252,16 @@ class PostProcessingRepository:
             if len(samples) > maximum:
                 samples = samples[:maximum]
                 cursors['next_sample'] = samples[-1]['id']
+            if focus is not None:
+                sample_ids, active_curves = focus
+                queries = SampleQueries(db)
+                selected = [queries.recalculable_sample(i) for i in sample_ids]
+                if None in selected:
+                    raise PostProcessingError("postprocessing_file_sample", "原分析批次含不可重算的样品，请核对数据来源")
+                pinned = set(sample_ids)
+                samples = [*selected, *(row for row in samples if row["id"] not in pinned)]
+                active_ids = {curve["id"] for curve in active_curves}
+                curves = [*active_curves, *(item for item in curves if item["id"] not in active_ids)]
             for row in samples:
                 sources.append(
                     {

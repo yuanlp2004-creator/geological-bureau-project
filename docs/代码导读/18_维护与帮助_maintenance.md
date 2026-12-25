@@ -27,14 +27,14 @@
 | :--- | :--- | :--- |
 | 契约清单 | [`modules/manifest.py`](../../app/backend/modules/manifest.py) | `MAINTENANCE_MANIFEST` 定义权限、审计动作、能力声明、诊断表及 `system.maintenance` / `help.offline` 导航项 |
 | 业务服务 | [`modules/maintenance.py`](../../app/backend/modules/maintenance.py) | `MaintenanceService` 与 `MaintenanceError`：快照校验、在线备份、恢复演练、维护操作、清理与帮助检索 |
-| 帮助内容 | [`modules/offline_help.py`](../../app/backend/modules/offline_help.py) | 36 篇 `HELP_TOPICS`、`HELP_TOPIC_ALIASES`（13 个旧 slug 别名）及 `LEGACY_SOURCES` |
+| 帮助内容 | [`modules/offline_help.py`](../../app/backend/modules/offline_help.py) | 38 篇 `HELP_TOPICS`、13 个旧地址别名 `HELP_TOPIC_ALIASES` 和主题来源 `LEGACY_SOURCES` |
 | API 路由 | [`api/maintenance.py`](../../app/backend/api/maintenance.py) | `/api/v1/maintenance/*`、`/api/v1/backups/*`、`/api/v1/help/*` 路由与权限/错误转换 |
 | 请求/响应模型 | [`schemas/maintenance.py`](../../app/backend/schemas/maintenance.py) | `BackupCreate`、`MaintenanceActionRequest`、`HelpTopicResponse` 参数校验 |
 | 数据库网关 | [`db.py`](../../app/backend/db.py) | 进程级 `_write_lock`、WAL 模式、`foreign_keys = ON` 及 `read()` / `write()` 上下文 |
 | 前端维护页 | [`MaintenancePage.tsx`](../../app/frontend/src/pages/maintenance/MaintenancePage.tsx) | 展示健康状态、备份目录选择、创建备份、整理数据库、清理日志及备份记录校验 |
 | 前端帮助页 | [`HelpPage.tsx`](../../app/frontend/src/pages/help/HelpPage.tsx) | 章节折叠目录、搜索/错误码直达、正文联动 |
 | 帮助渲染器 | [`HelpArticle.tsx`](../../app/frontend/src/pages/help/HelpArticle.tsx) | 受控 Markdown 子集解析（标题、列表、表格、`help:` 图片放大弹窗、`icon:` 内联图标） |
-| 帮助配图索引 | [`helpIllustrations.ts`](../../app/frontend/src/pages/help/helpIllustrations.ts) | 映射 34 张打包在 `assets/help/*.png` 的静态配图及宽高 |
+| 帮助配图索引 | [`helpIllustrations.ts`](../../app/frontend/src/pages/help/helpIllustrations.ts) | 登记 35 张内置 PNG 的键和尺寸，由 `helpIllustrations.test.mjs` 校验 |
 | 核心测试 | [`test_s20_maintenance.py`](../../app/tests/test_s20_maintenance.py) | 覆盖备份/校验/恢复演练、并发 `reclaim` 锁保护、`retention` 归属判定与帮助查询 |
 
 ## 3. 核心对象与数据表
@@ -45,13 +45,13 @@
 - `MaintenanceService`：
   - `ENTITY_TABLES`：10 张关键业务表（`users`、`methods`、`method_versions`、`sample_queues`、`acquisition_tasks`、`acquisition_samples`、`analysis_runs`、`reports`、`report_exports`、`audit_events`），用于计数快照。
   - `SAMPLE_TABLES`：5 组 BLOB 采样列（`dispersion_task_frames.points_blob`、`acquisition_frames.points_blob`、`acquisition_sample_bands.mean_blob`、`hardware_frames.points_blob`、`mercury_frames.points_blob`），每表按 `rowid` 取前 5 条非空样本计算长度与 SHA-256。
-  - `ERROR_TOPIC_PREFIXES`：16 组业务错误码前缀到帮助主题 `slug` 的映射规则（未命中时回落到 `errors`）。
+  - `ERROR_TOPIC_PREFIXES` 按顺序匹配工作文件、数据保存位置、含量预览及其他业务错误码，未命中时回到 `errors`。
 
 ### 核心数据表
 
 - `maintenance_backups`：记录每次在线备份（`kind='online'`）的源/目标路径、`backup_sha256`、`byte_length`、`integrity`、`foreign_keys`、`entity_counts_json`、`blob_samples_json`、`retention_expires_at` 与 `status`。注：`source_sha256` 现为历史兼容列，写入空字符串（因为实时主库文件不包含已提交的 WAL 数据）。
 - `maintenance_operations`：追加写入的维护操作日志（`operation`、`status`、`details_json`、`created_by`、`created_at`）。`status()` 返回最近 20 条记录。
-- `help_topics`：启用态（`enabled=1`）离线帮助主题表；查询结果按 `offline_help.py` 中 `HELP_TOPICS` 的顺序排序。
+- `help_topics` 保存启用的离线帮助主题。无查询条件时，按 `offline_help.py` 中的目录顺序展示。
 
 ### 关键 API 一览
 
@@ -86,7 +86,7 @@
 1. **只读不可变校验**：`_verify_path()` 使用 SQLite URI `?mode=ro&immutable=1` 打开备份文件，确保校验的是与文件 SHA-256 完全相同的字节，避免受同目录 WAL sidecar 干扰；同时执行 `PRAGMA integrity_check` 与 `PRAGMA foreign_key_check` 并核对快照。
 2. **常规状态读取不做全库校验**：`status()` 返回的 `integrity` 固定为 `"unchecked"`、`foreign_key_errors` 为 `None`，避免日常打开维护页时触发耗时全表扫描。
 3. **备份发布与保留清理串行化**：`backup()` 在完成耗时复制与校验后才用 `BEGIN IMMEDIATE` 原子重命名并登记；`retention()` 仅允许该路径最后一条登记的在线备份拥有该文件，并在删除前再次核对 `st_size`、`st_mtime_ns`、`samestat` 与非符号链接。
-4. **帮助搜索与错误码直达**：`help_topics(q)` 先识别符合 `[A-Z][A-Z0-9_]{2,119}` 且命中 `ERROR_TOPIC_PREFIXES` 的精确业务错误码，直接返回其归属主题；否则在 JSON 序列化字段上做大小写不敏感子串匹配；`help_topic(slug)` 先经 `HELP_TOPIC_ALIASES` 映射旧链接，返回时仍保留请求时的 `slug`。
+4. **帮助搜索与错误码直达**　`help_topics(q)` 先识别完整业务错误码，再按标题、关键词与正文等字段查找，忽略大小写。优先展示标题完全匹配、标题部分匹配及关键词完全匹配的主题，同级按目录顺序排列。`help_topic(slug)` 通过 `HELP_TOPIC_ALIASES` 解析旧链接，返回时保留请求的 `slug`。
 
 ## 5. 关键约束与避坑点
 

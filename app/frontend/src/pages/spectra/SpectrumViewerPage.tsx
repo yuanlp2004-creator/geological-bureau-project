@@ -25,6 +25,7 @@ import type { SpectralLine } from '../../api/methods'
 import { parseCcdCoordinate } from '../../components/legacyObservation'
 import { ViewerDialog } from './ViewerDialog'
 import { limitSpectrumRange } from '../../components/spectrumZoom'
+import { displayLines } from '../../components/spectrumLineOrder'
 import { validWave } from '../../components/spectrumCoordinates'
 import { buildWorkbenchScopeKey } from '../../stores/workbenchStore'
 import { groupKey } from './spectrumCatalog'
@@ -171,7 +172,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     const preserveX = targetingLine || (fixedView && previous && raw && previous.id !== selectedId
       && previous.group === selectedGroup && previous.ccd === ccd && previous.line === line && previous.mode === mode)
     if (!preserveX) resetX()
-    resetY()
+    if (!targetingLine) resetY()
     clearCursor()
     if (!targetingLine) setLocateValue('')
   }, [selectedId, selectedGroup, ccd, line, mode])
@@ -223,13 +224,13 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       ? { recordId: record.id, lineId: viewLine } : null
     dispatch({ type: 'select', record, preserveBand: fixedView && selectedGroup === groupKey(record), angle: Number(angleFilter) })
   }
-  const changeFile = (group: string, opened?: { sha: string; path: string }) => {
+  const changeFile = (group: string, opened?: { sha: string; path: string }, recordId?: string) => {
     setAcknowledgedNotice('')
     setOpenedByOperator(true)
     pendingCoordinate.current = null
     pendingLine.current = null
     multiTableScroll.current = 0
-    catalog.openFile(group, opened)
+    catalog.openFile(group, opened, recordId)
   }
   const moveRecord = (delta: number) => {
     if (!selectedId || !visibleRecords.length) return
@@ -345,12 +346,12 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
     exposure_end: exposureEnabled ? exposureEnd : undefined
   }), (path, result) => `谱图 PDF 已保存：${path}；${result.curveCount} 条曲线，${result.pointCount} 个可见点`)
 
-  const observationLines: NonNullable<SpectrumRecord['observation_lines']> = active?.observation_lines ??
+  const observationLines: NonNullable<SpectrumRecord['observation_lines']> = displayLines(active?.observation_lines ??
     methodLines.filter(item => item.enabled).map(item => ({
       id: item.id, element: item.element, line_type: item.line_type, theoretical_wavelength_nm: item.wavelength_nm,
       wavelength_nm: item.actual_wavelength_nm ?? item.wavelength_nm, ccd_index: null, point_index: null,
       exposure_start_frame: item.exposure_start_frame, exposure_end_frame: item.exposure_end_frame,
-    }))
+    })))
   const canCalibrate = raw && active && active.method_compatible !== false && !busy && !calibrating
   const correct = async (scope: 'reference' | 'all') => {
     if (!canCalibrate || !selectedId) return
@@ -620,7 +621,17 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
       ...(!showRecords ? [{ label: '显示样品列表', run: () => dispatch({ type: 'list', visible: true }) }] : [])
     ]]} />}
     <PageFileActions target={actionsTarget}>
-      <OpenLegacyFile onBusyChange={setOpeningFile} onCmtPreview={setPreview} token={token} purpose={viewing==='evaporation'?'evaporation':'spectra'} label={viewing==='evaporation'?'打开蒸发文件':'打开谱文件'} disabled={busy||recordLocked} onOpened={(result,path)=>{
+      <OpenLegacyFile onBusyChange={setOpeningFile} onCmtPreview={setPreview} token={token} purpose={viewing==='evaporation'?'evaporation':'spectra'} label={viewing==='evaporation'?'打开蒸发文件':'打开谱文件'} disabled={busy||recordLocked}
+        onSpectral={result => {
+          setPreview(null)
+          changeFile(result.file_group, undefined, result.record_id)
+        }}
+        onSample={viewing !== 'spectra' ? undefined : sample => {
+          if (!sample.task_id || !sample.sample_ids[0]) throw new Error('未找到样品文件对应的采集记录')
+          setPreview(null)
+          changeFile(`task:${sample.task_id}`, undefined, `sample:${sample.sample_ids[0]}`)
+          if (sample.warning) onToast(sample.warning)
+        }} onOpened={(result,path)=>{
         setPreview(current => current?.source_sha256 === result.source_sha256 ? current : null)
         changeFile(`raw:${result.source_sha256}`, { sha: result.source_sha256, path })
       }}/><button className="secondary-button" disabled={!canExport||!active||busy} onClick={()=>void exportVisible()}><Download size={14}/>导出</button>
@@ -634,7 +645,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         }}>
         <label>选择谱线:<select ref={lineSelector} aria-label="选择谱线" value={viewLine} disabled={!observationLines.length||busy||calibrating}
           title={raw && !isDispersion ? 'Ctrl + 左右方向键移线，即时生效。移动参考基线时其余谱线同步移动。F6 会重新寻峰。' : undefined}
-          onChange={event=>chooseLine(event.target.value)}><option value=""/>{observationLines.map(item=><option value={item.id} key={item.id}>{item.element} {item.wavelength_nm}</option>)}</select></label>
+          onChange={event=>chooseLine(event.target.value)}>{observationLines.map(item=><option value={item.id} key={item.id}>{item.element} {item.wavelength_nm}</option>)}<option value="" aria-label="取消选择"/></select></label>
         <label>定位谱线:<input aria-label="定位谱线" value={locateValue} disabled={!active||busy||calibrating}
           title="输入波长、点位或 CCD,点位，按回车定位" onChange={event=>setLocateValue(event.target.value)}
           onKeyDown={event=>{if(event.key==='Enter'&&locateValue.trim()){event.preventDefault();locate()}}}/></label>

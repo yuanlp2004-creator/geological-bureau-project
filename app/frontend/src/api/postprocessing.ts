@@ -45,6 +45,7 @@ export type RecalculationPage = {
   method_version_id?: number
   calculation_profile?: string
   focus_result?: number
+  focus_run?: number
 }
 
 export type RecalculationCurveDraft = Pick<AnalysisCurveSnapshot, 'fit_mode' | 'coordinate_type'> & {
@@ -136,6 +137,7 @@ export const postprocessingApi = {
   recalculatePostprocessing: (
     token: string,
     payload: {
+      intensity_run_id?: number
       source_record_ids: string[]
       method_version_id: number
       calculation_profile: 'legacy_2_0_2' | 'modern_v1'

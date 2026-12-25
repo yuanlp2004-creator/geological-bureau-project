@@ -4,6 +4,7 @@ import path from 'node:path'
 import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
 import { prepareContinuousCaptureMethod } from './continuous_capture_workflow.mjs'
 import { checkCaptureBatchRecords } from './capture_batch_records.mjs'
+import { waitForSpectrumInk } from './legacy_desk_test_support.mjs'
 
 async function panelBounds(desk) {
   return desk.locator('.spectroscopy-controls').evaluate(async controls => {
@@ -304,13 +305,12 @@ export async function checkCaptureContinuation(page, checks, output) {
     assert.equal(reopened.samples[0].result_sha256, firstRepeat.samples[0].result_sha256)
     assert.equal(writes.length, 1)
     const lines = desk.getByRole('combobox', { name: '选择谱线', exact: true })
-    await lines.locator('option').nth(1).waitFor({ state: 'attached' })
-    await lines.selectOption({ index: 1 })
-    const id = await lines.inputValue()
     const turn = firstRepeat.turns.plan[0].turn_index
     const linesUrl = `${base}/${first.id}/observation-lines?turn_index=${turn}&repeat_index=0`
     const original = await call(page, linesUrl)
-    const originalPoint = original.lines.find(line => line.id === id).point_index
+    const { id, point_index: originalPoint } = original.lines[0]
+    await lines.selectOption(id)
+    assert.equal(await lines.inputValue(), id)
     await lines.press('Control+ArrowRight')
     const corrected = await calibrateMovedCaptureLine(page, desk, lines, first.id, id, originalPoint + 1)
     assert.deepEqual((await call(page, linesUrl)).saved_positions, {})
@@ -343,22 +343,30 @@ export async function checkCaptureContinuation(page, checks, output) {
     await open('sample-acquisition', '样品摄谱', first)
     await desk.getByText('待测样号:', { exact: true }).waitFor()
     assert.equal(await sample.inputValue(), `queue:${queue.items[1].id}`)
-    await lines.locator('option').nth(1).waitFor({ state: 'attached' })
+    await lines.locator(`option[value="${id}"]`).waitFor({ state: 'attached' })
     await desk.getByText('正在读取已保存谱带…', { exact: true }).waitFor({ state: 'hidden' })
     assert.equal(writes.length, 2)
     await page.screenshot({ path: path.join(output, 'capture-reopened-task.png') })
     checks.push('已完成首样后退出再进工作台，恢复待测样号且不新建任务、不测试设备、不激发')
 
+    const firstPreview = button('记录 1 的样品含量')
+    await firstPreview.click()
+    await desk.getByRole('region', { name: '已完成样品含量' }).waitFor()
     const preheat = post('/preheat')
     await button('预热摄谱').click()
     assert.ok((await preheat).ok())
     await button('返回正式任务').waitFor()
     await status('completed')
+    await desk.locator('.spectrum-inspector[aria-label*="预热燃烧谱图"]').waitFor()
+    await waitForSpectrumInk(desk)
+    assert.equal(await desk.locator('.capture-concentrations, .spectrum-concentration-toggle button').count(), 0)
     await button('返回正式任务').click()
     await button('返回正式任务').waitFor({ state: 'hidden' })
+    await firstPreview.waitFor()
+    assert.equal(await firstPreview.getAttribute('aria-expanded'), 'false')
     assert.equal(await sample.inputValue(), `queue:${queue.items[1].id}`)
     assert.equal(writes.filter(url => url.endsWith('/queue-sample')).length, 0)
-    checks.push('换样时可先预热，返回后仍是同一个待测样号，未额外建单')
+    checks.push('换样时可先预热，预热谱图有曲线且不显示正式含量，返回后含量收起、待测样号不变且未额外建单')
 
     await desk.getByRole('button', { name: /17°.*已采/ }).click()
     const ready = post('/queue-sample')
@@ -397,7 +405,7 @@ export async function checkCaptureContinuation(page, checks, output) {
     assert.ok(measured.items[1].spectrum_hash)
     assert.equal(measured.items[2].spectrum_hash, null)
     checks.push('只点一次试样摄谱，下一样品沿用批次且从首角开始，上一样品哈希不变')
-    await checkCaptureBatchRecords(page, previous, writes, checks)
+    await checkCaptureBatchRecords(page, previous, second.id, writes, checks)
 
     await call(page, `/api/v1/sample-queues/${queue.id}`, {
       items: measured.items.map(({ id, pre_name, repeats }, i) => ({ id, pre_name: i === 2 ? 'QA04' : pre_name, repeats }))

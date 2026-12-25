@@ -16,6 +16,7 @@ import { limitSpectrumRange, spectrumAxisZoomState, spectrumZoomLevels, stepSpec
 import { physicalPointPixels, screenPixelWidth, ScreenWidthContext } from './screenCalibration'
 import { captureViewport, type CaptureZoom, type CaptureScale } from './captureZoom'
 import { displayIntensity, spectrumCoordinate } from './spectrumCoordinates'
+import { lineMagnification, lineViewport } from './spectrumZoom'
 
 export type { SpectrumViewRange } from './spectrumZoom'
 type Range = SpectrumViewRange
@@ -36,7 +37,7 @@ type Props = {
   physicalScale?: { pointWidthUm?: number; screenWidthMm?: number; screenResolutionPx?: number }
   bandNavigation?: { previous: () => void; next: () => void; canPrevious: boolean; canNext: boolean }
   ccdNavigation?: CcdNavigation
-  context?: { fixed: FixedSpectrumView; scope: string; extras?: (point: SpectrumPlotCursor | null) => MenuGroup;
+  context?: { fixed: FixedSpectrumView; scope: string; record?: string; followingLine?: boolean; extras?: (point: SpectrumPlotCursor | null) => MenuGroup;
     pointDetails?: PointDetailsTarget; detailDock?: HTMLElement | null;
     lineMenu?: (key: string) => MenuGroup[] | undefined; chooseMarker?: (key: string) => void }
   onPrint?: (range: SpectrumViewRange) => void
@@ -60,7 +61,9 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
   }), [points, pointOrigin])
   const [initialRange, setInitialRange] = useState(() => {
     const saved = context?.fixed.lastRange.current
-    return context?.fixed.enabled && saved?.scope === context.scope ? saved : null
+    if (!context || !saved) return null
+    if (context.followingLine && context.record && saved.record === context.record) return { ...saved, follow: true }
+    return context.fixed.enabled && saved.scope === context.scope ? { ...saved, follow: false } : null
   })
   const [range, setRange] = useState<Range | null>(null)
   const [captureZoom, setCaptureZoom] = useState<CaptureZoom | undefined>(initialRange?.capture)
@@ -75,7 +78,7 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
   const [{ width, height, dpr }, setFrame] = useState({ width: 872, height: 0, dpr: 1 })
   const [screenPixels, setScreenPixels] = useState(screenPixelWidth)
   const currentScreenWidth = useContext(ScreenWidthContext)
-  const [manualScale, setScale] = useState<CaptureScale | null>(null)
+  const [manualScale, setScale] = useState<CaptureScale | null>(initialRange?.follow ? initialRange.scale : null)
   const hasPoints = points.length > 0
   const ccdDisabled = !ccdNavigation?.indices.length || (classic && !hasPoints)
   const legacyPlot = Boolean(legacyTitle) && !captureView
@@ -93,7 +96,9 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
     [captureView, full, width, physicalSpacing, dpr, captureZoom])
   const scale = capture ? capture.state.scale : manualScale
   const spacing = scale === 10 ? physicalSpacing : scale ?? 1
-  const manualView = range ?? (initialRange ? { ...full, xMin: initialRange.xMin, xMax: initialRange.xMax } : full)
+  const manualView = range ?? (initialRange?.follow
+    ? lineViewport(full, initialRange.zoom, (focusPoint ?? 0) + pointOrigin)
+    : initialRange ? { ...full, xMin: initialRange.xMin, xMax: initialRange.xMax } : full)
   const view = capture?.range ?? limitSpectrumRange(scale && spacing > 0
     ? { ...manualView, xMax: manualView.xMin + width * dpr / spacing }
     : manualView, full)
@@ -103,9 +108,10 @@ export function SpectrumInspector({ points, wavelengths, label, pointOrigin = 1,
   const savedRange = context?.fixed.lastRange
   useLayoutEffect(() => {
     if (savedRange && hasPoints && context?.scope !== undefined && view.xMax > view.xMin) {
-      savedRange.current = { scope: context.scope, xMin: view.xMin, xMax: view.xMax, capture: capture?.state }
+      savedRange.current = { scope: context.scope, xMin: view.xMin, xMax: view.xMax, capture: capture?.state,
+        record: context.record, zoom: lineMagnification(view, full), scale: manualScale }
     }
-  }, [savedRange, hasPoints, context?.scope, view.xMin, view.xMax, capture])
+  }, [savedRange, hasPoints, context?.scope, context?.record, view.xMin, view.xMax, view.yMin, view.yMax, full, capture, manualScale])
   const following = Boolean(context?.fixed.showDetails && context.pointDetails)
   const target = context?.pointDetails
   const follow = useSpectrumPointFollow(following && hasPoints, `${target?.recordId}:${target?.ccd}`,

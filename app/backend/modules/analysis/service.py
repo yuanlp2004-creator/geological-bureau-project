@@ -23,7 +23,8 @@ from .spectrum import analysis_spectrum
 
 
 class AnalysisService:
-    def __init__(self, database: Database, *, methods: MethodService):
+    def __init__(self, database: Database, *, methods: MethodService, on_work_file=None):
+        self.on_work_file = on_work_file
         self.database = database
         self.methods = methods
         self.inputs = AnalysisInputs(methods)
@@ -146,61 +147,78 @@ class AnalysisService:
             raise AnalysisError("analysis_samples_invalid", "必须选择至少一个且不重复的采集样品", status_code=422)
         with self.database.write() as db:
             db.execute("BEGIN IMMEDIATE")
-            ordered, version, lines, profile, snapshot_samples, snapshot = self.inputs.prepare_run(db, payload, sample_ids)
-            now = utc_now()
-            cursor = db.execute(
-                (
-                    "INSERT INTO analysis_runs(name, method_id, method_version_id, method_version, "
-                    "calculation_profile, slow_mode, intervention_timeout_seconds, "
-                    "input_snapshot_json, input_sha256, created_by, created_at, updated_at) VALUES "
-                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                ),
-                (
-                    str(payload.get("name") or "S17 定量与曲线分析").strip(),
-                    version.method.id,
-                    version.version_id,
-                    version.version,
-                    profile,
-                    int(bool(payload.get("slow_mode"))),
-                    float(payload.get("intervention_timeout_seconds", 300)),
-                    _json(snapshot),
-                    _sha(snapshot),
-                    self.repository._actor(db, actor_user_id),
-                    now,
-                    now,
-                ),
-            )
-            run_id = int(cursor.lastrowid)
-            for position, row in enumerate(ordered):
-                input_hash = _sha(snapshot_samples[position])
-                db.execute(
-                    (
-                        "INSERT INTO analysis_run_samples(run_id, position, acquisition_sample_id, "
-                        "sample_name, input_sha256) VALUES (?, ?, ?, ?, ?)"
-                    ),
-                    (run_id, position, row["id"], snapshot_samples[position]['name'], input_hash),
-                )
-            self.repository._message(
-                db,
-                run_id,
-                "info",
-                "analysis.run.created",
-                "分析运行已建立，输入和版本已锁定",
-                {"sample_count": len(ordered), "line_count": len(lines), "profile": profile},
-            )
-            self.repository._audit(
-                db,
-                self.repository._actor(db, actor_user_id),
-                "analysis.run.create",
-                run_id,
-                {
-                    "input_sha256": _sha(snapshot),
-                    "sample_ids": sample_ids,
-                    "method_version_id": version.version_id,
-                    "profile": profile,
-                },
-            )
+            run_id = self._insert_run(db, payload, sample_ids, actor_user_id)
         return self.repository.run(run_id)
+
+    def rebuild_sample_list(self, db, run_id, sample_ids, remove_id, actor):
+        """Create a fresh draft within the list edit transaction. Prior results remain immutable."""
+        run, _, _ = self.repository._context(db, run_id)
+        if run['status'] in {'running', 'paused'}:
+            raise AnalysisError('analysis_list_busy', '请先结束正在进行的分析', status_code=409)
+        previous = json.loads(run['input_snapshot_json'])
+        if {s['id'] for s in previous['samples']} != set(sample_ids) | ({remove_id} if remove_id else set()):
+            raise AnalysisError('analysis_list_changed', '分析样品已变化，请重新打开分析', status_code=409)
+        if not sample_ids:
+            return None
+        return self._insert_run(db, dict(run), sample_ids, actor, previous=previous)
+
+    def _insert_run(self, db, payload, sample_ids, actor_user_id, *, previous=None):
+        ordered, version, lines, profile, snapshot_samples, snapshot = self.inputs.prepare_run(
+            db, payload, sample_ids, previous=previous)
+        now = utc_now()
+        cursor = db.execute(
+            (
+                "INSERT INTO analysis_runs(name, method_id, method_version_id, method_version, "
+                "calculation_profile, slow_mode, intervention_timeout_seconds, "
+                "input_snapshot_json, input_sha256, created_by, created_at, updated_at) VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ),
+            (
+                str(payload.get("name") or "S17 定量与曲线分析").strip(),
+                version.method.id,
+                version.version_id,
+                version.version,
+                profile,
+                int(bool(payload.get("slow_mode"))),
+                float(payload.get("intervention_timeout_seconds", 300)),
+                _json(snapshot),
+                _sha(snapshot),
+                self.repository._actor(db, actor_user_id),
+                now,
+                now,
+            ),
+        )
+        run_id = int(cursor.lastrowid)
+        for position, row in enumerate(ordered):
+            input_hash = _sha(snapshot_samples[position])
+            db.execute(
+                (
+                    "INSERT INTO analysis_run_samples(run_id, position, acquisition_sample_id, "
+                    "sample_name, input_sha256) VALUES (?, ?, ?, ?, ?)"
+                ),
+                (run_id, position, row["id"], snapshot_samples[position]['name'], input_hash),
+            )
+        self.repository._message(
+            db,
+            run_id,
+            "info",
+            "analysis.run.created",
+            "分析运行已建立，输入和版本已锁定",
+            {"sample_count": len(ordered), "line_count": len(lines), "profile": profile},
+        )
+        self.repository._audit(
+            db,
+            self.repository._actor(db, actor_user_id),
+            "analysis.run.create",
+            run_id,
+            {
+                "input_sha256": _sha(snapshot),
+                "sample_ids": sample_ids,
+                "method_version_id": version.version_id,
+                "profile": profile,
+            },
+        )
+        return run_id
 
     def run_summaries(self, limit: int = 50, *, before_id: int | None = None) -> list[dict[str, Any]]:
         # The picker only needs identity and status. Details still validate the selected snapshot.
@@ -388,6 +406,16 @@ class AnalysisService:
 
     def step(self, run_id: int, actor_user_id: int | None = None, *, log_measurement: bool = False,
              monitor: bool = False, observed_checkpoint_id: int | None = None) -> dict[str, Any]:
+        result = self._step(run_id, actor_user_id, log_measurement=log_measurement, monitor=monitor,
+                            observed_checkpoint_id=observed_checkpoint_id)
+        return self._after_measurement(result, actor_user_id)
+
+    def _after_measurement(self, result, actor_user_id):
+        if self.on_work_file and result["status"] == "completed":
+            self.on_work_file("intensity", result["id"], actor_user_id, result["name"])
+        return result
+
+    def _step(self, run_id, actor_user_id, *, log_measurement, monitor, observed_checkpoint_id):
         with self.database.write() as db:
             # Serialize the pending check with intervene(), including other DB connections.
             db.execute("BEGIN IMMEDIATE")
@@ -570,7 +598,8 @@ class AnalysisService:
                 },
             )
             self._advance(db, run, lines, log_measurement=log_measurement)
-        return self.repository.run(run_id)
+            result = self.repository._run_dict(db, run_id)
+        return self._after_measurement(result, actor_user_id)
 
     def cancel(self, run_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         with self.database.write() as db:
@@ -612,6 +641,21 @@ class AnalysisService:
     ) -> dict[str, dict[str, Any]]:
         return self.curves.curve_evaluators(snapshot_ids, method_version_id, calculation_profile)
 
+    def frozen_intensity(self, db: sqlite3.Connection, run_id: int, method_version_id: int, profile: str,
+                         sources: list[str]) -> dict[str, Any]:
+        from .work_files import frozen_intensity
+        return frozen_intensity(db, self.repository, run_id, method_version_id, profile, sources)
+
+    def recalculation_focus(self, run_id: int) -> tuple[list[int], list[dict[str, Any]]]:
+        with self.database.read() as db:
+            samples = [row[0] for row in db.execute(
+                "SELECT s.acquisition_sample_id FROM analysis_run_samples s JOIN analysis_runs r ON r.id=s.run_id "
+                "WHERE s.run_id=? AND r.status='completed' ORDER BY s.position", (run_id,),
+            )]
+        if not samples:
+            raise AnalysisError("analysis_file_run_missing", "已打开的分析批次不可用")
+        return samples, self.curves.recalculation_curves(300, active_run=run_id)
+
     def recalculation_curves(self, limit: int, *, method_version_id: int | None = None,
                              before_id: int | None = None, calculation_profile: str | None = None) -> list[dict[str, Any]]:
         return self.curves.recalculation_curves(limit, method_version_id=method_version_id,
@@ -626,7 +670,10 @@ class AnalysisService:
         return self.curves.publish_standard_curve(run_id, line_id, curve_snapshot_id, reason, actor_user_id)
 
     def merge_results(self, run_id: int, reason: str, actor_user_id: int | None = None) -> dict[str, Any]:
-        return self.curves.merge_results(run_id, reason, actor_user_id)
+        result = self.curves.merge_results(run_id, reason, actor_user_id)
+        if self.on_work_file:
+            self.on_work_file("result", run_id, actor_user_id, result["name"])
+        return result
 
     def curve_preview(self, run_id: int, curve_snapshot_id: int, mode: str, actor_user_id: int | None = None) -> str:
         return self.printing.curve_preview(run_id, curve_snapshot_id, mode, actor_user_id)
@@ -646,6 +693,28 @@ class AnalysisService:
             # 曲线、方法和质控在同一个读事务中读取，避免一次测量混用前后状态。
             db.execute("BEGIN")
             return measurement_results(db, self.methods, snapshot)
+
+    def completed_sample_concentrations(self, sample_id: int) -> dict:
+        """Use the saved complete exposure of one repeat, never an instantaneous or provisional frame."""
+        from ..acquisition import AcquisitionService
+        from .concentration_preview import acquired_source, calculate_preview
+
+        with self.database.read() as db:
+            db.execute("BEGIN")
+            sample = AcquisitionService.analysis_sample_inputs(db, [sample_id]).get(sample_id)
+            if not sample or sample["task_kind"] != "sample" or sample["discarded_at"]:
+                raise AnalysisError("analysis_capture_unavailable", "请选择已完成且未丢弃的样品摄谱记录")
+            # The same eligibility, version, turn completeness and band digest checks as an analysis run.
+            _, version, _, _, _, _ = self.inputs.prepare_run(
+                db, {"sample_names": [sample["sample_name"] or ""]}, [sample_id],
+            )
+            source = acquired_source(db, self.methods, version, sample_id)
+            result = calculate_preview(db, version, *source)
+            count = sum(row["concentration"] is not None for row in result["rows"])
+            status = "unavailable" if not count else "available" if count == len(result["rows"]) else "partial"
+            return {**result, "record_id": f"sample:{sample_id}", "method_version_id": version.version_id,
+                    "sample_id": sample_id, "task_id": sample["task_id"], "repeat_index": sample["repeat_index"],
+                    "sample_name": sample["sample_name"] or "", "status": status}
 
     def concentration_preview(self, version_id: int | None, *, sample_id: int | None = None, source=None) -> dict:
         from .concentration_preview import acquired_source, calculate_preview

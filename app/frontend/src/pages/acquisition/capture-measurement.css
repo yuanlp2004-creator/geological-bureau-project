@@ -7,3 +7,28 @@
 .capture-measurement table { width: 100%; border-collapse: collapse; }
 .capture-measurement th, .capture-measurement td { padding: 2px 5px; text-align: left; }
 .capture-measurement tr[data-anomaly='true'] > td:last-child { color: var(--ui-danger); font-weight: 600; }
+
+:root .app-shell .legacy-capture-desk .capture-record-table .spectrum-concentration-toggle button {
+  align-items: center;
+  justify-content: center;
+  color: var(--blue);
+  border-radius: 4px;
+}
+:root .app-shell .legacy-capture-desk .capture-record-table .spectrum-concentration-toggle button:hover {
+  background: var(--ui-soft);
+}
+:root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .capture-record-table .capture-concentration-detail > td {
+  padding: 0;
+  white-space: normal;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.capture-concentrations header {
+  color: var(--ui-muted);
+  padding-bottom: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.capture-concentrations .spectrum-concentration-value { font-weight: 600; }

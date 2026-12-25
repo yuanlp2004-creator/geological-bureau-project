@@ -21,14 +21,18 @@ try{
  assert.equal(await page.locator('#topic-title').innerText(),'手册首页');
  assert.equal(await page.locator('.tree-group').count(),9);
  const routes=await page.locator('.tree-link').evaluateAll(links=>links.map(a=>({id:a.dataset.topic,title:a.textContent})));
- assert.equal(routes.length,55);
+ assert.equal(routes.length,54);
+ assert.ok(!routes.some(route=>route.id==='audit'||route.title==='审计记录'));
  // 逐页验证路由、目录定位、正文、所有相关主题与页内锚点。
  const ids=new Set(routes.map(r=>r.id));
+ const contents = [];
  for(const r of routes){
   await page.evaluate(id=>{location.hash=id},r.id);
   await page.waitForFunction(title=>document.getElementById('topic-title').textContent===title,r.title);
-  assert.ok((await page.locator('.article-body').innerText()).length>75,r.id);
-  assert.equal((await page.locator('.article-body').innerText()).includes('**'),false,r.id);
+  const text = await page.locator('.article-body').innerText();
+  contents.push(text);
+  assert.ok(text.length>75,r.id);
+  assert.equal(text.includes('**'),false,r.id);
   assert.equal(await page.locator('.tree-link[aria-current="page"]').getAttribute('data-topic'),r.id);
   const badLinks=await page.locator('a[href^="#"]').evaluateAll((links,valid)=>links.flatMap(a=>{
    const [id,anchor]=a.getAttribute('href').slice(1).split('~');
@@ -38,15 +42,12 @@ try{
   assert.deepEqual(badLinks,[],r.id);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,r.id);
  }
- const contents = [];
- for (const id of ['settings','devices','mercury','interval','maintenance']) {
-  await page.goto(url+'#'+id);
-  contents.push(await page.locator('.article-body').innerText());
- }
- for (const label of ['切换明暗主题','工具 → 设备调试','切换转角','全时数据','清理记录文件']) {
+ for (const label of ['切换明暗主题','工具 → 软件设置','工具 → 调试对中','切换转角','全时数据','清理记录文件',
+                      '样品工作文件','备份方法库','一键校正','估计值','同条件重测','校线结果']) {
   assert.ok(contents.some(content=>content.includes(label)), label);
  }
- for (const removed of ['系统管理 → 软件设置','备份与维护 → 系统诊断','工具 → 汞灯与光学校准','分析测试 → 自动转角采集']) {
+ for (const removed of ['系统管理 → 软件设置','工具 → 设备调试','工具 → 设备连接','备份与维护 → 系统诊断',
+                        '工具 → 汞灯与光学校准','分析测试 → 自动转角采集','“合并并保存”']) {
   assert.ok(contents.every(content=>!content.includes(removed)), removed);
  }
  // 正文跳转、页内跳转与阅读历史。

@@ -39,7 +39,7 @@ export async function checkSerialProfiles(page, result, output) {
     && !document.querySelector('.legacy-communication-row select[aria-label="通讯口"]')?.disabled)
   assert.equal((await call(page, '/api/v1/devices/current')).id, created.id)
   await page.unroute(portsPattern)
-  result.checks.push('设备连接直达通讯参数，无独立绑定区，可直接换 COM，退出模拟后恢复原串口档案')
+  result.checks.push('软件设置直达通讯参数，无独立绑定区，可直接换 COM，退出模拟后恢复原串口档案')
   // Intercept before any real check can open a COM port.
   let requested = 0, unexpectedConnects = 0
   const pattern = `**/api/v1/devices/profiles/${created.id}/connection-test**`

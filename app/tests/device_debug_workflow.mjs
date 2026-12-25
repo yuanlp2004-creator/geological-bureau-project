@@ -3,6 +3,42 @@ import path from 'node:path'
 import { call, navigate, openDeviceSettings, setWorkspaceTheme } from './contract_browser_support.mjs'
 import { checkAlignmentViews } from './alignment_workflow.mjs'
 
+export async function checkDataLocation(page, data, output) {
+  const panel = await openDeviceSettings(page)
+  await page.getByTestId('page-heading').getByRole('heading', { name: '软件设置', exact: true }).waitFor()
+  const form = panel.getByRole('form', { name: '数据保存位置', exact: true })
+  const field = form.getByLabel('数据文件夹')
+  const save = form.getByRole('button', { name: '保存位置', exact: true })
+  await form.getByRole('status').waitFor()
+  assert.equal(await panel.locator('.data-location-form').count(), 1)
+  assert.equal(await form.getByRole('textbox').count(), 1)
+  assert.match(await form.getByRole('status').innerText(), /数据库和.*样品工作文件/)
+  assert.equal(await field.inputValue(), data)
+  assert.ok(await save.isDisabled())
+  await field.fill('relative')
+  await save.click()
+  await form.getByRole('alert').waitFor()
+  assert.equal(await field.getAttribute('aria-invalid'), 'true')
+  const destination = data + '-新位置'
+  await field.fill(destination)
+  await save.click()
+  const cancel = form.getByRole('button', { name: '取消切换' })
+  await cancel.waitFor()
+  assert.ok((await form.getByRole('status').innerText()).includes(data))
+  assert.equal((await call(page, '/api/v1/settings/data-location')).pending, destination)
+  assert.equal((await call(page, '/api/v1/settings/work-directory')).directory, path.join(data, '样品工作文件'))
+  for (const [width, height] of [[1060, 680], [1440, 900]]) {
+    await page.setViewportSize({ width, height })
+    await form.scrollIntoViewIfNeeded()
+    assert.ok(await form.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await page.screenshot({ path: path.join(output, 'save-location-' + width + '.png') })
+  }
+  await cancel.click()
+  await cancel.waitFor({ state: 'detached' })
+  assert.equal(await field.inputValue(), data)
+  assert.equal((await call(page, '/api/v1/settings/data-location')).pending, null)
+}
+
 export async function checkCcdParameters(page, output) {
   const panel = await openDeviceSettings(page)
   const field = label => panel.getByLabel(label, { exact: true })
@@ -46,7 +82,7 @@ export async function checkCcdParameters(page, output) {
     if (output) await panel.locator('.legacy-device-parameters').screenshot({ path: path.join(output, `ccd-locked-${theme}.png`) })
   }
 
-  await page.getByRole('tab', { name: '连接与参数', exact: true }).press('Control+Alt+w')
+  await page.getByRole('tab', { name: '软件设置', exact: true }).press('Control+Alt+w')
   assert.equal(await slots.isEditable(), true)
   assert.equal(await drift.isEditable(), true)
   for (const label of fixed) assert.equal(await field(label).isDisabled(), true)
@@ -84,14 +120,14 @@ export async function checkDeviceDebug(page, fixture, result, output) {
   const check = text => { result.checks.push(text); console.log(`PASS: ${text}`) }
   const open = () => openDeviceSettings(page)
   const tab = name => page.getByRole('tab', { name, exact: true })
-  const settingsTab = () => tab('连接与参数')
+  const settingsTab = () => tab('软件设置')
   const alignmentTab = () => tab('调试对中')
   const panel = () => page.locator('.device-debug-panel:visible')
   const software = page.locator('.software-parameter-form')
   const caps = await call(page, '/api/v1/capabilities')
   const entries = caps.capabilities.flatMap(item => item.navigation_entries)
   assert.equal(caps.capabilities.length, 16)
-  assert.equal(entries.length, 23)
+  assert.equal(entries.length, 22)
   assert.equal(entries.filter(entry => entry.key === 'tools.devices').length, 1)
   assert.equal(entries.some(entry => entry.key === 'tools.mercury'), false)
   assert.equal(entries.some(entry => entry.key === 'tools.device-connection'), false)
@@ -103,7 +139,7 @@ export async function checkDeviceDebug(page, fixture, result, output) {
   }
   page.on('request', observe)
   await open()
-  assert.deepEqual(await page.getByTestId('page-heading').getByRole('tab').allTextContents(), ['连接与参数', '调试对中'])
+  assert.deepEqual(await page.getByTestId('page-heading').getByRole('tab').allTextContents(), ['软件设置', '调试对中'])
   assert.equal(await page.getByTestId('device-connection').count(), 0)
   await panel().getByRole('combobox', { name: '通讯口', exact: true }).waitFor()
   check('Device debug groups device and software parameters under one permission-controlled tab')
@@ -132,7 +168,7 @@ export async function checkDeviceDebug(page, fixture, result, output) {
   await page.locator('[data-navigation-group="tools"]').press('ArrowRight')
   const menu = page.locator('#navigation-panel-tools')
   assert.deepEqual(await menu.locator('.navigation-entry strong').allTextContents().then(names => names.slice(0, 2)),
-    ['设备连接', '调试对中'])
+    ['软件设置', '调试对中'])
   assert.equal(await menu.locator('[aria-current="page"] strong').innerText(), '调试对中')
   await page.keyboard.press('Escape')
   await settingsTab().click()
@@ -141,7 +177,7 @@ export async function checkDeviceDebug(page, fixture, result, output) {
   const deviceForm = page.getByRole('form', { name: '设备参数', exact: true })
   await deviceForm.getByRole('button', { name: '还原参数', exact: true }).click()
   assert.equal(await slots.inputValue(), originalSlots)
-  check('设备连接与调试对中可由菜单直达，页签同步高亮，切换保留两组参数草稿')
+  check('软件设置与调试对中可由菜单直达，页签同步高亮，切换保留两组参数草稿')
 
   const settingsBefore = await call(page, '/api/v1/settings')
   const rejected = async route => route.request().method() === 'PATCH'
@@ -258,7 +294,7 @@ export async function checkDeviceDebug(page, fixture, result, output) {
   assert.equal(debugStarted.spectrum_records_created, 0)
   const backgroundFrame = await page.waitForResponse(response => response.url().endsWith('/devices/debug/step'))
   assert.ok((await backgroundFrame.json()).event.frame_index > debugStarted.event.frame_index)
-  await navigate(page, 'tools', '设备连接', '#device-panel-alignment')
+  await navigate(page, 'tools', '软件设置', '#device-panel-alignment')
   assert.equal(await alignmentTab().getAttribute('aria-selected'),'true')
   await debug.locator('svg.alignment-plot').first().waitFor()
   assert.equal(await debug.getByRole('button',{name:'停止',exact:true}).isEnabled(),true)
@@ -298,10 +334,10 @@ export async function checkDeviceDebug(page, fixture, result, output) {
     else await page.setViewportSize({width,height})
     await page.waitForFunction(width => Math.abs(innerWidth-width)<2,width)
     await page.evaluate(({theme,density}) => { document.documentElement.dataset.theme=theme;document.documentElement.dataset.density=density }, {theme,density})
-    for (const label of ['连接与参数','调试对中']) {
+    for (const label of ['软件设置','调试对中']) {
       await tab(label).click()
       assert.equal(await panel().getByRole('heading',{name:label,exact:true}).count(),0)
-      const titles = label === '连接与参数' ? ['设备参数','软件参数'] : []
+      const titles = label === '软件设置' ? ['设备参数','软件参数','数据保存位置'] : []
       for (const name of titles) {
         const title=panel().getByRole('heading',{name,exact:true})
         assert.equal(await title.count(),1)
@@ -309,7 +345,7 @@ export async function checkDeviceDebug(page, fixture, result, output) {
         const design=await title.evaluate(node=>({decorative:Boolean(node.closest('.section-heading')?.querySelector('svg,img')),size:parseFloat(getComputedStyle(node).fontSize)}))
         assert.ok(!design.decorative && design.size<=17,`${name}: card subtitle must remain compact and plain ${JSON.stringify(design)}`)
       }
-      assert.equal(await page.getByTestId('page-heading').getByRole('heading',{name:'设备调试',exact:true}).count(),1)
+      assert.equal(await page.getByTestId('page-heading').getByRole('heading',{name:'软件设置',exact:true}).count(),1)
       assert.equal(await page.locator('.device-debug-page h1').count(),0)
       const sizes = await page.evaluate(() => ({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}))
       assert.ok(sizes.scroll <= sizes.width+1, `${label} overflow ${JSON.stringify(sizes)}`)
@@ -331,9 +367,9 @@ export async function checkDeviceDebug(page, fixture, result, output) {
       }
       result.layouts.push({theme,width,height,tab:label})
       if(label==='调试对中') await panel().screenshot({path:path.join(output,`desk-${label}-${theme}-${width}.png`)})
-      if (theme === 'light' && width === 1240 && label === '连接与参数')
+      if (theme === 'light' && width === 1240 && label === '软件设置')
         await page.screenshot({path:path.join(output,`device-debug-${label}-1240.png`),fullPage:true})
-      if (label === '连接与参数') {
+      if (label === '软件设置') {
         const softwareForm = panel().getByRole('form', {name:'软件参数', exact:true})
         const analysis = softwareForm.getByRole('group', {name:'分析参数', exact:true})
         assert.equal(await analysis.locator('input').count(), 4)
@@ -351,7 +387,7 @@ export async function checkDeviceDebug(page, fixture, result, output) {
         assert.ok(Math.abs(computerCard.y-ccdCard.y)<2 && ccdCard.x>=computerCard.x+computerCard.width-1)
         const header=deviceForm.locator('.device-parameter-header')
         for (const name of ['还原参数','保存设备参数']) assert.ok(await header.getByRole('button',{name,exact:true}).isVisible())
-        result.layouts.push({theme,width,height,tab:'连接与参数 / 设备参数双栏'})
+        result.layouts.push({theme,width,height,tab:'软件设置 / 设备参数双栏'})
         await page.screenshot({path:path.join(output,`device-ccd-${theme}-${width}.png`)})
       }
     }
@@ -362,7 +398,7 @@ export async function checkDeviceDebug(page, fixture, result, output) {
     if (process.env.QA_CDP) await page.evaluate(({width,height}) => window.__TAURI__.core.invoke('plugin:window|set_size',{value:{Logical:{width,height}}}),{width,height})
     else await page.setViewportSize({width,height})
     await page.waitForFunction(width=>Math.abs(innerWidth-width)<2,width)
-    await tab('连接与参数').click()
+    await tab('软件设置').click()
     const gutters = await panel().getByRole('form', { name: '设备参数', exact: true }).evaluate(card => {
       const region = card.closest('.page-scroll-region')
       const left = region.getBoundingClientRect().left + region.clientLeft

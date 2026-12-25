@@ -2,6 +2,7 @@
 from pathlib import Path
 from ...audit import record_event
 from .errors import LegacyMigrationError
+from .headers import file_family
 
 
 OPEN_RULES = {
@@ -26,6 +27,8 @@ def open_legacy_file(path_value, purpose, actor, *, methods, spectra, results, p
     if path.suffix.lower() not in OPEN_RULES[purpose][0]:
         raise LegacyMigrationError('legacy_open_format_invalid', '所选文件类型不适用于当前功能')
     if purpose in {'methods', 'batch-methods'}:
+        if path.is_file() and file_family(path) == 'work':
+            raise LegacyMigrationError('method_work_file', '新版方法文件请在方法管理中打开')
         siblings = {p.name.casefold(): p for p in path.parent.iterdir() if p.is_file()}
         missing = [name for name in ('direct.cfg', 'direct.opt') if name not in siblings]
         if missing:

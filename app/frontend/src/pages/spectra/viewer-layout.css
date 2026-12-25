@@ -87,7 +87,7 @@
       inset: 0;
       display: grid;
       grid-template-rows: auto minmax(0, 1fr);
-      background: var(--surface);
+      background: var(--spec-board);
     }
     & > .cmt-opening-preview ~ :is(.legacy-view-top, .legacy-view-body) {
       visibility: hidden;
@@ -98,9 +98,9 @@
       gap: 8px 16px;
       flex-wrap: wrap;
       padding: 10px 14px;
-      background: var(--viewer-header);
-      border-bottom: 1px solid var(--viewer-rule);
-      color: var(--ink);
+      background: var(--spec-banner);
+      border-bottom: 1px solid var(--spec-board-border);
+      color: var(--spec-label);
       font-size: 13px;
       font-variant-numeric: tabular-nums;
     }
@@ -112,13 +112,17 @@
     }
     & .cmt-opening-preview [role="status"] { margin-inline-start: auto; color: var(--viewer-accent); }
     & .cmt-opening-preview > .spectrum-plot-stage {
-      --plot-background-color: var(--spec-plot, var(--surface));
-      --plot-grid-color: var(--spec-grid, var(--line));
+      --plot-background-color: var(--spec-plot);
+      --plot-grid-color: var(--spec-grid);
       --plot-grid-dash: 4 3;
       --plot-priority-color: var(--spec-primary-curve);
       --plot-priority-line-width: var(--spec-curve-width);
       --plot-priority-brightness: 1;
       width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 0;
+      background: transparent;
+      & .plot-label { fill: var(--spec-label); }
+      & .plot-axis { stroke: var(--spec-axis); }
+      & .plot-crosshair { stroke: var(--spec-crosshair); }
     }
     --viewer-accent: var(--ui-accent, var(--blue));
     --viewer-header: color-mix(in srgb, var(--ink) 5%, var(--surface));
@@ -136,24 +140,20 @@
       background: var(--viewer-header);
     }
     & .legacy-view-rail > header,
-    & .legacy-record-toolbar,
-    & .legacy-view-center {
+    & .legacy-record-toolbar {
       background: var(--surface);
+    }
+    & .legacy-view-center > .legacy-observation-toolbar {
+      background: var(--ui-soft);
+    }
+    & .legacy-view-center {
+      background: var(--spec-board);
     }
     & .legacy-view-rail > header {
       border-bottom-color: transparent;
     }
     & .legacy-view-rail h2 {
       font-size: 13px;
-    }
-    & .legacy-spectrum-visual {
-      background: var(--surface);
-      border-color: transparent;
-    }
-    & .legacy-spectrum-banner {
-      background: transparent;
-      box-shadow: none;
-      color: var(--ink);
     }
 
     /* Preserve cell borders for fixed row heights and scroll snapping. */

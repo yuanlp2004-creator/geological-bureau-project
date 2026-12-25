@@ -1,13 +1,13 @@
 import { RefreshCw } from 'lucide-react'
 import { AppIcon } from '../components/AppIcon'
 
-export function StartupScreen({ recovering = false }: { recovering?: boolean }) {
+export function StartupScreen({ recovering = false, waitingData = false }: { recovering?: boolean; waitingData?: boolean }) {
   return (
     <main className="auth-shell">
       <div className="auth-panel">
         <AppIcon size={48} />
         <strong>GeoSpectrum</strong>
-        <span role="status">{recovering ? '正在恢复软件…' : '正在启动软件…'}</span>
+        <span role="status">{recovering ? '正在恢复软件…' : waitingData ? '正在准备本地数据，请稍候…' : '正在启动软件…'}</span>
       </div>
     </main>
   )

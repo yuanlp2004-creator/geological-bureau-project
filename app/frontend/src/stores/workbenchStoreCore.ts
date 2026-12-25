@@ -61,6 +61,7 @@ export type AnalysisPageSnapshot = {
 }
 
 export type PostProcessingPageSnapshot = {
+  intensityFile?: { runId: number; sources: readonly string[] }
   methodVersionId?: number
   profile: 'legacy_2_0_2' | 'modern_v1'
   selectedSources: readonly string[]
@@ -106,6 +107,8 @@ function copySnapshot(snapshot: Snapshots[WorkbenchView]): Readonly<Snapshots[Wo
         sampleIds: Object.freeze([...snapshot.picker.sampleIds]),
         legacyIds: Object.freeze([...snapshot.picker.legacyIds]),
       })
+    } else if (key === 'intensityFile' && 'intensityFile' in snapshot && snapshot.intensityFile) {
+      copy[key] = Object.freeze({ ...snapshot.intensityFile, sources: Object.freeze([...snapshot.intensityFile.sources]) })
     } else if (Array.isArray(value)) copy[key] = Object.freeze([...value])
     else if (value && typeof value === 'object') copy[key] = Object.freeze({ ...value })
   }

@@ -72,11 +72,12 @@ type WorkspaceProps = {
   toolbar?: ReactNode
   corrections?: CurveCorrections
   status?: string
+  fitBlock?: string
 }
 
 export function StandardCurveWorkspace({
   line, workspace, profile, shownSnapshot, previousSnapshot, currentFit, canEdit, fit, adjust, samplePreview, referenceCalibration,
-  toolbar, corrections, status,
+  toolbar, corrections, status, fitBlock,
 }: WorkspaceProps) {
   const { points, coordinate_type: coordinate } = workspace
   const [selection, setSelectedPoint] = useState<number | undefined>()
@@ -170,7 +171,7 @@ export function StandardCurveWorkspace({
         <div className="curve-tool-group" role="group" aria-label="强度还原与拟合">
           {!corrections?.open && <button type="button" disabled={!canRestorePoint(point)} onClick={() => restorePoint(selectedPoint)}>强度还原</button>}
           <button type="button" disabled={!canRestoreAll} onClick={restoreAll}>全部还原</button>
-          <button type="button" disabled={!canEdit} className="curve-refit" onClick={fit}><RefreshCw aria-hidden="true" size={14} />重新拟合</button>
+          <button type="button" disabled={!canEdit || Boolean(fitBlock)} title={fitBlock} className="curve-refit" onClick={fit}><RefreshCw aria-hidden="true" size={14} />重新拟合</button>
           <select aria-label="拟合方式" value={workspace.fit_mode} disabled={!canEdit} onChange={(event) =>
             adjust({ action: 'set_fit', fit_mode: event.target.value as AnalysisCurveSnapshot['fit_mode'], reason: '切换拟合方式' }, '拟合方式已保存', true)}>
             {Object.entries(fitModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -237,7 +238,7 @@ export function StandardCurveWorkspace({
             {!referenceCalibration && !corrections?.open && tab === 'standards' && samplePreview.some(item => item.management_sample) && <>
               <p>标准样品分析结果</p>
               {samplePreview.filter((item) => item.management_sample).map((item, index) =>
-                <p key={index}>{item.sample_name}　<SampleAnalysisValue result={item} digits={6} /></p>)}
+                <p key={index}>{item.sample_name}　<SampleAnalysisValue result={item} digits={6} unit={line.unit} /></p>)}
             </>}
           </div>}
           <div className="standard-curve-summary" data-testid="standard-curve-kpi-bar" role="group" aria-label="拟合指标">

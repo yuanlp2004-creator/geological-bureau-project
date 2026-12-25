@@ -2,7 +2,7 @@ import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useReducer, useR
 import { api } from '../../api'
 import type { SpectrumSampleNumbers } from '../../api/spectrumViewer'
 import type { SpectrumViewerSnapshot } from '../../stores/workbenchStore'
-import { readSpectrumCatalog, type SpectrumFilters, type SpectrumScope } from './spectrumCatalog'
+import { readSpectrumCatalog, type SpectrumFilters, type SpectrumScope, type SpectrumTarget } from './spectrumCatalog'
 import { initialSelection, spectrumSelection } from './spectrumSelection'
 import { useSpectrumRequest, type SettledSpectrumRequest } from './useSpectrumRequest'
 import { useSpectrumRestoration } from './useSpectrumRestoration'
@@ -25,7 +25,8 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
   const [filters, setFilters] = useState<SpectrumFilters>({
     fileGroup: initialFileGroup, sourceKind: 'all', search: '', angleFilter: 'all',
   })
-  const [explicit, setExplicit] = useState(hasExplicitTarget)
+  const [target, setTarget] = useState<SpectrumTarget | undefined>(
+    hasExplicitTarget ? { fileGroup: initialFileGroup, recordId: initialRecordId } : undefined)
   const [revision, setRevision] = useState(0)
   const [result, setResult] = useState<(SettledSpectrumRequest & Catalog) | null>(null)
   const [busy, setBusy] = useState(false)
@@ -39,7 +40,7 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
   }, [])
   const restoration = useSpectrumRestoration(scopeKey, userId, hasExplicitTarget, restoreFilters)
   const { queryReady, isSessionCurrent, cancelRestore, matchList } = restoration
-  const query = JSON.stringify([token, viewing, filters, revision, explicit])
+  const query = JSON.stringify([token, viewing, filters, revision, target])
   const { begin, invalidate } = useSpectrumRequest(query, isSessionCurrent)
   const notify = useEffectEvent(onToast)
 
@@ -48,7 +49,6 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
     const isCurrent = begin()
     if (!isCurrent()) return
     setBusy(true)
-    const target = explicit ? { fileGroup: initialFileGroup, recordId: initialRecordId } : undefined
     void readSpectrumCatalog(api, token, viewing, filters, target, isCurrent).then(catalog => {
       if (!catalog || !isCurrent()) return
       const { records, angle, requestedId } = catalog
@@ -70,7 +70,7 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
     }).finally(() => {
       if (isCurrent()) setBusy(false)
     })
-  }, [queryReady, begin, token, viewing, filters, query, initialFileGroup, initialRecordId, explicit, matchList])
+  }, [queryReady, begin, token, viewing, filters, query, target, matchList])
 
   const ready = result?.query === query && result.isCurrent()
   const records = useMemo(() => (result?.records ?? []).map(record => displaySampleNumber(record, sampleNumbers)),
@@ -87,10 +87,11 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
     setBusy(true)
     setRevision(value => value + 1)
   }
-  const openFile = (fileGroup: string, opened?: { sha: string; path: string }) => {
-    setExplicit(false)
+  const openFile = (fileGroup: string, opened?: { sha: string; path: string }, recordId?: string) => {
+    setTarget(recordId ? { fileGroup, recordId } : undefined)
     if (opened) setFileNames(current => ({ ...current, [opened.sha]: opened.path.split(/[\\/]/).pop() || opened.path }))
-    changeFilters({ fileGroup, ...(opened && { sourceKind: 'raw', search: opened.sha, angleFilter: 'all' }) })
+    changeFilters({ fileGroup, ...(opened && { sourceKind: 'raw', search: opened.sha, angleFilter: 'all' }),
+      ...(recordId && { sourceKind: 'all', search: '', angleFilter: 'all' }) })
     refresh()
     if (result?.group === fileGroup) {
       // Keep the last confirmed plot while the same file is rechecked.
@@ -109,7 +110,7 @@ export function useSpectrumCatalog({ token, viewing, onToast, scopeKey, userId, 
   }
   const filePicker = {
     filters, files: result?.files ?? [], fileNames, changeFilters,
-    missing: result?.missing ?? explicit, currentGroup: result?.group ?? '',
+    missing: result?.missing ?? !!target, currentGroup: result?.group ?? '',
   }
   return {
     restoration, hasExplicitTarget, filePicker, selection, dispatch, revision, query, ready, busy,

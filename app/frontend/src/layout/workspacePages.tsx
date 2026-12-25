@@ -13,7 +13,6 @@ import { HelpPage } from '../pages/help/HelpPage'
 import { AboutPage } from '../pages/about/AboutPage'
 import type { Updates } from '../platform/updates'
 import { UsersPage } from '../pages/auth/UsersPage'
-import { AuditPage } from '../pages/auth/AuditPage'
 
 const MethodsPage = pageOnDemand(() => import('../pages/methods/MethodsPage').then(m => m.MethodsPage))
 const MigrationWorkspace = pageOnDemand(() => import('../pages/migration/MigrationWorkspace').then(m => m.MigrationWorkspace))
@@ -176,6 +175,7 @@ export const workspacePages: Record<Page, PageRegistration> = {
         <AnalysisPage key={JSON.stringify([identity.userId, identity.permissionsKey, identity.methodVersionId])}
           {...identity} token={token} initialView={initialView} explicitInitialView={target.explicitView && initialView !== 'raw'}
           navigationId={target.navigationId} onViewChange={onAnalysisViewChange} canExecute={user.permissions.includes('analysis.execute')}
+          canManageSamples={user.permissions.includes('acquisition.write')}
           canIntervene={user.permissions.includes('analysis.intervene')} canQuality={user.permissions.includes('analysis.quality')}
           canCurve={user.permissions.includes('analysis.curve')} canPrint={user.permissions.includes('analysis.print')}
           canReadReports={user.permissions.includes('reports.read')} canWriteReports={user.permissions.includes('reports.write')}
@@ -190,6 +190,5 @@ export const workspacePages: Record<Page, PageRegistration> = {
   },
   help: { render: ({ token, onToast }) => <HelpPage token={token} onToast={onToast} /> },
   about: { render: ({ about, updates, token, user }) => <AboutPage about={about} updates={updates} token={token} permissions={user.permissions} /> },
-  users: { render: ({ token, user, onToast }) => <UsersPage token={token} currentUser={user} onToast={onToast} /> },
-  audit: { render: ({ token }) => <AuditPage token={token} /> }
+  users: { render: ({ token, user, onToast }) => <UsersPage token={token} currentUser={user} onToast={onToast} /> }
 }

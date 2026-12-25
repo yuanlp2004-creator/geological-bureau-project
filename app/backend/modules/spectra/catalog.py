@@ -219,22 +219,23 @@ class SpectrumCatalog:
         return hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
     @staticmethod
-    def _session_numbers(db, identifier: str) -> list[dict]:
+    def _session_numbers(db, identifier: str, *, task=False) -> list[dict]:
         from ..acquisition import AcquisitionService
 
         # A capture session may span many tasks. Keep acquisition order even if a later
         # queue row was prepared first. Never infer batch membership from a display name.
-        index = AcquisitionService.spectrum_index_sql(sample_session=True)
+        index = AcquisitionService.spectrum_index_sql(sample_session=not task)
+        restriction = "WHERE sample.task_id=:task_id AND sample.task_kind='sample'" if task else ''
         rows = db.execute(f"""SELECT sample.id, sample.task_id, sample.queue_item_id, sample.sample_name,
                 sample.number_position, sample.number_group, sample.capture_name
-            FROM ({index}) sample
-            ORDER BY sample.id LIMIT 1001""", {'sample_session_id': identifier})
+            FROM ({index}) sample {restriction}
+            ORDER BY sample.sort_time,sample.sort_slot LIMIT 1001""", {'sample_session_id': identifier, 'task_id': identifier})
         sequence = {}
         records = []
         for row in rows:
-            key = ('row', row['queue_item_id']) if row['queue_item_id'] is not None else ('task', row['task_id'])
+            key = ('row', row['queue_item_id']) if not task and row['queue_item_id'] is not None else ('task', row['task_id'])
             name = row['capture_name'] or None
-            number = sequence.setdefault(key, len(sequence) + 1) if name else (0 if row['queue_item_id'] is not None else -1)
+            number = 0 if task else (sequence.setdefault(key, len(sequence) + 1) if name else (0 if row['queue_item_id'] is not None else -1))
             # An explicit clear is a saved override, even though its number is zero.
             if row['number_position'] is not None:
                 name, number = row['sample_name'], row['number_position']
@@ -248,6 +249,8 @@ class SpectrumCatalog:
             raise SpectrumViewerError('spectrum_numbering_group_invalid', '所选谱文件不能录入样号', status_code=422)
         if prefix == 'session':
             records = self._session_numbers(db, identifier)
+        elif prefix == 'task' and identifier.isascii() and identifier.isdigit():
+            records = self._session_numbers(db, identifier, task=True)
         elif prefix == 'raw':
             rows = SpectrumSources(db).numbering_rows(identifier)
             if any(row['format'] not in {'cdt', 'cmt'} for row in rows):

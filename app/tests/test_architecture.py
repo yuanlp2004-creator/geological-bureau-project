@@ -95,7 +95,7 @@ def test_generated_manifest_matches_registered_modules() -> None:
     prepared_entry = next(entry for entry in entries if entry['key'] == 'tools.prepared-import')
     assert prepared_entry['page'] == 'prepared-import' and prepared_entry['required_context'] == 'current_method'
     device_entry = next(entry for entry in entries if entry["key"] == "tools.devices")
-    assert (device_entry["label"], device_entry["view"]) == ("设备连接", "device")
+    assert (device_entry["label"], device_entry["view"]) == ("软件设置", "device")
     assert set(device_entry["required_any"]) == {"devices.read", "settings.read"}
     alignment = next(entry for entry in entries if entry["key"] == "tools.alignment")
     assert (alignment["label"], alignment["view"]) == ("调试对中", "alignment")
@@ -106,6 +106,8 @@ def test_generated_manifest_matches_registered_modules() -> None:
     assert next(entry for entry in entries if entry["key"] == "analysis-tests.evaporation-curves")["page"] == "evaporation-curves"
     assert {"postprocessing", "reports"} <= {entry["page"] for entry in entries if entry["group"] == "data"}
     assert len({entry["key"] for entry in entries}) == len(entries)
+    assert any(entry["key"] == "system.users" and entry["page"] == "users" for entry in entries)
+    assert not any(entry["key"] == "system.audit" or entry["page"] == "audit" for entry in entries)
     assert {
         "workspace",
         "methods",

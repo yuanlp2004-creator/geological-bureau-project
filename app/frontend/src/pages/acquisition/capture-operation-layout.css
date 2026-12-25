@@ -147,13 +147,12 @@
 :root .app-shell .legacy-capture-desk .capture-record-table col.record-indicator { width: 20px; }
 :root .app-shell .legacy-capture-desk .capture-record-table :is(th, td):first-child { width: 20px; padding: 0; text-align: center; vertical-align: middle; }
 :root .app-shell .legacy-capture-desk .capture-record-table col.record-number { width: 34px; }
-:root .app-shell .legacy-capture-desk .capture-record-table col.record-sequence { width: 50px; }
 :root .app-shell .legacy-capture-desk .capture-record-table tbody tr[aria-selected='true'] > td { background: var(--spec-row-selected-bg); color: var(--spec-row-selected-fg); }
 :root .app-shell .legacy-capture-desk .capture-record-table tbody tr[aria-selected='true'] :is(button,strong) { color: inherit; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk:not(.left-closed):has(.spectroscopy-records[data-record-kind='sample']) { --capture-left: 232px; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-records[data-record-kind='sample'] .capture-record-table col.record-indicator { width: var(--capture-record-indicator, 18px); }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-records[data-record-kind='sample'] .capture-record-table col.record-number { width: var(--capture-record-number, 52px); }
-:root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-records[data-record-kind='sample'] .capture-record-table col.record-sequence { width: var(--capture-record-sequence, 64px); }
+:root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-records[data-record-kind='sample'] .capture-record-table col.record-concentration { width: 40px; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-records[data-record-kind='sample'] .capture-record-table th { padding: 2px 4px; font-size: 12px; line-height: 20px; font-weight: 500; white-space: nowrap; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-records[data-record-kind='sample'] .capture-record-table :is(th:first-child,th:last-child,td:first-child) { width: auto; }
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk .spectroscopy-records[data-record-kind='sample'] .capture-record-table :is(th,td):first-child { padding-inline: 0; }
@@ -162,7 +161,6 @@
     --capture-left: 204px;
     --capture-record-indicator: 16px;
     --capture-record-number: 46px;
-    --capture-record-sequence: 60px;
   }
 }
 :root .app-shell .legacy-capture-desk .legacy-record-footer { display: none; }
@@ -204,6 +202,15 @@
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .capture-plot-frame .spectrum-plot-stage { flex: 1; height: 0; }
 :root .app-shell .legacy-capture-desk .capture-plot-frame .legacy-spectrum-visual { margin: 0; padding: 0; border: 0; background: transparent; }
 :root .app-shell .legacy-capture-desk:not(.dispersion-run-panel) .capture-plot-frame .legacy-grayscale { height: 60px; flex-basis: 60px; }
+/* Match analysis on a full-height desk. Keep the strip legible above the 18px axis on shorter screens. */
+:root .app-shell .spectroscopy-workbench[data-mode='sample-acquisition'] .capture-plot-frame .legacy-grayscale {
+  --strip-height: 106px;
+  @media (max-height: 800px) { --strip-height: 88px; }
+  @media (max-height: 700px) { --strip-height: 76px; }
+  margin-top: 6px;
+  height: var(--strip-height);
+  flex-basis: var(--strip-height);
+}
 /* The command buttons can scroll into view above an expanded message pane.
    Keep the saved spectrum inside the page scrollport, independent of the side rails. */
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .spectroscopy-console.legacy-capture-desk.dispersion-run-panel {

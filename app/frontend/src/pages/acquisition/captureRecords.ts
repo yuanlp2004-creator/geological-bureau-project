@@ -40,8 +40,12 @@ export function captureRecords(formal: AcquisitionTask | null | undefined, tasks
   }
   const completed = Array.from(sources.values()).flatMap(task => task.samples.filter(sample =>
     sample.task_id === task.id && sample.sample_kind !== 'preheat' && sample.bands.length > 0
-    && sample.finalized && !sample.discarded && sample.status === 'completed'))
-    .sort((a, b) => a.id - b.id)
+    && sample.finalized && !sample.discarded && !sample.sample_hidden && sample.status === 'completed'))
+    .sort((a, b) => {
+      if (formal?.task_kind !== 'sample') return a.id - b.id
+      if (typeof a.sample_order === 'number' && typeof b.sample_order === 'number') return a.sample_order - b.sample_order
+      return Date.parse(a.completed_at ?? a.created_at) - Date.parse(b.completed_at ?? b.created_at) || a.id - b.id
+    })
   return { sources, completed }
 }
 

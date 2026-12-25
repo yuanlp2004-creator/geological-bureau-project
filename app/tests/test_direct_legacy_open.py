@@ -71,6 +71,8 @@ def test_real_method_and_result_files_open_without_manual_stage(workspace, tmp_p
     for fmt, purpose in [('pdt', 'recalculate'), ('dat', 'reports')]:
         path = Path(shutil.copy2(source_file(fmt), original / ('old.' + fmt)))
         before[path.name] = _facts(path)
+        probe = client.post('/api/v1/settings/open-work-file', json={'path': str(path), 'purpose': purpose})
+        assert probe.is_success and probe.json() == {'legacy': True}
         opened = client.post('/api/v1/legacy-migration/open-file', json={'path': str(path), 'purpose': purpose})
         assert opened.status_code == 200, opened.text
         if fmt == 'pdt':
@@ -84,6 +86,22 @@ def test_real_method_and_result_files_open_without_manual_stage(workspace, tmp_p
             assert client.get('/api/v1/reports/legacy-sources').json()[0]['id'] == opened.json()['record_ids'][0]
     assert {p.name: _facts(p) for p in original.iterdir()} == before
     assert not list(original.glob('*.ldb'))
+
+
+def test_jet_sample_detection_is_read_only_and_defers_import_to_legacy_open(workspace, tmp_path):
+    client, runtime = workspace
+    originals = source_file('pdt').parent
+    for fmt in ('cdt', 'cmt'):
+        source = min(originals.glob('*.' + fmt), key=lambda p: p.stat().st_size)
+        path = shutil.copy2(source, tmp_path / ('sample.' + fmt.upper()))
+        before = _facts(path)
+        for purpose in (['analysis', 'spectra', 'full-time'] if fmt == 'cmt' else ['analysis', 'spectra']):
+            probe = client.post('/api/v1/settings/open-work-file', json={'path': str(path), 'purpose': purpose})
+            assert probe.is_success and probe.json() == {'legacy': True}, probe.text
+        assert _facts(path) == before
+    with runtime.database.read() as db:
+        assert not db.execute('SELECT 1 FROM spectrum_migration_runs').fetchone()
+        assert not db.execute("SELECT 1 FROM audit_events WHERE action IN ('legacy_migration.open','work_file.open')").fetchone()
 
 
 def test_invalid_file_or_missing_permissions_never_creates_formal_data(workspace, tmp_path):

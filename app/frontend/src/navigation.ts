@@ -42,7 +42,7 @@ export const navigationGroups: NavigationGroup[] = [
   { id: 'analysis-tests', label: '分析测试', order: 40, description: '准备、摄谱、查看、分析与质控' },
   { id: 'data', label: '数据处理', order: 50, description: '重新计算、打印与导出' },
   { id: 'tools', label: '工具', order: 60, description: '设备校准与旧版迁移' },
-  { id: 'system', label: '系统管理', order: 70, description: '维护、身份与审计' },
+  { id: 'system', label: '系统管理', order: 70, description: '用户权限与数据维护' },
   { id: 'help', label: '帮助', order: 80, description: '离线帮助与软件信息' }
 ]
 

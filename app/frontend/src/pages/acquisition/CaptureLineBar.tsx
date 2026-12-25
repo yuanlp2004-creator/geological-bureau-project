@@ -9,8 +9,8 @@ export function CaptureLineBar({ lineSelector, lines = [], value = '', choose, d
   return <div className="spectroscopy-line-bar" aria-label="谱线与曝光区间">
     <label><span>选择谱线:</span><select ref={lineSelector} aria-label="选择谱线" value={value} disabled={disabled || !lines.length} title={!lines.length ? unavailable : '查看当前任务谱线'}
       onChange={event => choose?.(event.target.value)}>
-      <option value="" />
       {lines.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+      <option value="" aria-label="取消选择" />
     </select></label>
     <label><span>定位谱线:</span><input aria-label="定位谱线" title={locate ? `输入${location}（1起），按回车定位` : '当前谱线波长（nm），只读观察'} readOnly={!locate}
       data-observation-input={locate ? 'true' : undefined}

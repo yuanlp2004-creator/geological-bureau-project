@@ -29,6 +29,10 @@ test('sample preview and merged values distinguish capped and estimated values f
   assert.equal(sampleValueText(1.005, 2, { range_label: '' }, '%'), '1.01 %')
   assert.equal(sampleValueText(42.75, 2, { range_label: '超上限·封顶', range_limited: true }, 'ug/g'),
     '超上限·封顶（兼容值 42.75 ug/g）')
+  assert.equal(sampleValueText(-12.34, 2, { range_label: '低于下限', range_limited: false }, 'ug/g'),
+    '低于下限（估计值 -12.34 ug/g）')
+  assert.equal(sampleValueText(183.75, 2, { range_label: '高于上限', range_limited: false }, 'ug/g'),
+    '高于上限（估计值 183.75 ug/g）')
   assert.equal(sampleValueText(1e-12, 2, { range_label: '含量低于下限' }), '含量低于下限（估计值 1.00000e-12）')
   assert.equal(sampleValueText(1e38, 2, { range_label: '高于上限' }), '高于上限（估计值 1.00000e+38）')
   assert.equal(sampleValueText(null, 3, { range_label: '内标无效' }), '内标无效')

@@ -29,7 +29,7 @@ from ..schemas.methods import (
     SpectralLineReorder,
 )
 from ..auth import Session
-from ..modules.methods import MethodDomainError
+from ..modules.methods import MethodDomainError, export_method_file
 from ..runtime import Runtime
 from .dependencies import get_runtime, require_permission
 from .errors import http_error, translate_errors
@@ -108,6 +108,20 @@ def create_method(
 ) -> MethodResponse:
     with translate_errors(MethodDomainError):
         return MethodResponse(**runtime.methods_service().create(payload, session.user_id))
+
+
+@router.get("/api/v1/methods/work-file/export", response_class=Response, tags=["methods"])
+def download_method_file(
+    method_id: int | None = Query(default=None, ge=1, lt=2**63),
+    session: Session = Depends(require_permission("methods.read")),
+    *,
+    runtime: Runtime = Depends(get_runtime),
+) -> Response:
+    with translate_errors(MethodDomainError):
+        data = export_method_file(runtime.database, method_id, session.user_id)
+    name = f"method-{method_id}.mtd" if method_id is not None else "methods.mtd"
+    return Response(data, media_type="application/json",
+                    headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
 
 
 @router.get("/api/v1/methods/{method_id}", response_model=MethodResponse, tags=["methods"])

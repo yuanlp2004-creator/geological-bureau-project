@@ -24,6 +24,19 @@ def test_default_roots_find_checkout_sources_from_unrelated_cwd(tmp_path, monkey
     assert legacy.resolve() in legacy_sources.default_roots()
 
 
+def test_discovery_ignores_native_method_and_preliminary_files_but_scans_children(tmp_path):
+    folder = tmp_path / "legacy"
+    folder.mkdir()
+    for name, head in [("DIRECT.MTD", b'{"format":"geospectrum-method-v1"}'),
+                       ("test.wdt", b"PK\x03\x04"), ("test.edt", b"PK\x03\x04")]:
+        (tmp_path / name).write_bytes(head)
+        (folder / name).write_bytes(b"\x00\x01\x00\x00Standard Jet DB\x00")
+    for kind, count in (("methods", 1), ("spectra", 2)):
+        found = legacy_sources.discover_sources(kind, str(tmp_path))["candidates"]
+        assert len(found) == count
+        assert all(Path(row["path"]).parent == folder for row in found)
+
+
 def test_discovery_pairs_only_same_directory_and_preserves_sources(tmp_path):
     for folder, names in (
         ("旧版", ["direct.MTD", "DIRECT.cfg", "Direct.OPT", "光谱.CDT", "结果.pdt"]),

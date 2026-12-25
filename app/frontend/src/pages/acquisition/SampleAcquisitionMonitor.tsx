@@ -8,6 +8,7 @@ import { stateLabel } from './acquisitionView'
 import { captureStatusInput } from './spectroscopyStatus'
 import { SpectroscopyConsole } from './SpectroscopyConsole'
 import { useEffect, useState, type ReactNode } from 'react'
+import { useSampleManagement, type ManageSamples } from '../../components/useSampleManagement'
 import { CaptureBandList } from './CaptureBandList'
 import { captureRecords, captureSequences, sampleSessionId } from './captureRecords'
 import { useCaptureRecordNumbers } from './useCaptureRecordNumbers'
@@ -16,6 +17,7 @@ import { CaptureTurnPages } from './CaptureTurnPages'
 import { useFixedSpectrumView } from '../../components/useFixedSpectrumView'
 import { SpectroscopyToolButton } from '../../components/SpectroscopyToolButton'
 import { CaptureMeasurement, useCaptureMeasurement } from './CaptureMeasurement'
+import { CompletedSampleConcentrations } from './CompletedSampleConcentrations'
 import { AcquisitionMonitoring } from './AcquisitionMonitoring'
 import { briefCompensation } from '../../components/SampleCompensation'
 import type { AcquisitionIntervention } from '../../api/acquisition'
@@ -27,6 +29,7 @@ type PanelProps = {
   active?: boolean
   canExport: boolean
   canReadSpectra: boolean
+  canReadAnalysis: boolean
   canReadMethods: boolean
   canWrite: boolean
   canWriteSamples: boolean
@@ -38,6 +41,7 @@ type PanelProps = {
   sampleInput?: ReactNode
   selected: AcquisitionTask | null
   formalTask?: AcquisitionTask | null
+  onManageSamples?: ManageSamples
   recordTasks?: readonly AcquisitionTask[]
   recordQueue?: SampleQueue
   hasQueuedSample?: boolean
@@ -56,10 +60,10 @@ type PanelProps = {
 }
 
 export function SampleAcquisitionMonitor({
-  token, active = true, canExport, canReadSpectra, canReadMethods, canWrite, onToast, finish, canFinish, inputToolbar, sampleInput,
+  token, active = true, canExport, canReadSpectra, canReadAnalysis, canReadMethods, canWrite, onToast, finish, canFinish, inputToolbar, sampleInput,
   selected,
   canWriteSamples, sampleMode,
-  formalTask, recordTasks = [], recordQueue, hasQueuedSample = false,
+  formalTask, onManageSamples, recordTasks = [], recordQueue, hasQueuedSample = false,
   onShowFormalTask,
   onChooseTurnTask,
   apply, intervene,
@@ -148,6 +152,7 @@ export function SampleAcquisitionMonitor({
   }
   const measurementTask = (!observedSample || measurementOpen) && !isPreheat && selected?.task_kind === 'sample' ? selected : undefined
   const measuring = measurementOpen && Boolean(measurementTask)
+  const canShowConcentrations = active && sampleMode && !isPreheat && !measuring && canReadAnalysis
   const measurement = useCaptureMeasurement(token, measuring ? measurementTask : undefined, turnIndex, ccd)
   const observedSlot = observedSample?.bands.findIndex(item => item.ccd_index === ccd && (!plotTask?.turns || item.turn_index === turnIndex)) ?? -1
   const observedKey = `${token}:${plotTask?.id}:${observedSample?.id}:${turnIndex}:${ccd}`
@@ -166,7 +171,8 @@ export function SampleAcquisitionMonitor({
   }, [previewKey])
   useEffect(() => { setSampleId(null) }, [selected?.id])
   useEffect(() => { if (acquiring) setSampleId(null) }, [acquiring])
-  const newestSampleId = completed.filter(sample => sample.task_id === formal?.id).slice(-1)[0]?.id
+  const newestSampleId = completed.filter(sample => sample.task_id === formal?.id)
+    .sort((a, b) => Date.parse(b.completed_at ?? b.created_at) - Date.parse(a.completed_at ?? a.created_at) || b.id - a.id)[0]?.id
   useEffect(() => {
     if (!isPreheat && newestSampleId !== undefined && ['completed', 'between_repeats', 'stopped', 'failed'].includes(selected?.status ?? '')) setSampleId(newestSampleId)
   }, [selected?.id, selected?.status, newestSampleId, isPreheat])
@@ -258,6 +264,12 @@ export function SampleAcquisitionMonitor({
   const displayError = preview?.error || (!observedSample && preheatComplete ? preheatError?.key === preheatKey ? preheatError.message : '' : error)
   const recordIndex = completed.findIndex(sample => sample.id === sampleId)
   const canBrowseRecords = !busy && !acquiring && !isPreheat && !recordNumbers.recordLocked
+  const management = useSampleManagement(completed.map(item => ({ ...item, name: recordName(item, true) })),
+    observedSample?.id ?? null, !active || !canBrowseRecords || measuring || !formalEnded || Boolean(retryStop),
+    onManageSamples && (async (change, focusId) => {
+      await onManageSamples(change, focusId)
+      setSampleId(focusId ?? null)
+    }), onToast)
   const measurementAction = measurementTask && <SpectroscopyToolButton icon="crosshair" label="测量观察" aria-pressed={measuring}
     onClick={() => { measurement.reset(); setMeasurementOpen(value => !value) }} />
   const interval = captureLines.appliedBand?.interval
@@ -298,11 +310,19 @@ export function SampleAcquisitionMonitor({
       recordValue={String(selected?.id ?? '')} recordChoices={selected ? [{ value: String(selected.id), name: selected.sample_name || selected.name }] : []}
       repeats={selected?.repeat_count}
       viewLabel={`${measuring ? '原始燃烧帧' : observedSample ? `已保存谱带 · ${recordName(observedSample, true)} / ${observedSample.repeat_index + 1}` : preheatComplete ? '预热燃烧谱图 · 仅观察' : '实时谱图'}${turn ? ` · ${turn.angle_deg}°` : ''}`}
-      records={<><CaptureBandList title={!sampleMode ? '蒸发谱带' : sampleTitle}
+      records={<><CaptureBandList management={management} title={!sampleMode ? '蒸发谱带' : sampleTitle}
         actions={sampleMode && recordNumbers.actions} variant={sampleMode ? 'sample' : 'band'} showReturn={sampleMode}
         emptyText={isPreheat ? '尚无正式谱带。预热仅供观察，不生成正式谱带。' : '当前任务没有已保存的正式谱带。'}
-        rows={completed.map(sample => ({ id: sample.id, name: recordName(sample, true), sequence: recordSequence(sample), notice: sample.compensation_notice,
-          detail: sampleMode ? `重复 ${sample.repeat_index + 1} · ${selected?.turns?.multiple ? `${selected.turns.plan.length} 转角 · ` : ''}${new Set(sample.bands.map(band => band.ccd_index)).size} CCD` : undefined }))}
+        rows={completed.map(sample => {
+          const name = recordName(sample, true)
+          const sequence = sampleMode ? recordSequence(sample) : undefined
+          return { id: sample.id, name, notice: sample.compensation_notice,
+            detail: sampleMode ? [sequence && sequence > 0 ? `样品序号 ${sequence}` : null, `重复 ${sample.repeat_index + 1}`,
+              selected?.turns?.multiple ? `${selected.turns.plan.length} 转角` : null,
+              `${new Set(sample.bands.map(band => band.ccd_index)).size} CCD`].filter(Boolean).join(' · ') : undefined,
+            concentrations: canShowConcentrations && <CompletedSampleConcentrations key={`${sample.id}:${captureLines.positionRevision}`}
+              token={token} sample={sample} name={name} inherited={observedSample?.id === sample.id && captureLines.inherited} /> }
+        })}
         selected={measuring ? null : observedSample?.id ?? null} disabled={!canBrowseRecords} onChoose={id => {
           setMeasurementOpen(false)
           measurement.reset()
@@ -339,6 +359,7 @@ export function SampleAcquisitionMonitor({
           ccdIndex={measuring ? measurement.scope?.ccd ?? ccd : ccd}
           markers={measurementMatchesPlot ? captureLines.markers : []} focusPoint={measurementMatchesPlot ? captureLines.focusPoint : null} focusRevision={captureLines.focusRevision}
           context={{ fixed, scope: `${selected.task_kind}:${selected.method_id}:${selected.method_version}:${turnIndex}:${ccd}`, pointDetails: plotDetails, detailDock,
+            record: `${plotTask?.id}:${turnIndex}:${observedSample?.id ?? 'live'}`, followingLine: captureLines.followingLine,
             lineMenu: captureLines.lineMenu, chooseMarker: captureLines.chooseMarker }}
           ccdNavigation={{ current: ccd, indices: visibleCcds, choose: setCcdIndex }}
           label={measuring ? `CCD ${(measurement.scope?.ccd ?? ccd) + 1} 原始燃烧帧` : `CCD ${ccd + 1} ${previewKey ? '燃烧帧（本轮尚未完成）' : !observedSample && preheatComplete ? '预热燃烧谱图（仅观察）' : `${selected.task_kind === 'evaporation' ? '蒸发' : '样品'}${observedSample ? '已保存均值谱带' : '采集曲线'}`}${angle === undefined ? '' : ` · ${angle}°`}`}

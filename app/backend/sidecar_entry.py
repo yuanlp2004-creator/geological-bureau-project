@@ -66,11 +66,15 @@ def main() -> None:
 
 
 def _serve(args, data_dir, process_key, recovery):
+    from backend.data_location import startup_directory
     from backend.upgrade import prepare_database_upgrade, prepare_legacy_data_directory
 
     legacy_data_dir = os.environ.get("GEOSPECTRUM_LEGACY_DATA_DIR")
-    if legacy_data_dir:
+    if legacy_data_dir and not (data_dir / "data-location.json").exists():
         prepare_legacy_data_directory(Path(legacy_data_dir), data_dir)
+    startup_dir = data_dir
+    apply_location = recovery is None or os.environ.get("GEOSPECTRUM_APPLY_DATA_LOCATION") == "1"
+    data_dir = startup_directory(startup_dir, apply_pending=apply_location)
     prepare_database_upgrade(data_dir / "geospectrum.sqlite3")
     # 推迟导入 ``backend.main``，直到磁盘数据可以安全打开；
     # 应用工厂只装配对象，lifespan 在启动时打开已经校验的数据库。
@@ -79,7 +83,8 @@ def _serve(args, data_dir, process_key, recovery):
     from backend.config import AppConfig
     from backend.runtime import Runtime
 
-    runtime = Runtime(AppConfig(data_dir=data_dir), process_key=process_key, sidecar_recovery=recovery)
+    runtime = Runtime(AppConfig(data_dir=data_dir, startup_dir=startup_dir),
+                      process_key=process_key, sidecar_recovery=recovery)
     application = main_module.create_app(runtime=runtime)
     server_class = DesktopServer if recovery is not None else uvicorn.Server
     server = server_class(uvicorn.Config(application, host=args.host, port=args.port, log_level="info"))

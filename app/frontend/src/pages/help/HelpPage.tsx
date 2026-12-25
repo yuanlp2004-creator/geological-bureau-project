@@ -19,7 +19,9 @@ export function HelpPage({ token, onToast }: { token: string; onToast: (message:
       const result = await api.helpTopics(token, value)
       if (id !== requestId.current) return
       setTopics(result)
-      setSelected(current => result.find(topic => topic.slug === current?.slug) ?? result[0] ?? null)
+      setSelected(current => value.trim()
+        ? result[0] ?? null
+        : result.find(topic => topic.slug === current?.slug) ?? result[0] ?? null)
     } catch (error) {
       if (id === requestId.current) onToast(error instanceof Error ? error.message : '无法读取帮助内容')
     }
@@ -42,9 +44,9 @@ export function HelpPage({ token, onToast }: { token: string; onToast: (message:
   }
 
   function topicRow(topic: HelpTopic) {
-    const term = query.trim()
-    const hint = searching && !topic.title.includes(term)
-      ? topic.keywords.find(word => word.includes(term)) ?? (topic.body.includes(term) ? term : '')
+    const term = query.trim().toLowerCase()
+    const hint = searching && !topic.title.toLowerCase().includes(term)
+      ? topic.keywords.find(word => word.toLowerCase().includes(term)) ?? (topic.body.toLowerCase().includes(term) ? query.trim() : '')
       : ''
     return <button type="button" key={topic.slug} className={`help-topic-row ${selected?.slug === topic.slug ? 'active' : ''}`}
       aria-pressed={selected?.slug === topic.slug} onClick={() => {
@@ -61,7 +63,7 @@ export function HelpPage({ token, onToast }: { token: string; onToast: (message:
         <h2>主题目录</h2>
         <div className="search-field">
           <Search size={15} />
-          <input aria-label="搜索帮助主题" value={query} placeholder="搜索主题或错误码" onChange={event => search(event.target.value)} />
+          <input aria-label="搜索帮助主题" value={query} maxLength={120} placeholder="搜索主题或错误码" onChange={event => search(event.target.value)} />
           {query && <button type="button" className="help-search-clear" aria-label="清空搜索" onClick={() => search('')}><X size={14} /></button>}
         </div>
         <div className="help-topic-list">

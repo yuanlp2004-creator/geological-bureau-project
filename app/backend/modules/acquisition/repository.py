@@ -9,6 +9,7 @@ from ...db import Database, utc_now
 from ..devices import DeviceProfiles
 from ..sample_queues import SampleQueueError, SampleQueueService, normalize_name
 from .codec import average_points
+from .sample_list import require_visible, sample_order
 from .monitoring import normalize_monitoring_config
 from .monitoring_repository import (
     attempt_key,
@@ -25,14 +26,18 @@ _ANALYSIS_SAMPLE_SELECT = """
            CASE WHEN n.sample_id IS NULL THEN s.sample_name ELSE COALESCE(n.number_name, '') END AS sample_name,
            n.number_group, n.number_position,
            json_extract(t.excitation_condition_json, '$.capture_turn.multiple') AS single_of_multiple,
-           t.name AS task_name, t.method_version_id, t.method_id, t.method_version,
+           t.name AS task_name, t.method_version_id, t.method_id, t.method_version,t.task_kind,t.discarded_at,
+           coalesce(nullif(json_extract(t.simulator_json,'$.measure_time'),''),s.completed_at) AS completed_at,
+           json_extract(t.excitation_condition_json,'$.sample_session_id') AS sample_session_id,
+           l.hidden_at IS NOT NULL AS sample_hidden,
            s.status='completed' AND s.finalized=1 AS completed_and_finalized,
            s.sample_kind='preheat' AS preheat,
            t.naming_mode='post' AND s.sample_name IS NOT s.sample_name_original AS post_named,
            EXISTS(SELECT 1 FROM acquisition_management_tasks m WHERE m.task_id=t.id) AS management_sample,
-           EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id) AS discarded
+           l.hidden_at IS NOT NULL OR EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id) AS discarded
     FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id
     LEFT JOIN acquisition_sample_numbers n ON n.sample_id=s.id
+    LEFT JOIN acquisition_sample_list l ON l.sample_id=s.id
 """
 
 
@@ -87,6 +92,7 @@ class AcquisitionRepository:
         from .turns import decoded_bands
         result = dict(row)
         result["finalized"] = bool(result["finalized"])
+        result["sample_hidden"] = bool(result.get("sample_hidden"))
         disposal = db.execute("SELECT * FROM acquisition_sample_disposals WHERE sample_id=?", (row["id"],)).fetchone()
         result["discarded"] = disposal is not None
         result["disposal"] = dict(disposal) if disposal else None
@@ -108,7 +114,7 @@ class AcquisitionRepository:
         return result
 
     def _task_dict(
-        self, task_id: int, db: sqlite3.Connection | None = None, *, include_points: bool = False
+        self, task_id: int, db: sqlite3.Connection | None = None, *, include_points: bool = False, order=None
     ) -> dict[str, Any]:
         if db is None:
             with self.database.read() as connection:
@@ -178,9 +184,17 @@ class AcquisitionRepository:
         samples = [
             self._sample_dict(row, db)
             for row in db.execute(
-                "SELECT * FROM acquisition_samples WHERE task_id=? ORDER BY repeat_index", (task_id,)
+                "SELECT s.*, l.hidden_at IS NOT NULL AS sample_hidden FROM acquisition_samples s "
+                "LEFT JOIN acquisition_sample_list l ON l.sample_id=s.id WHERE s.task_id=? ORDER BY s.repeat_index", (task_id,)
             ).fetchall()
         ]
+        if samples and task['task_kind'] == 'sample':
+            if order is None:
+                terminal = task['status'] in {'completed', 'between_repeats', 'stopped', 'failed'}
+                order = sample_order(db, task['method_version_id']) if terminal and any(s['finalized'] for s in samples) else {}
+            for sample in samples:
+                sample['sample_order'] = order.get(sample['id'])
+                sample['sample_session_id'] = result['excitation_condition'].get('sample_session_id')
         result["samples"] = samples
         result["messages"] = [
             dict(row) | {"details": json.loads(row["details_json"] or "{}")}
@@ -254,23 +268,27 @@ class AcquisitionRepository:
                     (*args, max(1, min(int(limit), 200)), max(0, int(offset))),
                 ).fetchall()
             ]
-            return [self._task_dict(task_id, db) for task_id in ids]
+            order = sample_order(db) if ids and task_kind != 'evaporation' else {}
+            return [self._task_dict(task_id, db, order=order) for task_id in ids]
 
     @staticmethod
     def analysis_sample_options(db: sqlite3.Connection) -> list[dict[str, Any]]:
-        return [
-            dict(row)
+        order = sample_order(db)
+        samples = [
+            dict(row, sample_order=order.get(row['id']), sample_hidden=False)
             for row in db.execute(
-                f"""SELECT id, sample_name, sample_name_original, number_position, number_group,
+                f"""SELECT id, sample_name, sample_name_original, number_position, number_group, sample_session_id, completed_at,
                            sample_kind, repeat_index, result_sha256 AS input_sha256,
                            task_id AS acquisition_task_id, task_name AS acquisition_task_name,
                            method_version_id, method_id, method_version
                     FROM ({_ANALYSIS_SAMPLE_SELECT})
                     WHERE completed_and_finalized AND NOT preheat AND NOT discarded AND NOT COALESCE(single_of_multiple, 0)
                           AND method_version_id IS NOT NULL
-                    ORDER BY task_id DESC, repeat_index"""
+                    ORDER BY completed_at, id"""
             )
         ]
+        by_id = {sample['id']: sample for sample in samples}
+        return [by_id[i] for i in order if i in by_id]
 
     @staticmethod
     def analysis_sample_inputs(db: sqlite3.Connection, sample_ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -349,7 +367,10 @@ class AcquisitionRepository:
                 utc_now(),
             ),
         )
-        return int(cursor.lastrowid)
+        from .observations import inherit_positions
+        sample_id = int(cursor.lastrowid)
+        inherit_positions(db, task, sample_id)
+        return sample_id
 
     def _current_sample(self, db: sqlite3.Connection, task_id: int, repeat_index: int) -> sqlite3.Row:
         row = db.execute(
@@ -549,6 +570,7 @@ class AcquisitionRepository:
             ).fetchone()
             if task is None or sample is None:
                 raise AcquisitionError("acquisition_sample_not_found", "采集样品不存在", status_code=404)
+            require_visible(db, [sample_id])
             if db.execute("SELECT 1 FROM acquisition_sample_disposals WHERE sample_id=?", (sample_id,)).fetchone():
                 raise AcquisitionError("sample_discarded", "已删除样品不能重命名", status_code=409)
             option = db.execute("SELECT name_length FROM acquisition_task_options WHERE task_id=?", (task_id,)).fetchone()
@@ -571,13 +593,15 @@ class AcquisitionRepository:
                     (sample_id,),
                 ).fetchall()
             ]
-            # 同一任务的多个重复代表同一样品，采集后命名要同步这些重复及任务名称。
+            # Only the surviving repeats follow the task's new name.
+            visible = ("SELECT id FROM acquisition_samples WHERE task_id=? AND id NOT IN "
+                       "(SELECT sample_id FROM acquisition_sample_list WHERE hidden_at IS NOT NULL)")
             db.execute(
-                "UPDATE acquisition_samples SET sample_name=?, updated_at=? WHERE task_id=?", (name, utc_now(), task_id)
+                f"UPDATE acquisition_samples SET sample_name=?, updated_at=? WHERE id IN ({visible})",
+                (name, utc_now(), task_id)
             )
             # A later explicit whole-task rename supersedes any earlier list assignment.
-            db.execute("DELETE FROM acquisition_sample_numbers WHERE sample_id IN "
-                       "(SELECT id FROM acquisition_samples WHERE task_id=?)", (task_id,))
+            db.execute(f"DELETE FROM acquisition_sample_numbers WHERE sample_id IN ({visible})", (task_id,))
             db.execute(
                 "UPDATE acquisition_tasks SET sample_name=?, naming_mode='post', updated_at=? WHERE id=?",
                 (name, utc_now(), task_id),

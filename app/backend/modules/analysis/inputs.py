@@ -7,7 +7,7 @@ from ..calculation_profile import calculation_profile
 from ..methods import MethodService, MethodDomainError
 from ..spectral_lines import exposure_interval, method_standard_names
 from .errors import AnalysisError
-from .rules import _operational_lines
+from .rules import _operational_lines, internal_standard_diagnostic
 
 
 def _analysis_sample_kind(row: dict[str, Any], name: str, standards: set[str]) -> str:
@@ -208,8 +208,9 @@ class AnalysisInputs:
             offsets = turn_offsets.setdefault(intermediates.get('turn_index'), {})
             offsets[str(row["line_id"])] = int(row["peak_position"] - corrected_expected)
         if interval is not None and line.get('internal_standard_mode') == 'line' and not line.get('legacy_mapped_internal'):
-            internal = next((item for item in lines if item['id'] == line['internal_standard_line_id']), None)
-            prior = prior_results.get(str(line['internal_standard_line_id']))
+            internal = next((item for item in lines if item['id'] == line.get('internal_standard_line_id')
+                             and item['line_type'] == 'internal_standard'), None)
+            prior = prior_results.get(str(line.get('internal_standard_line_id')))
             prior_interval = json.loads(prior['intermediates_json']).get('measurement_interval') if prior else None
             if internal is not None and tuple(prior_interval or ()) != tuple(interval):
                 internal_location = self.line_location(db, sample['acquisition_sample_id'], internal)
@@ -235,7 +236,15 @@ class AnalysisInputs:
                     internal_ccd, internal_point, internal_values, turn_offsets.get(internal_turn, {}), prior_results,
                     run['calculation_profile'], None, fixed_position=internal_fixed)
         offsets = turn_offsets.get(location['turn_index'] if location else None, {})
-        candidate = calculate_candidate(line, lines, sample_position, line_position, ccd_index, expected_float, values,
+        internal_id = str(line.get("internal_standard_line_id"))
+        needs_internal = line["line_type"] == "analysis" and line.get("internal_standard_mode") == "line"
+        missing = needs_internal and (internal_id not in prior_results or not any(
+            item["line_type"] == "internal_standard" and str(item["id"]) == internal_id for item in lines
+        ))
+        # Keep only the detector observation for a broken historic reference. Mark it invalid
+        # before writing the candidate so neither QC nor recalculation can use the raw signal.
+        measured_line = {**line, "internal_standard_mode": "none"} if missing else line
+        candidate = calculate_candidate(measured_line, lines, sample_position, line_position, ccd_index, expected_float, values,
             offsets, prior_results, run["calculation_profile"], forced_position, fixed_position=fixed)
         candidate['intermediates']['position_source'] = (
             'manual_review' if forced_position is not None else 'calibration' if checked
@@ -244,19 +253,19 @@ class AnalysisInputs:
             candidate['intermediates']['saved_capture_position'] = saved_point
         if line["line_type"] == "analysis":
             internal = (candidate if line.get("internal_standard_mode") == "background"
-                        else prior_results.get(str(line.get("internal_standard_line_id"))))
+                        else None if missing else prior_results.get(internal_id))
             try:
                 validate_internal_standard(line, internal, run["calculation_profile"])
             except AnalysisError as exc:
                 # Keep the measured values for review. QC must not use a compatibility
                 # floor or a failed peak search as a valid denominator.
-                candidate["intermediates"]["invalid_internal_standard"] = exc.message
+                candidate["intermediates"]["invalid_internal_standard"] = internal_standard_diagnostic(line, lines, exc.message)
         candidate['intermediates']['exposure_interval'] = interval
         if band['storage_mode'] == 'full_interval':
             candidate['intermediates']['measurement_interval'] = interval or (1, band['burn_frame_count'])
         if location:
             candidate['intermediates'].update(turn_index=location['turn_index'], angle_deg=location['angle_deg'])
-        if interval and line.get('internal_standard_mode') == 'line':
+        if interval and needs_internal and not missing:
             internal_result = prior_results[str(line['internal_standard_line_id'])]
             if 'intermediates_json' in internal_result:
                 internal_result = dict(internal_result)
@@ -294,7 +303,7 @@ class AnalysisInputs:
         turn = location['turn_index'] if location else None
         return anchor['measured_point'] if anchor and anchor['ccd_index'] == ccd_index and anchor.get('turn_index') == turn else fallback
 
-    def prepare_run(self, db: sqlite3.Connection, payload: dict[str, Any], sample_ids: list[int]):
+    def prepare_run(self, db: sqlite3.Connection, payload: dict[str, Any], sample_ids: list[int], *, previous=None):
         from ..acquisition import AcquisitionError, AcquisitionService
 
         by_id = AcquisitionService.analysis_sample_inputs(db, sample_ids)
@@ -354,7 +363,19 @@ class AnalysisInputs:
         standards = method_standard_names(lines)
         numbered_samples = []
         capture_numbering = None
-        if numbering is None and names is None and any(row['number_position'] is not None for row in ordered):
+        if previous is not None:
+            prior = {s['id']: s for s in previous['samples']}
+            names = [prior[row['id']]['name'] for row in ordered]
+            if previous.get('sample_numbering'):
+                # Group by the prior analysis identity, even when repeats are no longer adjacent.
+                numbered = [dict(row, sample_name=prior[row['id']]['name'], number_group='analysis',
+                                 number_position=prior[row['id']]['sample_group_position']) for row in ordered]
+                numbered_samples, capture_numbering = _capture_groups(numbered, standards)
+                numbered_samples = [(by_id[row['id']], *group) for row, *group in numbered_samples]
+                other = [i for i in previous['sample_numbering']['source_sample_ids'] if i not in prior]
+                capture_numbering['source_sample_ids'].extend(other)
+                capture_numbering['entries'].extend({'name': '', 'repeats': 0} for _ in other)
+        elif numbering is None and names is None and any(row['number_position'] is not None for row in ordered):
             numbered_samples, capture_numbering = _capture_groups(ordered, standards)
         if numbering is not None:
             used_standards = set()
@@ -438,6 +459,15 @@ class AnalysisInputs:
                 if kind != row["sample_kind"]:
                     snapshot_samples[-1]["numbered_kind"] = kind
             fixed = snapshot_samples[-1]
+            if previous is not None:
+                old = prior[row['id']]
+                if old['result_sha256'] != row['result_sha256']:
+                    raise AnalysisError('analysis_list_changed', '采集样品内容已变化，请核对原始数据', status_code=409)
+                for key in ('numbered_kind', 'numbered_management_sample', 'number_group', 'number_position',
+                            'sample_name_original', 'capture_name', 'acquisition_task_id'):
+                    fixed.pop(key, None)
+                    if key in old:
+                        fixed[key] = old[key]
             if row['number_position'] is not None or row['post_named'] or fixed['name'] != row['sample_name']:
                 fixed.update(sample_name_original=row['sample_name_original'], capture_name=row['sample_name'],
                              acquisition_task_id=row['task_id'])

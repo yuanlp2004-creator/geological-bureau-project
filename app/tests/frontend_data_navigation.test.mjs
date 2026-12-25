@@ -30,10 +30,10 @@ test('data processing exposes two tasks and keeps partial read roles reachable',
 
 test('device links match the allowed tabs, including settings-only access', () => {
   const links = permissions => navigationEntries(capabilities, permissions).filter(item => item.page === 'acquisition')
-  assert.deepEqual(links(['settings.read']).map(item => item.label), ['设备连接'])
+  assert.deepEqual(links(['settings.read']).map(item => item.label), ['软件设置'])
   assert.deepEqual(links(['mercury-calibration.read']), [])
   const devices = links(['devices.read'])
-  assert.deepEqual(devices.map(item => item.label), ['设备连接', '调试对中'])
+  assert.deepEqual(devices.map(item => item.label), ['软件设置', '调试对中'])
   assert.equal(entryForPage(devices, 'acquisition')?.view, 'device')
   assert.equal(entryForPage(devices, 'acquisition', 'alignment')?.label, '调试对中')
 })

@@ -37,6 +37,9 @@ class AcquisitionDisposal(OpenResponse):
 
 
 class AcquisitionSampleResponse(OpenResponse):
+    sample_session_id: str | None = None
+    sample_order: int | None = None
+    sample_hidden: bool = False
     compensation_notice: str = None
     id: int
     task_id: int

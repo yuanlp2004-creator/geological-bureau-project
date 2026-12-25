@@ -38,6 +38,7 @@ class SampleQueries:
         AND t.status='completed' AND t.task_kind='sample' AND t.discarded_at IS NULL
         AND NOT COALESCE(json_extract(t.excitation_condition_json, '$.capture_turn.multiple'), 0)
         AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id)
+        AND NOT EXISTS(SELECT 1 FROM acquisition_sample_list l WHERE l.sample_id=s.id AND l.hidden_at IS NOT NULL)
         AND t.method_version_id IN {MethodService.PUBLISHED_VERSION_IDS_SQL}
     """
 

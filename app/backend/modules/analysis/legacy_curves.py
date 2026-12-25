@@ -173,36 +173,47 @@ def legacy_curve_chart(fit: dict[str, Any], intensities: list[float]) -> list[di
     return chart
 
 
-def evaluate_legacy_curve(fit: dict[str, Any], intensity: float) -> float:
-    return legacy_result(fit, intensity)[0]
-
-
-def legacy_result(fit: dict[str, Any], intensity: float) -> tuple[float, bool]:
-    """Keep CalResult's exact branches and expose whether a limit replaced the result."""
-    logarithmic = fit['legacy_coordinate'] == 'logarithmic'
-    x = _transform_intensity(fit, intensity)
+def _sample_prediction(fit: dict[str, Any], x: float) -> float:
+    """Preserve CalResult's first-segment extrapolation below a nonlinear fit."""
     xs, ys = fit['x'], fit['y']
-    limited = False
+    if x <= xs[-1] and x < xs[0] and fit['legacy_fit_mode'] != 'linear':
+        if xs[1] == xs[0]:
+            raise AnalysisError("analysis_curve_duplicate_x", "前两个有效标准点强度相同，无法计算低于下限的样品")
+        return _float32((x - xs[0]) * (ys[1] - ys[0]) / (xs[1] - xs[0]) + ys[0])
+    return _raw_evaluate(fit, x)
+
+
+def evaluate_legacy_curve(fit: dict[str, Any], intensity: float) -> float:
+    x = _transform_intensity(fit, intensity)
+    return _display_value(_sample_prediction(fit, x), fit['legacy_coordinate'] == 'logarithmic')
+
+
+def was_legacy_limited(fit: dict[str, Any], x: float, stored: float) -> bool:
+    """Recognize stored CalResult limits when an old row has no diagnostics.
+
+    x is already in fitting coordinates. Old fits may also be used for fresh
+    calculations, so the stored number must match the historical replacement.
+    """
+    if fit.get('extrapolation') == 'unbounded_v1':
+        return False
+    logarithmic = fit['legacy_coordinate'] == 'logarithmic'
+    xs, ys = fit['x'], fit['y']
     if x > xs[-1]:
-        maximum = _float32(math.log(fit['legacy_maximum_content']) if logarithmic else fit['legacy_maximum_content'])
+        top = fit['legacy_maximum_content']
+        maximum = _float32(math.log(top) if logarithmic else top)
+        if stored != _display_value(maximum, logarithmic):
+            return False
         try:
             result = _raw_evaluate(fit, x)
         except (AnalysisError, ArithmeticError):
-            result = maximum
-            limited = True
-        if result > maximum or (fit['legacy_fit_mode'] != 'linear' and result < xs[-1]):
-            result = maximum
-            limited = True
-    elif x < xs[0] and fit['legacy_fit_mode'] != 'linear':
-        if xs[1] == xs[0]:
-            raise AnalysisError("analysis_curve_duplicate_x", "前两个有效标准点强度相同，无法计算低于下限的样品")
-        result = _float32((x - xs[0]) * (ys[1] - ys[0]) / (xs[1] - xs[0]) + ys[0])
+            return True
+        return result > maximum or (fit['legacy_fit_mode'] != 'linear' and result < xs[-1])
+    if x < xs[0] and fit['legacy_fit_mode'] != 'linear':
+        result = _sample_prediction(fit, x)
         lower = _float32(ys[0] - 1.10 if logarithmic else ys[0] / 3)
-        limited = not lower <= result <= ys[0]
-        result = min(ys[0], max(lower, result))
-    else:
-        result = _raw_evaluate(fit, x)
-    return _float32(math.exp(result) if logarithmic else result), limited
+        limited = min(ys[0], max(lower, result))
+        return result != limited and stored == _display_value(limited, logarithmic)
+    return False
 
 
 def merge_legacy_lines(items: list[dict[str, Any]]) -> dict[str, Any]:

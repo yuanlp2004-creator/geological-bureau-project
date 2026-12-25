@@ -168,6 +168,15 @@ def _table_counts(path: Path) -> dict[str, int]:
         }
 
 
+def copy_verified_database(source: Path, replica: Path) -> None:
+    """Copy a write-locked database, including committed WAL transactions."""
+    with closing(_connect_readonly(source)) as reader, closing(sqlite3.connect(replica)) as writer:
+        reader.backup(writer)
+    _inspect(replica)
+    if _table_counts(replica) != _table_counts(source):
+        raise UpgradeError("数据复制前后记录数不一致")
+
+
 def prepare_legacy_data_directory(legacy_data_dir: Path, data_dir: Path) -> dict[str, Any]:
     """Copy the old install-adjacent data into the identifier-based data directory.
 

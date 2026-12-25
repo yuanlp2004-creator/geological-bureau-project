@@ -61,7 +61,7 @@ export function IntensityOutput({token,runId,defaults,canPrint,canSaveMethod,can
       return runPageAction(onToast, '默认选项保存失败',
         () => saveIntensityDefaults(token, options),
         () => onToast('强度输出默认选项已保存'), { setBusy })
-    }}>保存为默认</button></div><small>逐样品、逐重复的峰值/背景宽表；强度文件采用新版格式{allowPositionOutput?'，校正位置保存为待审核的方法草稿':''}。</small></>
+    }}>保存为默认</button></div><small>按样品和重复次数列出峰值与背景。强度文件保存为新版 .pdt{allowPositionOutput?'，校正位置保存为待审核的方法草稿':''}。</small></>
   if(presentation==='report')return <section className="surface report-export intensity-export">
     <div className="surface-heading"><h2>格式与输出</h2><Download size={18}/></div>
     <p className="intensity-output-note">导出或打印当前批次的完整强度表，保存位置在输出时选择。打印使用系统设置中的默认打印机。</p>
@@ -70,7 +70,7 @@ export function IntensityOutput({token,runId,defaults,canPrint,canSaveMethod,can
       <button className="secondary-button" disabled={busy||disabled||!canPrint} onClick={()=>void output({save_intensity:false,print_intensity:true,print_to_text:false,save_positions:false})}><Printer size={15}/>打印</button>
     </div>
     <section className="intensity-more-options"><h3>强度文件与输出默认设置</h3>
-      <p className="intensity-output-note">“保存强度文件”保存 JSON 强度快照，包含方法和计算信息。</p>{choices}
+      <p className="intensity-output-note">新版 .pdt 包含 JSON 强度快照、方法和计算信息，需用新版软件打开。</p>{choices}
     </section>
   </section>
   return <section className="surface"><h3>分析强度输出</h3>{choices}</section>

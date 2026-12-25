@@ -88,7 +88,7 @@ export function AnalysisCalculationDialog({
         <p>「{runName}」测量已完成。</p>
         <fieldset className="analysis-calculation-options" aria-label="强度输出" disabled={busy || outputReceived || outcomeUnknown}>
           {outputChoices.map(([key, label]) => (
-            <label key={key} className="checkbox-row">
+            <label key={key} className="checkbox-row" title={key === 'save_intensity' ? '保存为新版 .pdt 文件，需配合原数据库打开' : undefined}>
               <input
                 type="checkbox" checked={options[key]}
                 disabled={(key === 'print_intensity' && !canPrint) || (key === 'save_positions' && !canSaveMethod)}

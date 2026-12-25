@@ -41,8 +41,10 @@ def operator_calibration(client, run_url, headers=None, sample_position=0):
 
 def _seed(
     database: Database, *, flat_gaussian: bool = False, complete_conditions: bool = False,
-    copper_standards: list[dict] | None = None, internal_peak: float = 600.0, copper_peak: float = 800.0,
+    copper_standards: list[dict] | None = None, internal_peak: float = 600.0,
+    copper_peak: float | tuple[float, ...] = 800.0,
     sample_names: tuple[str, ...] = ("S16-A", "S16-B"), with_neighbor_peaks: bool = False,
+    missing_internal_line: bool = False, calculation_profile: str = "modern_v1",
 ) -> tuple[int, list[int]]:
     database.initialize()
     with database.write() as db:
@@ -173,10 +175,12 @@ def _seed(
             "actual_reference_wavelength_nm": wave(500),
             "reference_width_points": 21,
             "analysis_unit": "ug/g",
-            "calculation_profile": "modern_v1",
+            "calculation_profile": calculation_profile,
         }
         if complete_conditions:
             conditions = {**MethodCondition().model_dump(mode="json"), **conditions}
+        if missing_internal_line:
+            lines = [line for line in lines if line["id"] != "IS"]
         payload = {"payload_schema": "method-v2-lines", "conditions": conditions, "lines": lines}
         now = utc_now()
         method_id = db.execute(
@@ -223,7 +227,7 @@ def _seed(
                 "reference-baseline": 1200.0,
                 "AL": 700.0,
                 "IS": internal_peak,
-                "A-none": copper_peak,
+                "A-none": copper_peak[sample_index] if isinstance(copper_peak, tuple) else copper_peak,
                 "A-background": 1000.0,
             }
             for line_id, amplitude in amplitudes.items():
@@ -540,8 +544,8 @@ def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path)
     version_id, sample_ids = _seed(database)
     service = Runtime(AppConfig(data_dir=database.path.parent), database=database).analysis_service()
     candidates = service.options()["samples"]
-    assert [sample["id"] for sample in candidates] == sample_ids[::-1]
-    assert [sample["acquisition_task_name"] for sample in candidates] == ["task-1", "task-0"]
+    assert [sample["id"] for sample in candidates] == sample_ids
+    assert [sample["acquisition_task_name"] for sample in candidates] == ["task-0", "task-1"]
     assert all(sample["method_version_id"] == version_id for sample in candidates)
     modern = _finish(
         service,
@@ -557,8 +561,9 @@ def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path)
     assert modern["status"] == "completed"
     assert [sample["sample_name"] for sample in modern["samples"]] == ["S16-A", "S16-B"]
     assert modern["input_snapshot"]["method_version_id"] == version_id
-    assert [sample["result_sha256"] for sample in modern["input_snapshot"]["samples"]] == [
-        sample["input_sha256"] for sample in reversed(candidates)
+    input_hashes = {sample["id"]: sample["input_sha256"] for sample in candidates}
+    assert [(sample["id"], sample["result_sha256"]) for sample in modern["input_snapshot"]["samples"]] == [
+        (sample_id, input_hashes[sample_id]) for sample_id in sample_ids
     ]
     assert [item["line_id"] for item in modern["samples"][0]["result_matrix"]] == [
         "A-none",
@@ -642,9 +647,9 @@ def test_s16_rechecks_stale_candidates_and_keeps_validation_order(tmp_path: Path
     runtime = Runtime(AppConfig(data_dir=database.path.parent), database=database)
     service = runtime.analysis_service()
     options = service.options()["samples"]
-    assert [item["id"] for item in options] == [second_id, first_id]
+    assert [item["id"] for item in options] == [first_id, second_id]
 
-    runtime.acquisition_service().discard(options[0]["acquisition_task_id"], "样品异常")
+    runtime.acquisition_service().discard(options[1]["acquisition_task_id"], "样品异常")
     with database.write() as db:
         incomplete_id = db.execute(
             "INSERT INTO acquisition_samples(task_id, repeat_index, sample_kind, storage_mode, status, "

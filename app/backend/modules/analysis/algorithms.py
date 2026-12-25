@@ -166,9 +166,12 @@ def fit_curve(
 
 
 def evaluate_curve(fit: dict[str, Any], x_value: float, coordinate_type: str = "normal") -> float:
-    if fit.get("calculation_profile") == "legacy_2_0_2":
-        return evaluate_legacy_curve(fit, float(x_value))
-    return evaluate_fit(fit, x_value, coordinate_type)
+    try:
+        if fit.get("calculation_profile") == "legacy_2_0_2":
+            return evaluate_legacy_curve(fit, float(x_value))
+        return evaluate_fit(fit, x_value, coordinate_type)
+    except OverflowError as exc:
+        raise AnalysisError("analysis_curve_result_invalid", "拟合结果超出可显示范围") from exc
 
 
 def legacy_gaussian(values: list[float]) -> dict[str, float | int | bool | None]:

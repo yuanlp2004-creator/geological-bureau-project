@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -131,7 +132,7 @@ class AcquisitionService:
     interval_band = staticmethod(CaptureRecords.interval_band)
 
     def __init__(self, database: Database, *, exit_gate=None, on_frame_saved=None, on_serial_notice=None,
-                 ownership=None, handoff=None):
+                 ownership=None, handoff=None, on_work_file=None):
         self.database = database
         self._adapters: dict[int, AcqSimulatorAdapter | SerialAcqAdapter] = {}
         self._task_locks: dict[int, threading.Lock] = {}
@@ -146,6 +147,7 @@ class AcquisitionService:
         self._exit_gate = exit_gate
         self._on_frame_saved = on_frame_saved
         self._on_serial_notice = on_serial_notice
+        self._on_work_file = on_work_file
         self._sequence = CaptureSequence(AcquisitionError, exit_gate)
         self._hardware = CaptureDevice("acquisition", ("sample-acquisition", "evaporation-acquisition"),
                                        self._adapters, self._task_locks, ownership, handoff, exit_gate, AcquisitionError)
@@ -741,7 +743,32 @@ class AcquisitionService:
         if real and turn_finished and next_state == 'burn' and frame.details.get('turn_position'):
             if continue_turn and not adapter.stop_requested and not self._sequence.cancelled(task_id):
                 self._continue_serial_turn(task_id, adapter, actor_user_id)
-        return self.repository._task_dict(task_id, include_points=True)
+        result = self.repository._task_dict(task_id, include_points=True)
+        if next_state == 'completed':
+            self._save_work_files(result, actor_user_id)
+        return result
+
+    def _save_work_files(self, task, actor):
+        # Only the final repeat commits the entire task and its queue binding.
+        if self._on_work_file is None or task['status'] != 'completed' or task['sample_kind'] == 'preheat':
+            return
+        if task['task_kind'] == 'evaporation':
+            if task['sample_kind'] == 'evaporation' and any(s['finalized'] and not s['discarded'] for s in task['samples']):
+                try:
+                    self._on_work_file('evaporation', task['id'], actor, task['name'])
+                except Exception:
+                    logging.getLogger(__name__).exception('蒸发任务 %s 已入库，保存工作文件失败', task['id'])
+            return
+        if (task['task_kind'] != 'sample' or not task['method_version_id']
+                or (task.get('capture_turn') or {}).get('multiple')):
+            return
+        for sample in task['samples']:
+            if sample['finalized'] and not sample['discarded'] and sample['sample_kind'] != 'preheat':
+                try:
+                    self._on_work_file('sample', sample['id'], actor, sample['sample_name'])
+                except Exception:
+                    # A failed export cannot roll back or retry a completed excitation.
+                    logging.getLogger(__name__).exception('样品 %s 已入库，保存工作文件失败', sample['id'])
 
     @staticmethod
     def _read_serial_frame(adapter: SerialAcqAdapter, request: _FrameRequest) -> DeviceEvent | None:
@@ -942,7 +969,10 @@ class AcquisitionService:
                 raise
         elif status != 'paused':
             self._close_adapter(task_id)
-        return self.repository._task_dict(task_id)
+        result = self.repository._task_dict(task_id)
+        if status == 'completed':
+            self._save_work_files(result, actor)
+        return result
 
     def stop(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
         current = self._sequence.cancel(task_id)
@@ -1225,9 +1255,21 @@ class AcquisitionService:
 
     spectrum_index_sql = staticmethod(CaptureRecords.spectrum_index_sql)
 
+    def manage_samples(self, db, ids, remove_id, original, actor, *, analysis_run_id=None):
+        from .sample_list import manage_samples
+        manage_samples(self.repository, db, ids, remove_id, original, actor, analysis_run_id=analysis_run_id)
+
+    @staticmethod
+    def ordered_sample_ids(db, version_id, selected):
+        from .sample_list import ordered_slots
+        ids = set(selected)
+        return [row['id'] for row in ordered_slots(db, version_id) if row['id'] in ids]
+
     @staticmethod
     def save_capture_numbers(connection, group: str, updates: list[tuple[int, str | None, int]]) -> None:
         """Apply a validated list in the caller's catalog revision transaction."""
+        from .sample_list import require_visible
+        require_visible(connection, [sample_id for sample_id, _, _ in updates])
         members: dict[int, list[str]] = {}
         for sample_id, _, position in updates:
             members.setdefault(position, []).append(str(sample_id))

@@ -140,6 +140,9 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
   const { timeoutMs = 8000, ...fetchInit } = init ?? {}
   const requestInit = {
     ...fetchInit,
+    // The sidecar changes port on restart. Its live responses must neither
+    // open old WebView2 HTTP cache entries nor create new ones.
+    cache: 'no-store' as const,
     headers: {
       'Content-Type': 'application/json',
       ...(runtime ? { 'X-GeoSpectrum-Process-Key': runtime.process_key } : {}),

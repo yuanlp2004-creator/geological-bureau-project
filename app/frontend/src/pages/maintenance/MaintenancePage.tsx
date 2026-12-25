@@ -136,7 +136,7 @@ export function MaintenancePage({ token, canWrite, onToast }: {
         <div className="maintenance-task">
           <div className="maintenance-task-content">
             <h3>清理记录文件</h3>
-            <p>清理30天前的历史日志，保留当前日志和审计记录。</p>
+            <p>清理 30 天前的历史日志，保留当前日志。</p>
           </div>
           <button className="secondary-button" disabled={!canWrite || busy || refreshing}
             onClick={() => void run(() => api.maintenanceAction(token, 'logs/cleanup', { retention_days: 30 }), '过期历史日志已清理')}>清理记录文件</button>

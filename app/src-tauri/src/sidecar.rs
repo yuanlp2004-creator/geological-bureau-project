@@ -61,6 +61,14 @@ enum Phase {
     Blocked,
 }
 
+// A normal shutdown records "closed" and still needs the regular capture checks.
+// Automatic worker restarts must stay on the active database.
+fn startup_policy(phase: Phase, previous: Option<&str>) -> (bool, bool) {
+    let reconcile = !matches!(previous, None | Some("idle"));
+    let apply_location = phase == Phase::Starting && matches!(previous, None | Some("idle" | "closed"));
+    (reconcile, apply_location)
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Marker {
     generation: String,
@@ -175,10 +183,9 @@ impl Sidecar {
         if !worker_has_exited(state_directory) {
             return Err("上一轮本地服务仍在退出，请稍后再试".into());
         }
-        let reconcile = match Marker::read(state_directory) {
-            Ok(None) => false,
-            Ok(Some(marker)) => marker.state != "idle",
-            Err(_) => true,
+        let (reconcile, apply_location) = match Marker::read(state_directory) {
+            Ok(previous) => startup_policy(phase, previous.as_ref().map(|marker| marker.state.as_str())),
+            Err(_) => (true, false),
         };
         let port = reserve_loopback_port().map_err(|error| error.to_string())?;
         let generation = Uuid::new_v4().as_simple().to_string();
@@ -192,6 +199,7 @@ impl Sidecar {
             .env("SPECTRUM_DATA_DIR", directory)
             .env("GEOSPECTRUM_SIDECAR_GENERATION", &generation)
             .env("GEOSPECTRUM_SIDECAR_STATE_DIR", state_directory)
+            .env("GEOSPECTRUM_APPLY_DATA_LOCATION", if apply_location { "1" } else { "0" })
             .env("GEOSPECTRUM_SIDECAR_RECONCILE", if reconcile { "1" } else { "0" });
         if let Some(legacy) = self.legacy_directory.as_ref() {
             command = command.env("GEOSPECTRUM_LEGACY_DATA_DIR", legacy);
@@ -365,6 +373,15 @@ pub(crate) async fn retry_backend_start(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fresh_start_without_interrupted_capture_can_switch_data_directories() {
+        assert_eq!(startup_policy(Phase::Starting, Some("closed")), (true, true));
+        assert_eq!(startup_policy(Phase::Starting, Some("idle")), (false, true));
+        assert_eq!(startup_policy(Phase::Starting, Some("busy")), (true, false));
+        assert_eq!(startup_policy(Phase::Starting, Some("starting")), (true, false));
+        assert_eq!(startup_policy(Phase::Recovering, Some("idle")), (false, false));
+    }
 
     #[test]
     fn an_exited_worker_from_this_generation_may_restart_once_even_after_interrupted_capture() {

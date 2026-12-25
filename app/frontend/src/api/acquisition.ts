@@ -33,6 +33,7 @@ export type CapturePointSource = Pick<CaptureObservationSource, 'turn_index' | '
 export type CaptureObservationLine = SpectralLine & { ccd_index: number; point_index: number; observation_interval: [number, number] | null }
 export type CaptureObservationLines = { lines: CaptureObservationLine[]; reference_offset: number;
   saved_positions?: Record<string, number>;
+  inherited_from_sample_id?: number;
   geometry: { points_per_ccd: number; gap_points: number[]; ws_cof: number[] } | null }
 
 
@@ -98,7 +99,18 @@ export type AcquisitionAnalysis = {
     }
   >
 }
+export type SampleChange = {
+  sample_ids: number[]
+  original_sample_ids?: number[]
+  remove_id?: number
+  analysis_run_id?: number
+}
+
 export const acquisitionApi = {
+  manageSamples: (token: string, payload: SampleChange) =>
+    request<{ run_id: number | null }>('/api/v1/acquisitions/samples/manage', {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload)
+    }),
   createEvaporationSession: (token: string, payload: PreliminaryCaptureCreate) => request<AcquisitionTask>('/api/v1/acquisitions/evaporation-sessions', {
     method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
   sampleContext: (token: string) => request<SampleAcquisitionContext>('/api/v1/acquisitions/sample-context', { headers: { Authorization: `Bearer ${token}` } }),

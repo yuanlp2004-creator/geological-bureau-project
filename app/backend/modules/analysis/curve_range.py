@@ -5,10 +5,10 @@ import math
 from typing import Any
 
 from .algorithms import _float32
-from .legacy_curves import _transform_intensity, legacy_result
+from .legacy_curves import _transform_intensity, was_legacy_limited
 
 
-def curve_range_status(fit: dict, signal: float, coordinate: str, value: float) -> dict[str, Any]:
+def curve_range_status(fit: dict, signal: float, coordinate: str, value: float, *, stored: bool = False) -> dict[str, Any]:
     """Keep signal extrapolation separate from a fitted value outside the standard contents."""
     xs, ys = fit.get("x"), fit.get("y")
     if not xs or signal is None or value is None:
@@ -18,8 +18,7 @@ def curve_range_status(fit: dict, signal: float, coordinate: str, value: float) 
     if logarithmic and signal <= 0:
         return {}
     if legacy:
-        # CalResult tests rounded detector inputs against the first and last
-        # fitted points. A second tolerance here can hide a real clamp.
+        # Compare in the same single-precision coordinates used for prediction.
         x = _transform_intensity(fit, signal)
         low, high = xs[0], xs[-1]
     else:
@@ -31,9 +30,7 @@ def curve_range_status(fit: dict, signal: float, coordinate: str, value: float) 
         return _float32(number) if legacy else number
 
     status = "above" if x > high else "below" if x < low else "within"
-    limited = False
-    if legacy and status != "within":
-        _, limited = legacy_result(fit, signal)
+    limited = stored and legacy and status != "within" and was_legacy_limited(fit, x, value)
     content = None
     if ys:
         bottom, top = physical(min(ys)), physical(max(ys))
@@ -60,4 +57,4 @@ def annotate_merged_results(samples: list[dict], curves: dict[int, tuple[dict, s
             curve = curves.get(value.get("curve_snapshot_id"))
             if curve and "range_status" not in value and "intensity" in value:
                 fit, coordinate = curve
-                value.update(curve_range_status(fit, value["intensity"], coordinate, value["value"]))
+                value.update(curve_range_status(fit, value["intensity"], coordinate, value["value"], stored=True))

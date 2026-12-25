@@ -19,6 +19,7 @@ import { AnalysisQuality } from './AnalysisQuality'
 import { AnalysisRawResults } from './AnalysisRawResults'
 import { IntensityOutput } from './IntensityOutput'
 import { AnalysisSpectrum } from './AnalysisSpectrum'
+import type { ManageSamples } from '../../components/useSampleManagement'
 import { AnalysisDesk } from './AnalysisDesk'
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { AnalysisSamples } from './AnalysisSamples'
@@ -50,6 +51,7 @@ function AnalysisWorkspace({
   navigationId,
   onViewChange,
   canExecute,
+  canManageSamples,
   canIntervene,
   canQuality,
   canCurve,
@@ -358,6 +360,38 @@ function AnalysisWorkspace({
     setOutput('report')
   }
 
+  const [managedFocus, setManagedFocus] = useState<{ run: number; sample?: number }>()
+  const manageSamples: ManageSamples = async (change, focusId) => {
+    if (!selected || !canExecute || !canManageSamples || busy || hasPendingOperation() || active.has(selected.status)
+      || selected.id !== change.analysis_run_id) throw new Error('当前分析批次无法修改样品列表')
+    const valid = ticket()
+    setBusy(true)
+    try {
+      const result = await api.manageSamples(token, change)
+      if (!valid()) return
+      setManager(null)
+      setOutput(null)
+      setPreview(null)
+      setPaused(false)
+      onViewChange('raw')
+      if (change.remove_id) setup.change({ sampleIds: setup.draft.sampleIds.filter(id => id !== change.remove_id) })
+      refreshOptions()
+      if (result.run_id == null) {
+        setSelected(null)
+        onCurrentRunChange?.(null)
+        onToast('已删除最后一条样品，原始文件和历史分析已保留')
+        return
+      }
+      const detail = await api.analysisRun(token, result.run_id).catch(() => {
+        throw new Error(`样品列表已保存，请重新打开分析草稿 #${result.run_id}`)
+      })
+      if (!valid()) return
+      setManagedFocus({ run: detail.id, sample: focusId })
+      update(detail)
+      onToast(change.remove_id ? '已删除所选样品，剩余样品已另建分析草稿' : '样品顺序已保存，已另建分析草稿')
+    } finally { if (valid()) setBusy(false) }
+  }
+
   const saveSampleNames = async (ids: number[], numbering: AnalysisSampleNumber[] | null) => {
     if (!selected || !canExecute || busy || active.has(selected.status)) return false
     return mutate(() => api.createAnalysisRun(token, {
@@ -480,7 +514,7 @@ function AnalysisWorkspace({
             disabled={!canExecute || busy || active.has(selected?.status ?? '')}>
             <ListChecks size={16} aria-hidden="true" />选择谱图
           </button>
-          <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="analysis" label="打开样品文件" disabled={!canExecute || busy || active.has(selected?.status ?? '')} onOpened={setup.openLegacy} />
+          <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="analysis" label="打开样品文件" disabled={!canExecute || busy || active.has(selected?.status ?? '')} onOpened={setup.openLegacy} onSamples={canExecute ? setup.openSamples : undefined} />
           {!manager && canReview(selected) && <button type="button" className="secondary-button" disabled={busy} onClick={openReview}>
             {selected?.status === 'completed' ? '显示结果' : '查看测量记录'}
           </button>}
@@ -500,6 +534,8 @@ function AnalysisWorkspace({
         canSaveMethod={canSaveMethod} canPrint={canPrint} canExecute={canExecute}
         information={information}
         revision={spectrumRevision}
+        onManageSamples={canExecute && canManageSamples ? manageSamples : undefined}
+        initialSampleId={managedFocus && managedFocus.run === selected?.id ? managedFocus.sample : undefined}
         sampleSources={options?.samples}
         sampleNamesOptionsStatus={!options && optionsStatus} onRequestSampleNames={requestOptions}
         repeatDefaults={options?.method_versions.find(method => method.method_version_id === selected?.method_version_id)?.repeat_defaults}

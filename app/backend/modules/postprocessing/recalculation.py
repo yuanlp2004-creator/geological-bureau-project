@@ -37,6 +37,7 @@ class _RecalculationInputs:
     curve_variants: dict[str, dict[str, Any]] = field(default_factory=dict)
     allow_older_method: bool = False
     method_modified_at: str | None = None
+    intensity: dict[str, Any] | None = None
 
 
 @dataclass
@@ -130,7 +131,14 @@ class RecalculationService:
             elif kind == "recalc":
                 row = db.execute("SELECT result_json FROM postprocessing_recalculation_runs WHERE id=?", (value,)).fetchone()
                 if row:
-                    for key in json.loads(row["result_json"]).get("sample_input_sha256", {}):
+                    previous = json.loads(row["result_json"])
+                    keys = previous.get("sample_input_sha256", {})
+                    if previous.get("intensity_run_id"):
+                        current = self._intensity(db, previous["intensity_run_id"], previous["method_version_id"],
+                                                  previous["calculation_profile"], list(keys))
+                        if not current["reference"].items() <= previous.items():
+                            raise PostProcessingError("postprocessing_intensity_changed", "强度或质控已变化，请重新打开强度文件")
+                    for key in keys:
                         selected[key] = int(self.repository._split(key)[1])
         if not selected:
             return {}
@@ -147,6 +155,12 @@ class RecalculationService:
             )}
             result[source]["saved_line_positions"] = AcquisitionService.saved_line_positions(db, sample_id)
         return result
+
+    def _intensity(self, db, run_id, method_version_id, profile, source_ids):
+        try:
+            return self.analysis.frozen_intensity(db, run_id, method_version_id, profile, source_ids)
+        except AnalysisError as exc:
+            raise PostProcessingError(exc.code, exc.message, status_code=exc.status_code, details=exc.details) from exc
 
     def recalculate(self, payload: dict[str, Any], actor_user_id: int | None = None) -> dict[str, Any]:
         source_ids = list(dict.fromkeys(str(value) for value in payload.get("source_record_ids") or []))
@@ -165,9 +179,16 @@ class RecalculationService:
             raise PostProcessingError("postprocessing_method_curve_source", "方法标准点拟合仅用于旧版 PDT 重算")
         with self.database.read() as db:
             db.execute("BEGIN")
+            intensity = None
+            if (run_id := payload.get("intensity_run_id")) is not None:
+                intensity = self._intensity(db, run_id, method_version_id, profile, source_ids)
+                source_ids = list(intensity["rows"])
             sample_inputs = self._sample_inputs(db, source_ids)
             fingerprint = _sha({
+                **(intensity["reference"] if intensity else {}),
                 "recalculation_revision": 4 if any(key.startswith("result:") for key in source_ids) else 2,
+                # A saved curve may predate extrapolation. Do not reuse a capped batch for a new calculation.
+                **({"curve_evaluation": "unbounded_v1"} if profile == "legacy_2_0_2" else {}),
                 "sample_inputs": sample_inputs,
                 "source_record_ids": source_ids,
                 "method_version_id": method_version_id,
@@ -181,7 +202,7 @@ class RecalculationService:
                 "SELECT * FROM postprocessing_recalculation_runs WHERE input_sha256=?", (fingerprint,)
             ).fetchone()
             method = self.methods.bind_snapshots(db).by_id(method_version_id, published_only=True)
-        if existing is not None:
+        if existing is not None and not intensity:
             return self.repository._recalc_dict(existing)
         if method is None:
             raise PostProcessingError("postprocessing_method_not_found", "目标方法版本不存在或未发布", status_code=404)
@@ -223,6 +244,7 @@ class RecalculationService:
             fingerprint=fingerprint,
             method_payload=method.payload,
             evaluators=evaluators,
+            intensity=intensity,
             sample_inputs=sample_inputs,
             curve_variants=variants,
             allow_older_method=bool(payload.get('allow_older_method')),
@@ -232,6 +254,8 @@ class RecalculationService:
         # 分析任务已独立提交并不可变；本事务只装配批次，保留并审计已提交运行。
         with self.database.write() as db:
             db.execute("BEGIN IMMEDIATE")
+            if intensity and intensity != self._intensity(db, run_id, method_version_id, profile, source_ids):
+                raise PostProcessingError("postprocessing_intensity_changed", "原强度或质控已变化，请重新打开强度文件")
             if self._sample_inputs(db, source_ids) != sample_inputs:
                 raise PostProcessingError(
                     "postprocessing_sample_changed", "重算期间样号或谱线位置发生变化，请核对后重新计算",
@@ -280,31 +304,34 @@ class RecalculationService:
         ]
         for sample_source in sample_sources:
             try:
-                analysis_run = self.analysis.create_run(
-                    {
-                        "name": "S18 精确版本重算",
-                        "acquisition_sample_ids": [int(self.repository._split(sample_source)[1])],
-                        "method_version_id": inputs.method_version_id,
-                        "calculation_profile": inputs.profile,
-                    },
-                    actor_user_id,
-                )
-                outcome.created_runs.append(int(analysis_run["id"]))
-                # A captured point can be changed between the initial read and
-                # the analysis transaction, even if restored before batch commit.
-                frozen = analysis_run.get("input_snapshot", {}).get("samples", [])
-                facts = inputs.sample_inputs[sample_source]
-                if frozen and (frozen[0].get("saved_line_positions", {}) != facts["saved_line_positions"]
-                               or frozen[0]["name"] != facts["sample_name"]
-                               or frozen[0].get("number_group") != facts["number_group"]
-                               or frozen[0].get("number_position") != facts["number_position"]):
-                    raise PostProcessingError(
-                        "postprocessing_sample_changed", "样品分析输入已变化，请刷新重算来源",
-                        status_code=409, details={"retained_analysis_run_ids": outcome.created_runs},
+                if inputs.intensity:
+                    analysis_run = inputs.intensity["rows"][sample_source]
+                else:
+                    analysis_run = self.analysis.create_run(
+                        {
+                            "name": "S18 精确版本重算",
+                            "acquisition_sample_ids": [int(self.repository._split(sample_source)[1])],
+                            "method_version_id": inputs.method_version_id,
+                            "calculation_profile": inputs.profile,
+                        },
+                        actor_user_id,
                     )
-                analysis_run = self.analysis.start(int(analysis_run["id"]), actor_user_id)
-                while analysis_run.get("status") == "running":
-                    analysis_run = self.analysis.step(int(analysis_run["id"]), actor_user_id)
+                    outcome.created_runs.append(int(analysis_run["id"]))
+                    # A captured point can be changed between the initial read and
+                    # the analysis transaction, even if restored before batch commit.
+                    frozen = analysis_run.get("input_snapshot", {}).get("samples", [])
+                    facts = inputs.sample_inputs[sample_source]
+                    if frozen and (frozen[0].get("saved_line_positions", {}) != facts["saved_line_positions"]
+                                   or frozen[0]["name"] != facts["sample_name"]
+                                   or frozen[0].get("number_group") != facts["number_group"]
+                                   or frozen[0].get("number_position") != facts["number_position"]):
+                        raise PostProcessingError(
+                            "postprocessing_sample_changed", "样品分析输入已变化，请刷新重算来源",
+                            status_code=409, details={"retained_analysis_run_ids": outcome.created_runs},
+                        )
+                    analysis_run = self.analysis.start(int(analysis_run["id"]), actor_user_id)
+                    while analysis_run.get("status") == "running":
+                        analysis_run = self.analysis.step(int(analysis_run["id"]), actor_user_id)
                 if analysis_run.get("status") != "completed":
                     outcome.blocked.append(
                         {
@@ -359,6 +386,10 @@ class RecalculationService:
             if evaluator is None:
                 diagnostics.append({"line_id": item.get("line_id"), "code": "curve_snapshot_missing"})
                 continue
+            if item.get("excluded"):
+                diagnostics.append({"line_id": item["line_id"], "blocking": True, "code": "analysis_file_excluded",
+                                    "message": "此重复已被质控剔除"})
+                continue
             intermediates = item.get("intermediates") or {}
             invalid = quantitation_error(intermediates)
             if invalid:
@@ -373,7 +404,7 @@ class RecalculationService:
                     "source_record_id": sample_source,
                     "acquisition_sample_id": capture["id"],
                     "acquisition_task_id": capture["task_id"],
-                    "repeat_index": int(capture["repeat_index"]) + 1,
+                    "repeat_index": analysis_run.get("analysis_repeat_number", int(capture["repeat_index"]) + 1),
                     "position_source": intermediates.get("position_source"),
                     "ccd_point": item["peak_position"] + 1 if "peak_position" in item else None,
                     "line_id": item["line_id"],
@@ -401,6 +432,7 @@ class RecalculationService:
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """按输入顺序装配三类来源；不同来源分别保留自己的检查和错误规则。"""
         result: dict[str, Any] = {
+            **(inputs.intensity["reference"] if inputs.intensity else {}),
             "sources": [],
             "sample_input_sha256": {source: _sha(facts) for source, facts in inputs.sample_inputs.items()},
             "method_version_id": inputs.method_version_id,
@@ -582,7 +614,8 @@ class RecalculationService:
             "completed_count": len(result["sources"]),
             "blocked_count": len(blocked),
             "atomic_rollback": bool(blocked),
-            "analysis_committed_separately": True,
+            "analysis_committed_separately": inputs.intensity is None,
+            **(inputs.intensity["reference"] if inputs.intensity else {}),
             "retained_analysis_run_ids": result.get("retained_analysis_run_ids", []),
             "idempotent_input_sha256": inputs.fingerprint,
             'allow_older_method': inputs.allow_older_method,

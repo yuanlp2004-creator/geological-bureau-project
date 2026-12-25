@@ -52,7 +52,7 @@ export async function checkExcitationControls(desk, commands) {
   assert.equal(geometry.ccd.name, '选择CCD')
   assert.ok(geometry.ccd.option && geometry.ccd.hitWidth >= 36 && geometry.ccd.hitHeight >= 24 && geometry.ccd.iconWidth === 16)
   assert.equal(geometry.overflow, false)
-  assert.deepEqual(await desk.locator('.capture-record-table th').allTextContents(), ['', '记录号', '样品编号', '样品序号'])
+  assert.deepEqual(await desk.locator('.capture-record-table th').allTextContents(), ['', '记录号', '样品编号', '含量'])
   return geometry
 }
 

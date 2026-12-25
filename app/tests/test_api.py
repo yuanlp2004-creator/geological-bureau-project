@@ -53,7 +53,7 @@ def test_s01_api_contract(tmp_path, monkeypatch) -> None:
             "maintenance",
         }
         navigation = [entry for item in capabilities.json()["capabilities"] for entry in item["navigation_entries"]]
-        assert len(navigation) == 23
+        assert len(navigation) == 22
         assert all(entry['page'] != 'settings' for entry in navigation)
         assert any(entry["key"] == "tools.legacy-migration" for entry in navigation)
         assert all(entry["key"] != "analysis-tests.hardware" for entry in navigation)

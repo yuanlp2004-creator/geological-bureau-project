@@ -165,17 +165,19 @@ def get_postprocessing_recalculation_options(
     before_sample: int | None = Query(default=None, ge=1),
     before_curve: int | None = Query(default=None, ge=1),
     focus_result: int | None = Query(default=None, ge=1),
+    focus_run: int | None = Query(default=None, ge=1),
     method_version_id: int | None = Query(default=None, ge=1),
     calculation_profile: Literal['legacy_2_0_2', 'modern_v1'] | None = None,
     _: Session = Depends(require_permission("postprocessing.read")),
     *,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    return runtime.postprocessing_service().recalculation_options(
-        limit, page=page, before_result=before_result, before_sample=before_sample,
-        before_curve=before_curve, focus_result=focus_result, method_version_id=method_version_id,
-        calculation_profile=calculation_profile,
-    )
+    with translate_errors(PostProcessingError):
+        return runtime.postprocessing_service().recalculation_options(
+            limit, page=page, before_result=before_result, before_sample=before_sample,
+            before_curve=before_curve, focus_result=focus_result, focus_run=focus_run, method_version_id=method_version_id,
+            calculation_profile=calculation_profile,
+        )
 
 
 @router.get("/api/v1/postprocessing/recalculation-curves/{snapshot_id}", tags=["postprocessing"],

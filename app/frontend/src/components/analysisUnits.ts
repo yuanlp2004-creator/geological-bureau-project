@@ -21,6 +21,7 @@ export function convertLineUnit<T extends {
 }
 
 export function formatAnalysisValue(value: number, digits = 6) {
+  if (Math.abs(value) >= 1e15) return value.toExponential(5)
   const places = Math.max(0, Math.min(10, digits))
   const text = value.toLocaleString('en-US', { minimumFractionDigits: places, maximumFractionDigits: places, useGrouping: false })
   return value !== 0 && Number(text) === 0 ? value.toExponential(5) : text

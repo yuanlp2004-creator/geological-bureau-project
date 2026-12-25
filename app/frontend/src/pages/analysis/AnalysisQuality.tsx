@@ -123,7 +123,9 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
                         if (next instanceof HTMLTableRowElement) next.focus()
                       }}>
                       <td>{member.repeat_index + 1}</td>
-                      <td title={String(member.value)}>{reading(member.value, 6)}</td>
+                      <td>{member.invalid_internal_standard || member.invalid_peak
+                        ? <span title="无有效定量强度，请在测量结果中复核原始峰值">—</span>
+                        : <span title={String(member.value)}>{reading(member.value, 6)}</span>}</td>
                       <td>{!member.included ? '已剔除' : member.invalid_internal_standard ? '内标无效' : member.invalid_peak ? '分析线缺峰' : '有效'}</td>
                     </tr>
                   )
@@ -146,6 +148,8 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
           {blocked ? group.warnings.map(warningText).join('，') || '本组无有效重复，请恢复或重新测量'
             : group.warning_accepted && group.warnings.length ? `已接受提示　${group.warnings.map(warningText).join('，')}` : '本组检查通过'}
         </div>
+        {group.warnings.some(warning => warning.code === 'analysis_qc_internal_standard_invalid') &&
+          <p>本线暂不能拟合。关闭后可切换至其他谱线继续复核，合并结果前须处理所有异常。</p>}
         {!canQuality && <p role="note">当前账户只能查看，请由有重复质控权限的人员处理。</p>}
         {error && <p role="alert">{error}</p>}
         <footer>

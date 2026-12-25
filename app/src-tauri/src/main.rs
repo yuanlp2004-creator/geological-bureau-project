@@ -37,7 +37,32 @@ const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 
 fn write_export_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     publish_export(path, |file| file.write_all(bytes))
-        .map_err(|error| format!("无法保存文件：{error}"))
+        .map_err(|error| if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "已有同名文件，请更换文件名以保留原件".to_string()
+        } else {
+            format!("无法保存文件：{error}")
+        })
+}
+
+// A PDT or MTD target may be an original SpecDirect file. Never replace it, even if
+// another process creates it after the save dialog returns.
+#[cfg(windows)]
+fn publish_new(temporary: &Path, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(temporary), wide(path));
+    // SAFETY: both buffers are NUL-terminated and live for the entire call.
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn publish_new(temporary: &Path, path: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(temporary, path)?;
+    std::fs::remove_file(temporary)
 }
 
 // Keep the user's previous export intact until the new one has been written
@@ -50,14 +75,20 @@ fn publish_export(
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
     let written = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
-    let result = written.and_then(|()| std::fs::rename(&temporary, path));
+    let result = written.and_then(|()| {
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdt") || ext.eq_ignore_ascii_case("mtd")) {
+            publish_new(&temporary, path)
+        } else {
+            std::fs::rename(&temporary, path)
+        }
+    });
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
     result
 }
 
-fn validate_export(file_name: &str, _content_type: &str, bytes: &[u8]) -> Result<String, String> {
+fn validate_export(file_name: &str, content_type: &str, bytes: &[u8]) -> Result<String, String> {
     // 显示原生对话框前先校验调用方可控的元数据。
     // 目录由用户选择，WebView 只能提供安全的叶子文件名。
     let trimmed = file_name.trim();
@@ -77,14 +108,33 @@ fn validate_export(file_name: &str, _content_type: &str, bytes: &[u8]) -> Result
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !matches!(extension.as_str(), "pdf" | "csv" | "json" | "xls" | "xlsx" | "txt" | "log" | "sam") {
-        return Err("只允许保存 PDF、CSV、TXT、LOG、SAM、JSON、XLS 或 XLSX 文件".to_string());
+    if !matches!(extension.as_str(), "pdf" | "csv" | "json" | "pdt" | "mtd" | "xls" | "xlsx" | "txt" | "log" | "sam") {
+        return Err("只允许保存 PDF、CSV、TXT、LOG、SAM、JSON、PDT、MTD、XLS 或 XLSX 文件".to_string());
     }
     if bytes.is_empty() || bytes.len() > MAX_EXPORT_BYTES {
         return Err("文件内容为空或超过 64 MiB 限制".to_string());
     }
     if extension == "pdf" && !bytes.starts_with(b"%PDF-") {
         return Err("PDF 文件头无效".to_string());
+    }
+    if extension == "pdt" {
+        #[derive(serde::Deserialize)]
+        struct IntensityHeader { format: String, run_id: u64 }
+        if content_type != "application/json" || !serde_json::from_slice::<IntensityHeader>(bytes)
+            .is_ok_and(|header| header.format == "geospectrum-intensity-v1" && header.run_id > 0)
+        {
+            return Err("PDT 文件必须是新版强度快照".to_string());
+        }
+    }
+    if extension == "mtd" {
+        #[derive(serde::Deserialize)]
+        struct MethodHeader { format: String, scope: String, methods: Vec<serde::de::IgnoredAny> }
+        if content_type != "application/json" || !serde_json::from_slice::<MethodHeader>(bytes)
+            .is_ok_and(|header| header.format == "geospectrum-method-v1"
+                && matches!(header.scope.as_str(), "method" | "library") && !header.methods.is_empty())
+        {
+            return Err("MTD 文件必须是新版方法或方法库备份".to_string());
+        }
     }
     Ok(extension)
 }
@@ -110,16 +160,40 @@ async fn save_export_file(
     let path = selected
         .into_path()
         .map_err(|error| format!("无法解析保存路径：{error}"))?;
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(&extension)) {
+        return Err(format!("请保留 .{extension} 文件后缀"));
+    }
     write_export_file(&path, &bytes)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-#[tauri::command]
-async fn select_backup_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let selected = app.dialog().file().set_title("选择备份目录").blocking_pick_folder();
+fn pick_directory(app: tauri::AppHandle, title: &str, directory: Option<&Path>) -> Result<Option<String>, String> {
+    let mut dialog = app.dialog().file().set_title(title);
+    if let Some(path) = directory.filter(|path| path.is_dir()) { dialog = dialog.set_directory(path); }
+    let selected = dialog.blocking_pick_folder();
     selected.map(|value| value.into_path()
         .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| format!("无法读取备份目录路径：{error}"))).transpose()
+        .map_err(|error| format!("无法读取目录路径：{error}"))).transpose()
+}
+
+#[tauri::command]
+async fn select_backup_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    pick_directory(app, "选择备份目录", None)
+}
+
+#[tauri::command]
+async fn select_data_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    pick_directory(app, "选择数据保存位置", None)
+}
+
+#[tauri::command]
+async fn open_sample_directory(app: tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<OpenLocationState>();
+    let folder = state.0.lock().map_err(|_| "文件目录状态不可用")?.sample_directory()?;
+    let windows = std::env::var_os("SystemRoot").ok_or("无法定位资源管理器")?;
+    std::process::Command::new(Path::new(&windows).join("explorer.exe"))
+        .arg(folder).spawn().map_err(|_| "无法打开样品文件夹")?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -135,20 +209,23 @@ async fn select_legacy_directory(app: tauri::AppHandle) -> Result<Option<String>
 }
 
 #[tauri::command]
-async fn select_legacy_files(app: tauri::AppHandle, extensions: Vec<String>, multiple: bool) -> Result<Vec<String>, String> {
-    let allowed = ["mtd", "cdt", "cmt", "edt", "wdt", "pdt", "dat", "sam", "txt"];
+async fn select_legacy_files(app: tauri::AppHandle, extensions: Vec<String>, multiple: bool, work_directory: Option<String>) -> Result<Vec<String>, String> {
+    let allowed = ["mtd", "cdt", "cmt", "edt", "wdt", "pdt", "dat", "sam", "txt", "gsamp", "gint", "gres", "json"];
     if extensions.is_empty() || extensions.iter().any(|ext| !allowed.contains(&ext.as_str())) {
         return Err("不支持的文件类型".to_string());
     }
     let filters: Vec<&str> = extensions.iter().map(String::as_str).collect();
-    select_files(&app, &filters, multiple)
+    select_files(&app, &filters, multiple, work_directory.map(std::path::PathBuf::from))
 }
 
-fn select_files(app: &tauri::AppHandle, extensions: &[&str], multiple: bool) -> Result<Vec<String>, String> {
+fn select_files(app: &tauri::AppHandle, extensions: &[&str], multiple: bool, work_directory: Option<std::path::PathBuf>) -> Result<Vec<String>, String> {
     let state = app.state::<OpenLocationState>();
     let mut location = state.0.lock().map_err(|_| "文件目录状态不可用")?;
-    let mut dialog = app.dialog().file().set_title("打开文件").add_filter("兼容数据文件", extensions);
-    if let Some(directory) = location.directory() { dialog = dialog.set_directory(directory); }
+    let filter = if work_directory.is_some() { "工作文件及兼容数据" } else { "兼容数据文件" };
+    let mut dialog = app.dialog().file().set_title("打开文件").add_filter(filter, extensions);
+    if let Some(directory) = work_directory.filter(|path| path.is_dir()).or_else(|| location.directory()) {
+        dialog = dialog.set_directory(directory);
+    }
     let selected = if multiple { dialog.blocking_pick_files().unwrap_or_default() }
         else { dialog.blocking_pick_file().into_iter().collect() };
     let paths: Vec<std::path::PathBuf> = selected.into_iter().map(|file| file.into_path()
@@ -166,7 +243,7 @@ const SAMPLE_FILE_EXTENSIONS: &[&str] = &["sam", "txt", "xlsx"];
 
 #[tauri::command]
 async fn select_sample_file(app: tauri::AppHandle) -> Result<Option<SampleFile>, String> {
-    let paths = select_files(&app, SAMPLE_FILE_EXTENSIONS, false)?;
+    let paths = select_files(&app, SAMPLE_FILE_EXTENSIONS, false, None)?;
     let Some(selected) = paths.first() else { return Ok(None) };
     read_sample_file(Path::new(selected)).map(Some)
 }
@@ -309,8 +386,8 @@ fn main() {
         .manage(SidecarState(Mutex::new(Sidecar::new(development_api_base))))
         .manage(Mutex::new(ExitState::default()))
         .manage(UpdateState::default())
-        .invoke_handler(tauri::generate_handler![runtime_config, retry_backend_start, save_export_file, select_backup_directory, select_legacy_directory, select_legacy_files, select_sample_file,
-            check_update, stage_update, finish_update, discard_update])
+        .invoke_handler(tauri::generate_handler![runtime_config, retry_backend_start, save_export_file, select_backup_directory, select_data_directory, select_legacy_directory, select_legacy_files, select_sample_file,
+            open_sample_directory, check_update, stage_update, finish_update, discard_update])
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -406,6 +483,37 @@ mod tests {
         let bytes = vec![0; MAX_EXPORT_BYTES + 1];
         assert!(validate_export("limit.csv", "text/csv", &bytes[..MAX_EXPORT_BYTES]).is_ok());
         assert!(validate_export("oversize.csv", "text/csv", &bytes).is_err());
+    }
+
+    #[test]
+    fn pdt_export_accepts_only_intensity_json_and_never_replaces_originals() {
+        let bytes = br#"{"run_id":1,"format":"geospectrum-intensity-v1"}"#;
+        assert!(validate_export("a.PDT", "application/json", bytes).is_ok());
+        assert!(validate_export("a.pdt", "text/plain", bytes).is_err());
+        assert!(validate_export("a.pdt", "application/json", b"{}").is_err());
+        assert!(validate_export("a.pdt", "application/json", b"s\nbinary").is_err());
+        let path = std::env::temp_dir().join(format!("geospectrum-{}.PDT", Uuid::new_v4()));
+        std::fs::write(&path, b"s\noriginal").unwrap();
+        assert!(write_export_file(&path, bytes).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"s\noriginal");
+        std::fs::remove_file(&path).unwrap();
+        write_export_file(&path, bytes).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn mtd_export_checks_method_format_and_preserves_existing_libraries() {
+        let bytes = br#"{"format":"geospectrum-method-v1","scope":"library","methods":[{}]}"#;
+        assert!(validate_export("a.MTD", "application/json", bytes).is_ok());
+        assert!(validate_export("a.mtd", "text/plain", bytes).is_err());
+        assert!(validate_export("a.mtd", "application/json", b"{}").is_err());
+        assert!(validate_export("a.mtd", "application/json", b"Standard Jet DB").is_err());
+        let path = std::env::temp_dir().join(format!("geospectrum-{}.MTD", Uuid::new_v4()));
+        std::fs::write(&path, b"original").unwrap();
+        assert!(write_export_file(&path, bytes).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

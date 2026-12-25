@@ -52,6 +52,13 @@ class MaintenanceService:
         "audit_events",
     )
     ERROR_TOPIC_PREFIXES = (
+        (("WORK_FILE_", "SAMPLE_WORK_FILE_", "DISPERSION_WORK_FILE_", "EVAPORATION_WORK_FILE_",
+          "ANALYSIS_FILE_MISMATCH", "ANALYSIS_FILE_INVALID"), "files"),
+        (("WORK_PATH_", "DATA_LOCATION_"), "devices"),
+        (("ANALYSIS_FILE_",), "postprocessing"),
+        (("ANALYSIS_CAPTURE_SATURATED", "ANALYSIS_CURVE_OUT_OF_RANGE", "ANALYSIS_CONTENT_OUT_OF_RANGE",
+          "SPECTRUM_CONCENTRATION_"), "concentration"),
+        (("ACTIVATION_", "SUPPORT_"), "about"),
         (("SPECTRUM_MIGRATION",), "spectrum-migration"),
         (("RESULT_MIGRATION", "LEGACY_RESULT"), "result-migration"),
         (("HARDWARE",), "hardware-acquisition"),
@@ -539,12 +546,27 @@ class MaintenanceService:
                 "related_routes": json.loads(row["related_routes_json"]),
                 "updated_at": row["updated_at"],
             }
-            if not needle or needle in self._json(item).lower():
+            if not needle or any(needle in text.lower() for text in (
+                item["title"], *item["keywords"], item["body"], item["section"], item["slug"], *item["related_routes"]
+            )):
                 result.append(item)
         if not result and needle and re.fullmatch(r"[a-z][a-z0-9_-]{2,119}", needle):
             return [self.help_topic_for_error(needle)["topic"]]
         order = {topic[0]: index for index, topic in enumerate(HELP_TOPICS)}
-        result.sort(key=lambda item: order.get(item["slug"], len(order)))
+        def relevance(item: dict[str, Any]) -> tuple[int, int]:
+            # A reference in the introduction should not outrank the article it names.
+            title = item["title"].lower()
+            if not needle or needle == title:
+                rank = 0
+            elif needle in title:
+                rank = 1
+            elif any(needle == word.lower() for word in item["keywords"]):
+                rank = 2
+            else:
+                rank = 3
+            return rank, order.get(item["slug"], len(order))
+
+        result.sort(key=relevance)
         return result
 
     def help_topic(self, slug: str) -> dict[str, Any]:

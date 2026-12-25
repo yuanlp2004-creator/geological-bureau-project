@@ -158,8 +158,8 @@ def test_intensity_wide_outputs_native_snapshot_text_pdf_and_method_text(tmp_pat
     monkeypatch.setattr(SystemPrinters,'dispatch_pdf',lambda self,path,*args: submitted.append(Path(path).read_bytes()))
     result=service.intensity_output(run['id'],{'save_intensity':True,'print_to_text':True,'print_intensity':True,'save_positions':False},1)
     files={item['filename'].split('.')[-1]:base64.b64decode(item['content_base64']) for item in result['files']}
-    assert {'json','txt','pdf'}==set(files) and files['pdf'].startswith(b'%PDF')
-    assert json.loads(files['json'])['table']==result['table']
+    assert {'pdt','txt','pdf'}==set(files) and files['pdf'].startswith(b'%PDF')
+    assert json.loads(files['pdt'])['table']==result['table']
     assert len(result['table'])==len(run['samples'])+1 and len(result['table'][0])>=2
     assert result['print_job']['status']=='queued'
     assert submitted==[files['pdf']]

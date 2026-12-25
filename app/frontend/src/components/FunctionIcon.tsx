@@ -5,7 +5,7 @@ import brand from '../assets/brand/geospectrum.png'
 export type FunctionIconName =
   | 'new-method' | 'open-method' | 'save-as' | 'conditions' | 'lines' | 'samples' | 'acquisition'
   | 'analysis' | 'print' | 'dispersion-acquisition' | 'evaporation-acquisition' | 'dispersion-curve'
-  | 'evaporation-curve' | 'spectra' | 'workspace' | 'users' | 'audit' | 'import-methods'
+  | 'evaporation-curve' | 'spectra' | 'workspace' | 'users' | 'import-methods'
   | 'import-spectra' | 'import-results' | 'devices' | 'rotation' | 'mercury' | 'recalculate'
   | 'maintenance' | 'help' | 'tools' | 'about'
 
@@ -33,7 +33,6 @@ export const navigationEntryIcons: Readonly<Record<string, FunctionIconName>> = 
   'tools.legacy-migration': 'import-methods',
   'system.maintenance': 'maintenance',
   'system.users': 'users',
-  'system.audit': 'audit',
   'help.offline': 'help',
   'help.about': 'about'
 }

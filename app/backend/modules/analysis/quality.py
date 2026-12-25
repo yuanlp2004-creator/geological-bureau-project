@@ -72,7 +72,8 @@ class QualityService:
                 decision = latest.get(int(row["line_result_id"]))
                 included = True if decision is None else bool(decision["after_included"])
                 value = float(row["quantitative_signal"])
-                flags = _measurement_flags(json.loads(row["intermediates_json"]))
+                details = json.loads(row["intermediates_json"])
+                flags = _measurement_flags(details)
                 if included and not flags:
                     included_values.append(value)
                 member_payload.append(
@@ -83,6 +84,8 @@ class QualityService:
                         "value": value,
                         "included": included,
                         **flags,
+                        **({"internal_error": details["invalid_internal_standard"]}
+                           if isinstance(details.get("invalid_internal_standard"), str) else {}),
                         "source_sha256": row["source_sha256"],
                         "last_decision_id": int(decision["id"]) if decision else None,
                     }

@@ -99,7 +99,7 @@ export function RecalculationSettings({
         <div {...recalculateFeedback.field('source_record_ids')} className="postprocessing-list-section">
           <div className="postprocessing-list-heading">
             <div>
-              <strong>源记录</strong>
+              <strong>{selection.intensityFile ? '源记录 · 使用文件强度' : '源记录'}</strong>
               <span>
                 {selectedSources.length} / {options.sources.length}
               </span>

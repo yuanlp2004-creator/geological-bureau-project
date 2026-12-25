@@ -88,7 +88,7 @@ export type {
   PostProcessingExport
 } from './postprocessing'
 export type { SampleQueueItem, SampleQueue } from './sampleQueues'
-export type { AuthUser, ManagedUser, ManagedRole, AuditEvent } from './auth'
+export type { AuthUser, ManagedUser, ManagedRole } from './auth'
 
 export const api = {
   ...authApi,

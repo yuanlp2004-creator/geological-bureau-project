@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { call, navigate } from './contract_browser_support.mjs'
+import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mjs'
 
 // 在隔离浏览器或冻结 QA 桌面上验证同一条角色授权主流程。
 export async function checkUsersRoles(page, fixture, result, output) {
@@ -19,16 +19,20 @@ export async function checkUsersRoles(page, fixture, result, output) {
   assert.equal(await page.getByRole('button', { name: '查阅角色与权限' }).count(), 0)
   result.checks.push('Default view shows every stored role summary and ordinary section actions')
 
-  for (const [theme, density, width] of [
-    ['light', 'comfortable', 1440], ['dark', 'compact', 1060],
-    ['light', 'compact', 1060], ['dark', 'comfortable', 1440]
+  // Density is fixed by the settings service. Use the live per-user theme control.
+  const density = 'comfortable'
+  for (const [theme, width] of [
+    ['light', 1440], ['dark', 1060], ['light', 1060], ['dark', 1440]
   ]) {
     if (process.env.QA_CDP) {
       await page.evaluate(width => window.__TAURI__.core.invoke('plugin:window|set_size', { value: { Logical: { width, height: 1000 } } }), width)
       await page.waitForFunction(width => Math.abs(innerWidth - width) < 2, width)
     } else await page.setViewportSize({ width, height: 1000 })
-    await call(page, '/api/v1/settings', { display: { theme, density } }, 'PATCH')
+    await setWorkspaceTheme(page, theme)
+    const reloaded = page.waitForEvent('domcontentloaded')
     await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await reloaded
+    await page.waitForFunction(count => document.querySelectorAll('.auth-role-card').length === count, rolesBefore.length)
     await page.waitForFunction(({ theme, density }) => document.documentElement.dataset.theme === theme
       && document.querySelector('.app-shell')?.dataset.theme === theme
       && document.querySelector('.app-shell')?.dataset.density === density, { theme, density })
@@ -67,15 +71,17 @@ export async function checkUsersRoles(page, fixture, result, output) {
       }
     }
   }
-  result.checks.push('Eight layouts: real light/dark settings, both densities, 1060/1440 widths, forms closed/open')
+  result.checks.push('Eight layouts: per-user light/dark themes, fixed comfortable density, 1060/1440 widths, forms closed/open')
   await page.getByRole('button', { name: '自定义角色', exact: true }).click()
   assert.equal(await page.getByLabel('角色权限模板').inputValue(), String(analyst.id))
   assert.deepEqual(await selected(), sorted(analyst.permission_keys))
   await page.getByLabel('角色权限模板').selectOption('')
   assert.deepEqual(await selected(), [])
   await page.getByLabel('角色权限模板').selectOption(String(auditor.id))
-  assert.deepEqual(await selected(), sorted(auditor.permission_keys))
-  result.checks.push('Template copies exact keys, including default analyst and explicit blank')
+  const visibleReadOnly = auditor.permission_keys.filter(key => key !== 'audit.read')
+  assert.equal(await page.locator('[data-permission-key="audit.read"]').count(), 0)
+  assert.deepEqual(await selected(), sorted(visibleReadOnly))
+  result.checks.push('Templates copy only visible grants, including default analyst and explicit blank')
 
   const usersGroup = page.getByRole('checkbox', { name: '整组选取：用户管理', exact: true })
   await usersGroup.check()
@@ -86,7 +92,7 @@ export async function checkUsersRoles(page, fixture, result, output) {
   const methodsGroup = page.getByRole('checkbox', { name: '整组选取：方法与谱线', exact: true })
   await methodsGroup.check()
   await methodsGroup.uncheck()
-  const expected = sorted([...auditor.permission_keys, 'users.read'])
+  const expected = sorted([...visibleReadOnly, 'users.read'])
   assert.deepEqual(await selected(), expected)
   await page.getByLabel('新角色名称', { exact: true }).fill('analyst')
   await page.getByRole('button', { name: '收起自定义角色', exact: true }).click()

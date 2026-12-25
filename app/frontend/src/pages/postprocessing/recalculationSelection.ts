@@ -2,6 +2,7 @@ import type { PostProcessingRecalculationOptions } from '../../api/postprocessin
 import type { PostProcessingPageSnapshot } from '../../stores/workbenchStore'
 
 export type RecalculationSelection = {
+  intensityFile?: PostProcessingPageSnapshot['intensityFile']
   methodVersionId?: number
   profile: PostProcessingPageSnapshot['profile']
   selectedSources: string[]
@@ -85,6 +86,11 @@ export function curvesByLine(curves: Curve[]) {
 }
 
 export function changeSelection(state: RecalculationSelection, change: SelectionChange): RecalculationSelection {
+  if (state.intensityFile && (change.type === 'opened'
+    || (change.type === 'method' && change.id !== state.methodVersionId)
+    || (change.type === 'profile' && change.profile !== state.profile))) {
+    state = { ...state, intensityFile: undefined }
+  }
   switch (change.type) {
     case 'method':
       return { ...state, methodVersionId: change.id, selectedCurves: [] }
@@ -99,7 +105,11 @@ export function changeSelection(state: RecalculationSelection, change: Selection
         if (change.invert && ids.has(id)) ids.delete(id)
         else ids.add(id)
       }
-      return { ...state, selectedSources: [...ids] }
+      const file = state.intensityFile
+      if (file && [...ids].every(id => file.sources.includes(id))) {
+        return { ...state, selectedSources: file.sources.filter(id => ids.has(id)) }
+      }
+      return { ...state, ...(file && { intensityFile: undefined }), selectedSources: [...ids] }
     }
     case 'curve': {
       const { curve, available } = change

@@ -1,4 +1,6 @@
-import { OpenLegacyFile } from '../../components/OpenLegacyFile'
+import { OpenLegacyFile, type OpenedMethods } from '../../components/OpenLegacyFile'
+import { PageFileActions } from '../../components/PageFileActions'
+import { saveFile } from '../../platform/files'
 import './method-conditions.css'
 import { PageHeading } from '../../components/PageHeading'
 import { useConfirmation } from '../../components/ActionConfirmation'
@@ -6,6 +8,8 @@ import {
   AlertTriangle,
   Check,
   CircleCheck,
+  DatabaseBackup,
+  Download,
   Pencil,
   PlayCircle,
   Plus,
@@ -25,7 +29,7 @@ import { MethodPrintPanel } from './MethodPrintPanel'
 import { MethodQuality } from './MethodQuality'
 import { SpectralLinesPanel } from './SpectralLinesPanel'
 import type { MethodShortcutRequest } from './methodShortcuts'
-import { OpenMethodDialog, openPublishedMethod } from './OpenMethodDialog'
+import { describeMethodFile, OpenMethodDialog, openPublishedMethod } from './OpenMethodDialog'
 import type { WorkbenchIdentity } from '../../stores/workbenchStore'
 import type { GuardNavigation, RegisterDirtyGuard } from '../../layout/navigationGuard'
 import { useMethodDraft } from './useMethodDraft'
@@ -82,6 +86,8 @@ export function MethodsPage({
     setCondition, changeCalibration, collectEdits
   } = useMethodDraft(library, registerDirtyGuard, onToast)
   const canWrite = currentUser.permissions.includes('methods.write')
+  const canExport = currentUser.permissions.includes('methods.read')
+  const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null)
   const handledShortcut = useRef<number | null>(null)
   const [openingMethod, setOpeningMethod] = useState(false)
   const [openError, setOpenError] = useState<string | null>(null)
@@ -147,6 +153,29 @@ export function MethodsPage({
   async function reloadAfterWrite(message: string, preferredId?: number) {
     const refreshed = await load({ preferredId })
     if (refreshed !== null) onToast(refreshed ? message : message + '，列表刷新失败，请重新读取')
+  }
+
+  async function exportMethods(scope: 'method' | 'library') {
+    const method = scope === 'method' ? selected : null
+    if (!canExport || busy || !methods.length || (scope === 'method' && !method)) return
+    if ((localEdits || formDirty) && !await confirm({
+      title: '还有未保存的修改',
+      message: '文件只包含已写入数据库的版本。要包含当前编辑的内容，请先取消并保存方法。',
+      confirmLabel: method ? '导出已存版本' : '备份已存版本'
+    })) return
+    const name = method?.name ?? '方法库-' + new Date().toLocaleString('zh-CN', { hour12: false }).replace(/[ /:]/g, '-')
+    await run(async request => {
+      const blob = await api.exportMethodFile(token, method?.id)
+      return saveFile(blob, name + '.mtd', request.valid)
+    }, path => onToast(path ? `${method ? '方法已导出' : '方法库已备份'}：${path}` : '已取消保存'), notifyError)
+  }
+
+  async function readMethodFile(result: OpenedMethods) {
+    const keepEdits = localEdits || Boolean(composer)
+    const refreshed = keepEdits ? await library.appendImports() : await load({ preferredId: result.method_ids[0] })
+    if (refreshed === null) return
+    if (!refreshed) throw new Error('方法文件已读取，请刷新方法列表')
+    onToast(describeMethodFile(result) + (keepEdits ? '当前编辑内容已保留。' : ''))
   }
 
   function saveMethod() {
@@ -220,8 +249,8 @@ export function MethodsPage({
     >
       {canWrite && openingMethod && <OpenMethodDialog token={token} methods={methods} selectedId={selectedId} busy={busy} error={openError}
         onOpen={id => void openSelectedMethod(id)} onCancel={() => setOpeningMethod(false)} onBusyChange={setBusy}
-        onImported={async () => {
-          if (await library.appendImports()) onToast('方法已加入列表，请选择要打开的已保存方法')
+        onImported={async result => {
+          if (await library.appendImports() && !result) onToast('方法已加入列表，请选择要打开的已保存方法')
         }} />}
       {(editorSection !== 'lines' || !selected || !conditions) && (
         <section className="surface method-action-bar method-context-bar">
@@ -293,13 +322,14 @@ export function MethodsPage({
               )}
             </div>
             <div className="method-library-actions file-actions">
-              <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="methods" label="打开方法文件" disabled={busy} onOpened={async result => {
-                if (unsaved || formDirty || lineDirty) {
-                  if (await library.appendImports()) onToast('方法已加入列表，当前未保存的编辑内容已保留')
-                } else if (await load({ preferredId: result.method_ids[0] })) {
-                  onToast('方法库已打开，请从列表选择要使用的方法')
-                }
-              }}/>
+              <OpenLegacyFile onBusyChange={setBusy} token={token} purpose="methods" label="打开方法文件" disabled={busy}
+                onMethods={canWrite ? readMethodFile : undefined} onOpened={async result => {
+                  if (unsaved || formDirty || lineDirty) {
+                    if (await library.appendImports()) onToast('方法已加入列表，当前未保存的编辑内容已保留')
+                  } else if (await load({ preferredId: result.method_ids[0] })) {
+                    onToast('方法库已打开，请从列表选择要使用的方法')
+                  }
+                }} />
               <button className="secondary-button" onClick={refresh} disabled={busy}>
                 <RefreshCw size={16} />
                 刷新
@@ -477,7 +507,7 @@ export function MethodsPage({
 
   return (
     <>
-      <PageHeading title="光谱方法" icon="conditions" navigation={selected && conditions && (
+      <PageHeading title="光谱方法" icon="conditions" actionsRef={setActionsTarget} navigation={selected && conditions && (
         <nav className="page-heading-switcher method-editor-tabs" aria-label="方法视图">
           <button type="button" aria-current={editorSection === 'conditions' ? 'page' : undefined}
             onClick={() => chooseSection('conditions')}>
@@ -494,6 +524,16 @@ export function MethodsPage({
           </button>
         </nav>
       )} />
+      {canExport && actionsTarget && <PageFileActions target={actionsTarget}>
+        <button type="button" className="secondary-button" disabled={busy || !selected || Boolean(composer)}
+          title="导出所选方法已入库的草稿和历史版本（新版 .mtd）" onClick={() => void exportMethods('method')}>
+          <Download size={15} />导出方法
+        </button>
+        <button type="button" className="secondary-button" disabled={busy || !methods.length || Boolean(composer)}
+          title="备份全部未删除的方法，包括停用方法、已入库的草稿和历史版本" onClick={() => void exportMethods('library')}>
+          <DatabaseBackup size={15} />备份方法库
+        </button>
+      </PageFileActions>}
       {workbench}
     </>
   )

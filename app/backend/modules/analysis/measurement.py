@@ -93,7 +93,7 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
                     row["curve_snapshot_id"] = curve["id"]
                     row["message"] = "当前测量" if sample["complete"] else "采集中，暗帧与区间尚未完成"
                     if row.get("range_label"):
-                        row["message"] += " · " + row["range_label"]
+                        row["message"] += f" · {row['range_label']}（估计值）"
             except (AnalysisError, AcquisitionError) as exc:
                 row["message"] = exc.message
             # 定位线和内标线参与计算，但页面只展示分析线；单线失败以行消息呈现。

@@ -10,7 +10,8 @@ import { useConfirmation } from '../../components/ActionConfirmation'
 import { repeatNotices } from '../../components/SampleCompensation'
 import { PageFileActions } from '../../components/PageFileActions'
 import { EMPTY_POINTS, Props } from './acquisitionView'
-import { taskPageSize } from './acquisitionHistory'
+import type { ManageSamples } from '../../components/useSampleManagement'
+import { acquisitionHistory, taskPageSize } from './acquisitionHistory'
 import { sampleSessionId } from './captureRecords'
 import { SampleAcquisitionForm } from './SampleAcquisitionForm'
 import { EvaporationAcquisitionForm } from './EvaporationAcquisitionForm'
@@ -39,13 +40,14 @@ function nextTaskName(method: string, tasks: AcquisitionTask[]) {
   }
 }
 
-export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, taskKind, actionsTarget, onCaptureChange, canExport = false, canReadSpectra = false, canReadMethods = false, canWriteSamples = false, onOpenSamples, onViewSpectra, currentMethodKey, sampleRequest, active = true }: Props & {
+export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, taskKind, actionsTarget, onCaptureChange, canExport = false, canReadSpectra = false, canReadAnalysis = false, canReadMethods = false, canWriteSamples = false, onOpenSamples, onViewSpectra, currentMethodKey, sampleRequest, active = true }: Props & {
   sampleRequest?: number
   taskKind: AcquisitionTask['task_kind']
   actionsTarget?: HTMLElement | null
   onCaptureChange?: (mode: SpectroscopyMode, capture: boolean) => void
   canExport?: boolean
   canReadSpectra?: boolean
+  canReadAnalysis?: boolean
   canReadMethods?: boolean
   canWriteSamples?: boolean
   onOpenSamples?: () => void
@@ -113,6 +115,30 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     setScreen('capture')
     setCreateOpen(false)
   }, [runningTask, selected?.id])
+
+  const manageSamples: ManageSamples = async change => {
+    if (!selected || !isSample || !canWrite || run.occupied() || busy || loading || runningTask || retryStop) {
+      throw new Error('当前摄谱任务尚未结束，无法修改样品列表')
+    }
+    const ticket = selectionGeneration.current
+    setBusy(true)
+    try {
+      await api.manageSamples(token, change)
+      if (ticket !== selectionGeneration.current) return
+      const session = sampleSessionId(selected)
+      const [detail, members] = await Promise.all([
+        api.acquisitionTask(token, selected.id, true),
+        session ? acquisitionHistory(token, 'sample', 0, '', { sampleSessionId: session }).then(result => result.tasks)
+          : Promise.all(sampleRecords.filter(task => task.id !== selected.id).map(task => api.acquisitionTask(token, task.id)))
+      ]).catch(() => { throw new Error('样品列表已保存，刷新失败，请重新打开工作台') })
+      if (ticket !== selectionGeneration.current) return
+      const refreshed = new Map(members.map(task => [task.id, task]))
+      refreshed.set(detail.id, detail)
+      setTasks(current => current.map(item => refreshed.get(item.id) ?? item))
+      setSelected(detail)
+      onToast(change.remove_id ? '已删除所选样品，原始文件和历史分析已保留' : '样品顺序已保存')
+    } finally { setBusy(false) }
+  }
 
   const deleteTask = async (id: number) => {
     const task = tasks.find(item => item.id === id)
@@ -371,9 +397,10 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
         onChoose={id => void chooseTask(id)} />}
       <main className="sample-acquisition-main spectroscopy-capture-page" data-capture-screen hidden={screen !== 'capture'}>
           <SampleAcquisitionMonitor
+            onManageSamples={isSample && canWrite && !runningTask && !loading ? manageSamples : undefined}
             recordTasks={isSample ? sampleRecords : evaporationRecords} recordQueue={inputQueue}
             active={active && screen === 'capture'} sampleMode={isSample} canWriteSamples={canWriteSamples}
-            token={token} canExport={canExport} canReadSpectra={canReadSpectra} canReadMethods={canReadMethods} canWrite={canWrite}
+            token={token} canExport={canExport} canReadSpectra={canReadSpectra} canReadAnalysis={canReadAnalysis} canReadMethods={canReadMethods} canWrite={canWrite}
             onToast={onToast} finish={() => setScreen('tasks')}
             formalTask={formalTask} hasQueuedSample={Boolean(pending || nextUnnamed || canRepeatStopped || canContinueEvaporation)}
             onChooseTurnTask={id => void chooseEvaporationTurn(id)} onShowFormalTask={() => { if (formalTask) void chooseCaptureSample(`task:${formalTask.id}`) }}

@@ -30,8 +30,9 @@ from .v35_analysis_calibration import _migrate_v35
 from .v36_spectrum_sample_numbers import _migrate_v36
 from .v37_saved_capture_positions import _migrate_v37
 from .v38_capture_sample_numbers import _migrate_v38
+from .v39_sample_list import _migrate_v39
 
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 SCHEMA_BASELINE_VERSION = 10
 
 MIGRATIONS = (
@@ -63,4 +64,5 @@ MIGRATIONS = (
     (36, "spectrum-viewer", _migrate_v36),
     (37, "acquisition", _migrate_v37),
     (38, "acquisition", _migrate_v38),
+    (39, "acquisition", _migrate_v39),
 )

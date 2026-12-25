@@ -180,7 +180,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
   const listed = selected && !reports.some(item => item.id === selected.id) ? [...reports, active ?? selected] : reports
   return <div className="page-content reports-page refined-page remaining-page" data-testid="reports-page">
     <OutputFileActions catalog={catalog} target={actionsTarget} disabled={building || outputBusy}
-      onChoose={choose} onRefresh={load} />
+      canReadAnalysis={canReadAnalysis} onChoose={choose} onRefresh={load} />
     <div className="reports-grid">
       <ReportBuilder key={currentSource ? `${currentSource.kind}-${currentSource.id}` : 'empty'} source={currentSource}
         sourcePicker={<OutputSourceSelect catalog={catalog} disabled={building || outputBusy}

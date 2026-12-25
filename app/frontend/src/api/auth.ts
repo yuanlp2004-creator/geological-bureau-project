@@ -27,16 +27,6 @@ export type ManagedRole = {
   built_in: boolean
 }
 
-export type AuditEvent = {
-  id: number
-  actor_user_id: number | null
-  action: string
-  target_type: string
-  target_id: number | null
-  details_json: string
-  created_at: string
-}
-
 export const authApi = {
   authStatus: (signal?: AbortSignal) => request<{ bootstrapped: boolean }>('/api/v1/auth/status', { signal }),
   bootstrap: (username: string, password: string) =>
@@ -78,6 +68,5 @@ export const authApi = {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload)
-    }),
-  audit: (token: string) => request<AuditEvent[]>('/api/v1/audit', { headers: { Authorization: `Bearer ${token}` } })
+    })
 }

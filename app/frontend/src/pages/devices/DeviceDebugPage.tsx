@@ -3,6 +3,7 @@ import type { Settings, DeviceProfile } from '../../api'
 import { PageHeading } from '../../components/PageHeading'
 import { AcquisitionPage } from './AcquisitionPage'
 import { SoftwareParameters } from './SoftwareParameters'
+import { DataLocationForm } from './DataLocationForm'
 import { DeviceParameters } from './DeviceParameters'
 import { hardwareLockStore } from '../../stores/hardwareLockStore'
 
@@ -21,7 +22,7 @@ export function DeviceDebugPage({ token, permissions, settings, initialView, onS
   const readDevices = permissions.includes('devices.read')
   const readSoftware = permissions.includes('settings.read')
   const tabs: Array<{ id: Tab; label: string; allowed: boolean }> = [
-    { id: 'device', label: '连接与参数', allowed: readDevices || readSoftware },
+    { id: 'device', label: '软件设置', allowed: readDevices || readSoftware },
     { id: 'alignment', label: '调试对中', allowed: readDevices }
   ]
   const first: Tab = readDevices && (initialView === 'mercury' || initialView === 'alignment') ? 'alignment' : 'device'
@@ -53,13 +54,13 @@ export function DeviceDebugPage({ token, permissions, settings, initialView, onS
     setVisited(current => new Set([...current, next]))
     onViewChange(next)
   }
-  const navigation = <nav className="page-heading-switcher" role="tablist" aria-label="设备调试功能">
+  const navigation = <nav className="page-heading-switcher" role="tablist" aria-label="软件设置功能">
     {tabs.filter(item => item.allowed).map(item => <button key={item.id} type="button" role="tab"
       id={`device-tab-${item.id}`} aria-controls={`device-panel-${item.id}`} aria-selected={tab === item.id}
       onClick={() => choose(item.id)}>{item.label}</button>)}
   </nav>
   return <>
-    <PageHeading title="设备调试" icon="devices" navigation={navigation} actionsRef={setActionsTarget} />
+    <PageHeading title="软件设置" icon="devices" navigation={navigation} actionsRef={setActionsTarget} />
     <div className="page-content device-debug-page refined-page remaining-page" data-testid="device-debug-page">
       {tabs.filter(item => item.allowed && visited.has(item.id)).map(item => <div className="device-debug-panel" key={item.id}
         id={`device-panel-${item.id}`} role="tabpanel" aria-labelledby={`device-tab-${item.id}`} hidden={tab !== item.id}>
@@ -71,6 +72,7 @@ export function DeviceDebugPage({ token, permissions, settings, initialView, onS
               revision={revision} onSaved={onDeviceSaved} onProfileChange={setProfile} onToast={onToast} active={tab === item.id} />}
           {readSoftware && settings && <SoftwareParameters token={token} settings={settings} canWrite={permissions.includes('settings.write')}
             onSettingsChange={saved => applySettings(saved, 'analysis')} onToast={onToast} />}
+          {readSoftware && <DataLocationForm key={token} token={token} canWrite={permissions.includes('settings.write')} onToast={onToast} />}
         </div>}
         {item.id === 'alignment' && <AcquisitionPage token={token}
           canExecute={permissions.includes('devices.execute')} preferredProfileId={profile?.id} revision={revision} actionsTarget={actionsTarget}

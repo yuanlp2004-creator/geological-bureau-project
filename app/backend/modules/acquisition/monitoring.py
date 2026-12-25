@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from statistics import median
 from typing import Any
 
 from .values import AcquisitionError
@@ -81,13 +82,62 @@ def normalize_monitoring_config(payload: dict[str, Any] | None) -> dict[str, Any
     }
 
 
-def _window_peak(points: list[int], center: float, radius: int) -> tuple[int | None, float]:
-    start = max(0, int(center) - radius)
-    end = min(len(points), int(center) + radius + 1)
+def _prominence(points: list[int], peak: int, start: int, end: int, width: int) -> int:
+    """Measure the smaller flank drop, without looking past a taller peak."""
+    def drop(step: int) -> int:
+        low = points[peak]
+        for distance in range(1, width + 1):
+            i = peak + step * distance
+            if not start <= i < end or points[i] > points[peak]:
+                break
+            low = min(low, points[i])
+        return points[peak] - low
+
+    return min(drop(-1), drop(1))
+
+
+def _window_peak(points: list[int], center: float, radius: int, width: int) -> tuple[int | None, float]:
+    """Prefer the method line, keeping the full monitoring radius for actual drift."""
+    pixel = round(center)
+    start = max(0, pixel - radius)
+    end = min(len(points), pixel + radius + 1)
     if start >= end:
         return None, 0.0
-    position = max(range(start, end), key=lambda index: (points[index], -abs(index - center)))
-    return position, float(points[position])
+
+    def rank(index):
+        return points[index], -abs(index - center)
+
+    strongest = max(range(start, end), key=rank)
+    # As in SetLineSeekRange, width is a point count, not a radius.
+    left = pixel - width // 2
+    right = min(end, left + width)
+    left = max(start, left)
+    if left >= right or left <= strongest < right:
+        return strongest, float(points[strongest])
+
+    local = max(range(left, right), key=rank)
+    # A peak may straddle the scan edge. Follow only its contiguous rising
+    # flank for at most half a scan, never across a valley to a different line.
+    if local == left or local == right - 1:
+        step = -1 if local == left else 1
+        for _ in range(width // 2):
+            nxt = local + step
+            if not start <= nxt < end or points[nxt] <= points[local]:
+                break
+            local = nxt
+
+    # Reject flat backgrounds and small ripples. Estimate typical point-to-point
+    # variation robustly over the monitoring window, with a one-count floor.
+    noise = median(abs(points[i] - points[i - 1]) for i in range(start + 1, end))
+    if _prominence(points, local, start, end, width) > 3 * max(1, noise):
+        return local, float(points[local])
+    return strongest, float(points[strongest])
+
+
+def _shifted(position: int | None, expected: float, tolerance: float) -> bool:
+    # The wavelength round trip can produce 1074.9999999999964 for pixel 1075.
+    # Keep the inclusive tolerance boundary without rounding to whole pixels.
+    return position is None or round(abs(position - expected), 9) > tolerance
 
 
 def evaluate_ccd_window(
@@ -116,12 +166,15 @@ def evaluate_ccd_window(
     peak_position: int | None = None
     raw_peak_value: float | None = None
 
+    # Tasks created before scan widths were frozen use the method defaults.
     if points and not damaged and baseline_monitored:
         b_radius = int(radius_override or baseline_spec.get("search_radius_points") or 64)
-        baseline_position, baseline_intensity = _window_peak(points, baseline_expected, b_radius)
+        b_width = int(baseline_spec.get("scan_width_points") or 21)
+        baseline_position, baseline_intensity = _window_peak(points, baseline_expected, b_radius, b_width)
     if points and not damaged and peak_monitored:
         p_radius = int(radius_override or positioning_spec.get("search_radius_points") or 64)
-        peak_position, raw_peak_value = _window_peak(points, peak_expected, p_radius)
+        p_width = int(positioning_spec.get("scan_width_points") or 9)
+        peak_position, raw_peak_value = _window_peak(points, peak_expected, p_radius, p_width)
 
     detected: list[str] = []
     if damaged or (not points and (baseline_monitored or peak_monitored)):
@@ -132,12 +185,10 @@ def evaluate_ccd_window(
             detected.append("baseline_low")
         if intensity_val > float(thresholds["baseline_max"]):
             detected.append("baseline_high")
-        if baseline_position is None or abs(baseline_position - baseline_expected) > float(
-            thresholds["baseline_position_tolerance"]
-        ):
+        if _shifted(baseline_position, baseline_expected, thresholds["baseline_position_tolerance"]):
             detected.append("baseline_shift")
     if peak_monitored and not damaged and points:
-        if peak_position is None or abs(peak_position - peak_expected) > float(thresholds["peak_position_tolerance"]):
+        if _shifted(peak_position, peak_expected, thresholds["peak_position_tolerance"]):
             detected.append("peak_shift")
 
     correction_offset = (

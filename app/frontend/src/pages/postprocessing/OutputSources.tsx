@@ -65,8 +65,8 @@ export function useOutputSources(token: string, tab: Tab, active: boolean) {
 type Catalog = ReturnType<typeof useOutputSources>
 type CommonProps = { catalog: Catalog; disabled: boolean; onChoose?: (source: OutputSource) => void }
 
-export function OutputFileActions({ catalog, disabled, target, onChoose, onRefresh }: CommonProps & {
-  target?: HTMLElement | null; onRefresh?: () => void
+export function OutputFileActions({ catalog, disabled, target, onChoose, onRefresh, canReadAnalysis = true }: CommonProps & {
+  target?: HTMLElement | null; onRefresh?: () => void; canReadAnalysis?: boolean
 }) {
   const { tab, active, token, load, setOpening, busy } = catalog
   const refresh = async (opened?: LegacyOpened) => {
@@ -75,7 +75,18 @@ export function OutputFileActions({ catalog, disabled, target, onChoose, onRefre
   }
   return <PageFileActions target={target} hidden={!active}>
     <OpenLegacyFile token={token} purpose={tab} disabled={disabled || busy}
-      onBusyChange={setOpening} onOpened={refresh} />
+      onSample={tab !== 'full-time' ? undefined : async sample => {
+        if (!sample.task_id) throw new Error('未找到样品文件对应的全时批次')
+        const id = `task:${sample.task_id}`
+        const first = await load(id)
+        if (!first || first.kind !== 'sample' || first.id !== id) throw new Error('未找到样品文件对应的全时批次')
+        onChoose?.(first)
+      }}
+      onBusyChange={setOpening} onOpened={refresh} onOutput={tab === 'full-time' || !canReadAnalysis ? undefined : async result => {
+        const first = await load(result.source_id)
+        if (!first || first.kind !== 'analysis' || first.record_id !== result.run_id) throw new Error('未找到工作文件对应的分析批次')
+        onChoose?.(first)
+      }} />
     <button type="button" className="secondary-button" disabled={disabled || busy}
       onClick={() => { void refresh(); onRefresh?.() }}><RefreshCw size={16} />刷新</button>
   </PageFileActions>

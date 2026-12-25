@@ -3,8 +3,22 @@ import test from 'node:test'
 import { limitSpectrumRange, stepSpectrumRange, ZOOM_IN, ZOOM_OUT } from '../frontend/src/components/spectrumZoom.ts'
 import { captureViewport } from '../frontend/src/components/captureZoom.ts'
 import { roundHalfEven } from '../frontend/src/components/legacyObservation.ts'
+import { displayLines } from '../frontend/src/components/spectrumLineOrder.ts'
+import { lineMagnification, lineViewport } from '../frontend/src/components/spectrumZoom.ts'
 
 const full = { xMin: 1, xMax: 2049, yMin: -24, yMax: 1000 }
+
+test('line choices pin the baseline, sort numerically, and leave method order and ties intact', () => {
+  const rows = [1000, 99, 700, 99].map((wavelength_nm, id) => ({ id, wavelength_nm, line_type: id === 2 ? 'baseline' : 'analysis' }))
+  assert.deepEqual(displayLines(rows).map(row => row.id), [2, 1, 3, 0])
+  assert.deepEqual(rows.map(row => row.id), [0, 1, 2, 3])
+})
+
+test('line focus carries both ratios to a different CCD range and clamps near its edge', () => {
+  const zoom = lineMagnification({ xMin: 300, xMax: 812, yMin: 232, yMax: 360 }, full)
+  const next = { xMin: 1, xMax: 1025, yMin: 0, yMax: 800 }
+  assert.deepEqual(lineViewport(next, zoom, 1020), { xMin: 769, xMax: 1025, yMin: 200, yMax: 300 })
+})
 
 test('axis steps double from fit, preserve their anchors, and stop at 32× and 1×', () => {
   let view = full

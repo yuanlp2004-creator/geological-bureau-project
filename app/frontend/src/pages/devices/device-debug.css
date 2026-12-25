@@ -77,8 +77,20 @@
   border-color: var(--ui-border); background: var(--ui-soft); cursor: default;
 }
 .ccd-specifications input, .ccd-service-fields :is(input, select), .device-screen-fields input { font-variant-numeric: tabular-nums; }
-#device-panel-device .software-parameter-form {
+#device-panel-device :is(.software-parameter-form, .data-location-form) {
   display: grid; gap: 8px; padding: 12px 18px;
+}
+.data-location-form { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.data-location-row, .data-location-actions { display: flex; align-items: center; gap: 8px; }
+.data-location-actions { flex-wrap: wrap; }
+.data-location-row input { flex: 1; min-width: 0; }
+.data-location-row label { margin: 0; white-space: nowrap; }
+.data-location-note { color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.data-location-note strong { color: var(--text); }
+.data-location-form .form-feedback { margin: 0; }
+@container device-settings (max-width: 490px) {
+  .data-location-row { flex-wrap: wrap; }
+  .data-location-row label { flex-basis: 100%; }
 }
 .software-parameter-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .software-parameter-form > .form-feedback { margin: 0; }

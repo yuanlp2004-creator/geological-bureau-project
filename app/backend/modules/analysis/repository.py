@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from .rules import _operational_lines, _analysis_lines, _base_curve_points, _qc_group_publishable, method_baseline
-from .rules import _measurement_flags, _measurement_warnings
+from .rules import _measurement_flags, _measurement_warnings, internal_standard_diagnostic
 
 import json
 import sqlite3
@@ -382,6 +382,22 @@ class AnalysisRepository:
         }
         version = self.methods.bind_snapshots(db).by_id(row["method_version_id"])
         payload = version.payload if version else {}
+        # Older snapshots carry the failure reason on the measurement only. Enrich the
+        # response, without changing stored QC, comparison of snapshots or prior reports.
+        if latest_qc:
+            invalid = {item["id"]: item["intermediates"]["invalid_internal_standard"]
+                       for item in result["line_results"] if item["intermediates"].get("invalid_internal_standard")}
+            lines = payload.get("lines") or []
+            by_id = {str(line["id"]): line for line in lines}
+            for group in latest_qc["groups"] if invalid else ():
+                member = next((m for m in group["members"] if m["included"] and m["line_result_id"] in invalid
+                               and not m.get("internal_error")), None)
+                if member and group["line_id"] in by_id:
+                    reason = invalid[member["line_result_id"]]
+                    for warning in group["warnings"]:
+                        if warning["code"] == "analysis_qc_internal_standard_invalid":
+                            hint = internal_standard_diagnostic(by_id[group["line_id"]], lines, str(reason))
+                            warning["message"] = f"{hint}。{warning['message']}"
         sources = CurveSources(db, row, payload)
         active = {
             str(item["line_id"]): int(item["curve_snapshot_id"])
@@ -406,7 +422,7 @@ class AnalysisRepository:
                 for preview in snapshot["diagnostics"].get("sample_preview", []):
                     if "range_status" not in preview:
                         preview.update(curve_range_status(fit, preview.get("intensity"), coordinate,
-                                                          preview.get("calculated_value")))
+                                                          preview.get("calculated_value"), stored=True))
             workspace = (
                 self._curve_workspace(db, run_id, line, latest_qc_row, sources, current_qc_ids)
                 if latest_qc_row is not None
@@ -463,7 +479,7 @@ class AnalysisRepository:
         for entry in curve_results:
             curve = curve_fits.get(entry["curve_snapshot_id"])
             if curve:
-                entry.update(curve_range_status(curve[0], entry["intensity"], curve[1], entry["calculated_value"]))
+                entry.update(curve_range_status(curve[0], entry["intensity"], curve[1], entry["calculated_value"], stored=True))
         merges: list[dict[str, Any]] = []
         # 最终合并和打印任务各自保留快照及来源哈希，界面展示历史而不重算覆盖。
         for merge in db.execute(

@@ -3,14 +3,14 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from 'react'
 import { Check, LogOut, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react'
 import { api, type AuthUser, type Capability, type ManagedRole, type ManagedUser } from '../../api'
 import { PermissionPicker, permissionGroupLabel, permissionLabel } from './PermissionPicker'
-import { isAvailablePermission } from './permissionChoices'
+import { isAvailablePermission, isDesktopPermission } from './permissionChoices'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 
 const builtinLabels: Record<string, { name: string; purpose: string }> = {
   system_administrator: { name: '系统管理员', purpose: '管理账户、系统设置、设备与全部业务功能。' },
   method_administrator: { name: '方法管理员', purpose: '管理方法、谱线、旧方法迁移与色散校准。' },
   analyst: { name: '分析员', purpose: '执行摄谱、分析、质控、数据后处理与报告。' },
-  read_only_auditor: { name: '只读审计员', purpose: '查阅及导出已有结果、谱图与审计记录。' }
+  read_only_auditor: { name: '只读用户', purpose: '查阅和导出已有结果与谱图。' }
 }
 const roleLabel = (name: string) => builtinLabels[name]?.name ?? name
 
@@ -53,7 +53,7 @@ export function UsersPage({
     try {
       const [nextUsers, nextRoles, manifest] = await Promise.all([api.users(token), api.roles(token), api.capabilities()])
       setUsers(nextUsers)
-      setRoles(nextRoles)
+      setRoles(nextRoles.map((role) => ({ ...role, permission_keys: role.permission_keys.filter(isDesktopPermission) })))
       setCapabilities(manifest.capabilities)
       setRoleId((current) => current || (nextRoles[0] ? String(nextRoles[0].id) : ''))
     } catch (error) {
@@ -76,7 +76,7 @@ export function UsersPage({
       setUsername('')
       setPassword('')
       await load()
-      onToast('用户已创建并写入审计记录')
+      onToast('用户已创建')
     } catch (error) {
       userFeedback.report(error, '创建用户失败', {
         'username is required': 'username', 'username already exists': 'username',

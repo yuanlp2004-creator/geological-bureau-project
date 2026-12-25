@@ -52,7 +52,7 @@ export function AnalysisIntensityOutput({ actionsTarget, token, hidden, canPrint
       <section className="surface report-builder">
         <div className="surface-heading"><SectionHeading title="数据来源" /></div>
         <OutputSourceSelect catalog={catalog} disabled={busy} />
-        {!id && !catalog.busy && <p>请选择已完成的分析批次，或打开 PDT 强度文件。</p>}
+        {!id && !catalog.busy && <p>请选择已完成的分析批次，或打开新旧版 PDT、GINT 或强度 JSON 文件。</p>}
       </section>
       {(runId || legacyIds.length > 0) && <section className="surface report-output intensity-preview">
         <div className="surface-heading"><h2>强度表预览</h2>{table && <span className="state-chip">{table.length - 1} 行</span>}</div>

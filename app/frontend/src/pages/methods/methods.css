@@ -1078,6 +1078,8 @@
 .method-open-dialog form > p { color: var(--muted); font-size: 12px; }
 .method-open-dialog footer { justify-content: flex-end; margin-top: 20px; }
 .method-open-file { padding-top: 16px; margin-top: 18px; border-top: 1px solid var(--line); }
+.method-open-file .open-legacy-file { display: flex; flex-wrap: wrap; row-gap: 10px; }
+.method-open-file .legacy-open-panel { position: static; flex: 0 0 100%; width: 100%; box-sizing: border-box; box-shadow: none; }
 
 .baseline-values {
   display: grid;

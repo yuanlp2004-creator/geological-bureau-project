@@ -105,7 +105,7 @@ export async function checkAnalysisCalculationOutput(page, fixture, folder, leav
   await curve.waitFor()
   assert.equal(requests, 1)
   const saved = await page.evaluate(() => window.analysisCalculationFiles)
-  assert.deepEqual(saved.map(file => path.extname(file.fileName)), ['.json', '.txt', '.txt'])
+  assert.deepEqual(saved.map(file => path.extname(file.fileName)), ['.pdt', '.txt', '.txt'])
   const intensity = JSON.parse(Buffer.from(saved[0].bytes).toString('utf8'))
   assert.equal(intensity.run_id, run.id)
   assert.match(Buffer.from(saved[2].bytes).toString('utf8'), /强度编号/)
@@ -142,7 +142,7 @@ export async function checkAnalysisCalculationOutput(page, fixture, folder, leav
   }
   return [
     '五个选项及默认值正确，输出结束后才进入标准曲线',
-    '真实 JSON、文本和波长草稿通过，打印经受控响应验证',
+    '新版 PDT（JSON）、文本和波长草稿通过，打印经受控响应验证',
     '文件失败后续传剩余文件，未重复提交输出，处理中忽略 Esc',
     '取消不会保存默认值，全部取消勾选可直接打开曲线',
   ]

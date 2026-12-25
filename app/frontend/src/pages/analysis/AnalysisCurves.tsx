@@ -35,6 +35,10 @@ export function AnalysisCurves({
   const samplePreview = shownSnapshot?.diagnostics?.sample_preview ?? selected.curves.results
     .filter((item) => !item.is_standard && item.curve_snapshot_id === shownSnapshot?.id)
   const canOutput = currentFit && !busy
+  const invalidInternal = selected.quality.latest_snapshot?.groups
+    .filter(group => group.line_id === lineId)
+    .flatMap(group => group.warnings)
+    .find(warning => warning.code === 'analysis_qc_internal_standard_invalid')
 
   const fit = () => void mutate(() => api.fitAnalysisCurve(token, selected.id, lineId, {
     reason: '复核标准点后重新拟合'
@@ -45,6 +49,7 @@ export function AnalysisCurves({
   return <StandardCurveWorkspace key={`${selected.id}/${lineId}`} line={curveLine} workspace={workspace}
     profile={selected.calculation_profile} shownSnapshot={shownSnapshot} previousSnapshot={previousSnapshot} currentFit={currentFit}
     canEdit={canEdit} fit={fit} adjust={adjust} samplePreview={currentFit ? samplePreview : []} corrections={corrections}
+    fitBlock={invalidInternal?.message}
     referenceCalibration={{
       samples: curveLine.reference_samples ?? [],
       canRestoreMethod: Boolean(curveLine.can_restore_method),
@@ -55,7 +60,7 @@ export function AnalysisCurves({
       <select aria-label="分析谱线" value={lineId} disabled={busy} onChange={(event) => selectLine(event.target.value)}>
         {selected.curves.lines.map((line) => <option key={line.line_id} value={line.line_id}>{standardCurveLineLabel(line)}</option>)}
       </select>
-      {repeatability && <button type="button" disabled={busy} onClick={repeatability.check}>
+      {repeatability && <button type="button" disabled={busy} onClick={repeatability.check} title={invalidInternal?.message}>
         {repeatability.pending ? `数据检查（${repeatability.pending} 组待复核）` : '数据检查'}
       </button>}
       <button type="button" className="curve-output-button" disabled={!canOutput} aria-haspopup="menu" aria-expanded={Boolean(outputMenu.target)}

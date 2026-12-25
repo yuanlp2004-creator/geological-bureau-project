@@ -63,7 +63,7 @@ def replay_request(database, task, turn=None, band_name=None):
                         geometry = None
     if turn.get("reference_coefficients") and not turn.get("geometry"):
         geometry = {**(geometry or {}), "ws_cof": turn["reference_coefficients"]}
-    return database.path.parent, ReplayRequest(
+    return database.installation_dir, ReplayRequest(
         task["sample_kind"], name, method,
         geometry=geometry, indices=tuple(indices), pre=task["pre_excitation_seconds"],
         burn=task["burn_cycle_seconds"], dark=task["dark_cycle_seconds"],

@@ -27,20 +27,28 @@ export async function checkOutputHistory(page, checks, data, output) {
     }))
     assert.deepEqual(state, { selected: 0, names })
   }
-  const open = async (name, status = 200) => {
+  const open = async (name, rejectWrongType = false) => {
     const copy = path.join(data, name)
     await copyFile(path.join(originals, name), copy)
     await button('打开文件').click()
     await heading.getByRole('textbox').fill(copy)
-    const saved = page.waitForResponse(r => r.url().endsWith('/legacy-migration/open-file'), {timeout: 120000})
-    await button('打开并保存').click()
-    const response = await saved
-    assert.equal(response.status(), status, status === response.status() ? '' : await response.text())
-    if (status !== 200) {
-      await heading.getByRole('alert').waitFor()
+    if (rejectWrongType) {
+      const calls = []
+      const track = r => { if (/\/(open-file|open-work-file)$/.test(r.url())) calls.push(r.url()) }
+      page.on('request', track)
+      await button('打开并保存').click()
+      await heading.getByRole('alert').filter({ hasText: '请选择支持的文件类型' }).waitFor()
+      page.off('request', track)
+      assert.deepEqual(calls, [])
       await button('关闭文件打开面板').click()
       return
     }
+    const classified = page.waitForResponse(r => r.url().endsWith('/settings/open-work-file'))
+    const saved = page.waitForResponse(r => r.url().endsWith('/legacy-migration/open-file'), {timeout: 120000})
+    await button('打开并保存').click()
+    assert.deepEqual(await (await classified).json(), { legacy: true })
+    const response = await saved
+    assert.equal(response.status(), 200, response.ok() ? '' : await response.text())
     await heading.getByRole('textbox').waitFor({state:'hidden'})
     if (name.endsWith('.cmt')) {
       assert.match(response.headers()['content-type'], /^application\/x-ndjson/)
@@ -84,7 +92,7 @@ export async function checkOutputHistory(page, checks, data, output) {
       const table = page.locator('.intensity-table-scroll')
       await table.waitFor()
       const shown = await table.innerText()
-      await open(tabs[0][3], 422)
+      await open(tabs[0][3], true)
       assert.equal(await table.innerText(), shown)
       await order(label, [second, first])
     } else {

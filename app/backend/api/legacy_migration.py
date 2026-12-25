@@ -17,6 +17,7 @@ from ..auth import Session
 from ..modules.legacy_migration import LegacyMigrationError, OPEN_RULES, open_legacy_file
 from ..modules.legacy_sources import discover_sources
 from ..runtime import Runtime
+from ..work_files import OPEN_RULES as WORK_FILE_RULES
 from .dependencies import get_runtime, require_permission, require_session
 from .errors import http_error, translate_errors
 from ..schemas.legacy_open import LegacyOpenRequest
@@ -28,8 +29,13 @@ router = APIRouter()
 
 @router.get('/api/v1/legacy-migration/open-options', tags=['legacy-migration'])
 def workspace_open_options(session: Session = Depends(require_session)) -> dict:
-    return {purpose: {'extensions': sorted(ext[1:] for ext in rules[0])}
-            for purpose, rules in OPEN_RULES.items() if set(rules[1:]).issubset(session.permissions)}
+    options = {purpose: {'extensions': sorted(ext[1:] for ext in rules[0])}
+               for purpose, rules in OPEN_RULES.items() if set(rules[1:]).issubset(session.permissions)}
+    for purpose in ('methods', 'dispersion', 'evaporation', 'edt-conversion'):
+        _, required, extensions = WORK_FILE_RULES[purpose]
+        if required.issubset(session.permissions):
+            options.setdefault(purpose, {'extensions': sorted(ext[1:] for ext in extensions)})
+    return options
 
 
 @router.post('/api/v1/legacy-migration/open-file', tags=['legacy-migration'], response_model=dict)

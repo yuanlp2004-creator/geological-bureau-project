@@ -38,7 +38,7 @@ from ..schemas.analysis_responses import (
     AnalysisSavedCalibration,
     AnalysisSpectrumResponse,
 )
-from ..schemas.spectrum_responses import SpectrumPointCopy, SpectrumPointResponse
+from ..schemas.spectrum_responses import CompletedSampleConcentrations, SpectrumPointCopy, SpectrumPointResponse
 from ..auth import Session
 from ..db import utc_now
 from ..schemas.system import SettingsIntensityOutput,SettingsPatch
@@ -52,6 +52,18 @@ from .deployment_access import require_activation
 from .errors import http_error, translate_errors
 
 router = APIRouter()
+
+
+@router.get("/api/v1/analyses/completed-samples/{sample_id}/concentrations", tags=["analysis"],
+            response_model=CompletedSampleConcentrations, response_model_exclude_unset=True)
+def completed_sample_concentrations(sample_id: int,
+                                    _: Session = Depends(require_permission("acquisition.read")),
+                                    analysis: Session = Depends(require_permission("analysis.read")),
+                                    *, runtime: Runtime = Depends(get_runtime)) -> dict:
+    with translate_errors(AnalysisError, MethodDomainError):
+        return runtime.analysis_service().completed_sample_concentrations(sample_id)
+
+
 RunStatus = Literal["draft", "running", "paused", "completed", "cancelled", "failed"]
 
 

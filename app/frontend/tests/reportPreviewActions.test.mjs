@@ -45,6 +45,10 @@ test('closing or switching during confirmation drops the output and a late downl
   assert.equal(lateDownload, undefined)
 })
 
+test('audit access is absent from new and retained desktop permission choices', () => {
+  assert.deepEqual(selectablePermissions(['audit.read', 'users.read'], ['audit.read', 'results.read']), ['users.read', 'results.read'])
+})
+
 test('new permission choices omit retired grants while an existing template can preserve the exact keys', () => {
   const active = ['hardware-acquisition.read', 'hardware-acquisition.execute', 'mercury-calibration.read']
   const retired = ['hardware-acquisition.write', 'mercury-calibration.execute', 'results.read', 'results.export']

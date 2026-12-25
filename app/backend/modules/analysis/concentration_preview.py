@@ -14,7 +14,7 @@ from .curve_range import curve_range_status
 from .curves import fit_standard_points, published_line_curves
 from .errors import AnalysisError
 from .inputs import AnalysisInputs, calculation_profile
-from .rules import _base_curve_points, _operational_lines
+from .rules import _base_curve_points, _operational_lines, internal_standard_diagnostic
 
 
 def acquired_source(db, methods, version, sample_id):
@@ -83,7 +83,10 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
 
         def measure(target):
             if not observe_frame and target.get("internal_standard_mode") == "line":
-                internal = previous.get(str(target.get("internal_standard_line_id")))
+                internal_id = str(target.get("internal_standard_line_id"))
+                internal = previous.get(internal_id)
+                if internal and indexed_lines[internal_id][1]["line_type"] != "internal_standard":
+                    internal = None
                 validate_internal_standard(target, internal, profile)
             return calculate_candidate(target, lines, 0, position, ccd, expected, values, offsets, previous, profile, None,
                                        fixed_position=saved)
@@ -99,6 +102,11 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
             measured = measure({**line, 'peak_mode': 'max_single_point', 'internal_standard_mode': 'none'})
             measured['calculation_error'] = exc
         measured['raw_intensity'] = values[measured['peak_position']]
+        # A clipped detector reading cannot be extrapolated, whichever page opened the spectrum.
+        if not observe_frame:
+            search = measured["intermediates"]["search"]
+            if any(v >= 65535 for v in values[search["window_start"]:search["window_end"] + 1]):
+                measured["calculation_error"] = AnalysisError("analysis_capture_saturated", "扫描窗口内信号饱和，无法计算含量")
         return measured
 
     rows = []
@@ -173,8 +181,7 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
                 if row.get("range_status") in {"above", "below"}:
                     high = row["range_status"] == "above"
                     row["message"] = "强度高于标准曲线上限" if high else "强度低于标准曲线下限"
-                    if row["range_limited"]:
-                        row["message"] += "，浓度已封顶" if high else "，浓度已按旧版规则限低"
+                    row["message"] += "，含量为曲线外推估计值"
                     row["code"] = "analysis_curve_out_of_range"
                 elif row.get("content_status") in {"above", "below"}:
                     row["message"] = "浓度高于标准点上限" if row["content_status"] == "above" else "浓度低于标准点下限"
@@ -183,6 +190,8 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
             row["code"] = exc.code
             row["message"] = ("缺少可用标准曲线，且有效的强度–浓度标准点不足"
                               if exc.code == "analysis_curve_points_insufficient" else exc.message)
+            if exc.code in {"analysis_internal_standard_missing", "analysis_frame_internal_peak_missing"}:
+                row["message"] = internal_standard_diagnostic(line, lines, exc.message)
         except ArithmeticError:
             row["code"] = "analysis_curve_result_invalid"
             row["message"] = "拟合结果超出可显示范围"

@@ -73,6 +73,17 @@ try {
   const seededOperator = testAnalysisOptions || testWorkbenches
   const adminName = seededOperator ? 'spec-gap-operator' : 'r4-admin'
   const adminPassword = seededOperator ? 'correct-horse' : 'r4-test-password'
+  if (process.argv.includes('--sample-feedback')) {
+    const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python',
+      ['-m', 'tests.test_completed_sample_concentrations', data], { cwd: app, windowsHide: true, encoding: 'utf8' })
+    assert.equal(seeded.status, 0, seeded.stderr)
+  }
+  if (process.argv.includes('--work-files') || process.argv.includes('--spectral-work-files')) {
+    const fixture = process.argv.includes('--work-files') ? 'tests.test_work_files' : 'tests.test_spectral_work_files'
+    const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python',
+      ['-m', fixture, data], { cwd: app, windowsHide: true, encoding: 'utf8' })
+    assert.equal(seeded.status, 0, seeded.stderr)
+  }
   if (process.argv.includes('--analysis-units')) {
     assert.ok(!seededOperator, 'Run the two analysis fixtures in separate browser runs')
     const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python', [path.join(app, 'tests/seed_analysis_units.py'), data],
@@ -144,6 +155,24 @@ try {
   await page.getByText('用户名或密码错误', { exact: true }).waitFor()
   await logIn(page, adminName, adminPassword)
   checks.push(seededOperator ? 'invalid password and successful login using the seeded operator' : 'real UI bootstrap, invalid password and successful login')
+  if (process.argv.includes('--sample-management')) {
+    const { checkSampleManagement } = await import('./sample_management_workflow.mjs')
+    await checkSampleManagement(page, analysisFixture, checks, output)
+  }
+  if (process.argv.includes('--sample-feedback')) {
+    const { checkSampleFeedback } = await import('./sample_feedback_workflow.mjs')
+    await checkSampleFeedback(page, checks, output)
+  }
+  if (process.argv.includes('--work-files')) {
+    const { checkWorkFiles } = await import('./work_files_workflow.mjs')
+    await checkWorkFiles(page, checks, data, output)
+    const { checkMethodWorkFiles } = await import('./method_work_files_workflow.mjs')
+    await checkMethodWorkFiles(page, checks, data, output)
+  }
+  if (process.argv.includes('--spectral-work-files')) {
+    const { checkSpectralWorkFiles } = await import('./work_files_workflow.mjs')
+    await checkSpectralWorkFiles(page, checks)
+  }
   if (testWorkbenches) {
     const { checkWorkbenchToolbars } = await import('./workbench_toolbar_parity.mjs')
     await checkWorkbenchToolbars(page, analysisFixture, data, output)
@@ -308,6 +337,11 @@ try {
   if (process.argv.includes('--acquisition-split')) {
     const { checkAcquisitionSplit } = await import('./acquisition_split_workflow.mjs')
     await checkAcquisitionSplit(page, checks, output)
+  }
+  if (process.argv.includes('--data-location')) {
+    const { checkDataLocation } = await import('./device_debug_workflow.mjs')
+    await checkDataLocation(page, data, output)
+    checks.push('data location validation, independent save, pending path, compact layout and cancellation')
   }
   if (process.argv.includes('--device-debug')) {
     const { checkDeviceDebug } = await import('./device_debug_workflow.mjs')
@@ -514,6 +548,9 @@ try {
       window.fetch = nativeFetch
     }
     const ws = await boundary.eventSocketUrl('sample token')
+    const { selectDataDirectory, openSampleDirectory } = await import('/src/platform/files.ts')
+    await openSampleDirectory()
+    const cancelledDataPath = await selectDataDirectory()
     const cancelDirectory = await boundary.selectLegacyDirectory()
     const cancelSave = await boundary.savePdfFile(new Blob(['%PDF-test']), 'test.pdf')
     await boundary.savePdfFile(new Blob(['%PDF-test']), 'Cu"10-v4-方法参数.pdf')
@@ -521,6 +558,7 @@ try {
     await boundary.saveFile(new Blob(['data']), '过期.txt', () => false)
     window.__r4NativeResult = 'C:\\selected'
     const selected = await boundary.selectLegacyDirectory()
+    const dataPath = await selectDataDirectory()
     window.__r4NativeError = true
     let failure
     try {
@@ -528,13 +566,19 @@ try {
     } catch (e) {
       failure = e.message
     }
-    return { header, retries, ws, cancelDirectory, cancelSave, selected, failure, calls: window.__r4NativeCalls }
+    return { header, retries, ws, cancelDirectory, cancelSave, selected, cancelledDataPath, dataPath, failure, calls: window.__r4NativeCalls }
   })
   assert.equal(result.header, 'r4-desktop-key')
   assert.equal(result.retries, 3)
   assert.equal(new URL(result.ws).searchParams.get('process_key'), 'r4-desktop-key')
   assert.equal(new URL(result.ws).searchParams.get('access_token'), 'sample token')
   assert.equal(result.cancelDirectory, null)
+  assert.equal(result.cancelledDataPath, null)
+  assert.equal(result.dataPath, 'C:\\selected')
+  assert.equal(result.calls.filter(c => c.command === 'select_data_directory').length, 2)
+  const openFolder = result.calls.filter(c => c.command === 'open_sample_directory')
+  assert.equal(openFolder.length, 1)
+  assert.equal(openFolder[0].args, undefined)
   assert.equal(result.cancelSave, null)
   assert.equal(result.selected, 'C:\\selected')
   assert.equal(result.failure, 'native operation failed')

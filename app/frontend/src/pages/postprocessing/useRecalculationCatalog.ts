@@ -29,7 +29,7 @@ export function useRecalculationCatalog({ visit, token, active, onInitialize, on
 
   // History and the source/curve catalog belong to the same refresh. Only the first
   // successful response of a visit can initialize selection or restore the dialog.
-  const refresh = useCallback(async (focusResult?: number, historyOnly = false) => {
+  const refresh = useCallback(async (focusResult?: number, historyOnly = false, focusRun?: number) => {
     if (!active) return false
     const request = visit.beginLoad()
     const started = ++generation.current
@@ -39,7 +39,7 @@ export function useRecalculationCatalog({ visit, token, active, onInitialize, on
     let applied: PostProcessingRecalculationOptions | undefined
     await runPageAction(onToast, '无法加载 S18 数据',
       () => Promise.all([api.postprocessingRecalculations(token),
-        historyOnly ? null : api.postprocessingRecalculationOptions(token, { focus_result: focusResult })]),
+        historyOnly ? null : api.postprocessingRecalculationOptions(token, { focus_result: focusResult, focus_run: focusRun ?? request.peek()?.intensityFile?.runId })]),
       ([{ runs }, options]) => {
         if (!options) {
           setCatalog(current => ({ ...current, runs }))
