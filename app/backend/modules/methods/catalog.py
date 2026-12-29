@@ -64,6 +64,16 @@ class OpticalCatalog:
     def has_calibration_name(self, name: str) -> bool:
         return self._db.execute("SELECT 1 FROM dispersion_calibrations WHERE name=?", (name,)).fetchone() is not None
 
+    def available_calibration_name(self, base_name: str, version: int) -> str:
+        """A user-supplied name may already use the generated version suffix."""
+        candidate = base_name
+        index = 1
+        while self.has_calibration_name(candidate):
+            suffix = f" · v{version}" + (f" ({index})" if index > 1 else "")
+            candidate = base_name[:120 - len(suffix)] + suffix
+            index += 1
+        return candidate
+
     def add_layout(
         self, name: str, geometry: dict[str, Any], now: str, *, allow_drift_um: float = 300.0
     ) -> int:

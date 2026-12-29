@@ -6,6 +6,8 @@
 
 模块及导航由 [模块清单](manifest.generated.json) 声明。首次启动时由后端按 [迁移顺序](backend/migrations/__init__.py) 初始化或升级 SQLite。
 
+桌面配套后端为新库和已有库预置系统管理员 `spectrum`。升级时按内置标记更新旧账号，注销旧登录凭据。已有同名个人账户时保留其原密码和权限。固定账户使用普通密码哈希校验，不能改名、停用或重置。固定凭据跨安装通用，请按完整管理权限控制程序和凭据的分发。独立开发服务不会预置或登录该内置账户，空库仍手动初始化。
+
 当前为未签名内部测试版，最新交付与未关闭项见 [当前验收状态](../docs/acceptance-reports/README.md)。
 
 ## 源码组织
@@ -61,7 +63,7 @@ npm.cmd ci
 npx.cmd --yes pnpm@11.19.0 --dir frontend install --frozen-lockfile
 ```
 
-桌面工具使用 `app/package-lock.json`；前端使用 `frontend/pnpm-lock.yaml`。
+请从 `app` 安装上面的 `requirements.txt`，其中包含 PDF 验证用的 PyMuPDF 和 Starlette 测试客户端使用的 httpx2。后端的模块诊断仍使用 httpx。桌面工具使用 `app/package-lock.json`，前端使用 `frontend/pnpm-lock.yaml`。
 
 ## 本地运行
 
@@ -158,6 +160,16 @@ cargo test --manifest-path src-tauri/Cargo.toml
 业务定向测试通常为 `tests/test_sXX_*.py`。新补齐流程见 `test_legacy_operator_workflows.py`、`test_gap_workflows.py`、`test_spec_gap_closure.py`；单位链见 `test_analysis_units.py`。前端 `npm test` 覆盖数值输入、传输、谱图、样号录入及工作台状态等逻辑。测试入口在 [前端 package.json](frontend/package.json)。
 
 浏览器集成脚本在 `tests/*.mjs`，需要 Playwright、隔离后端/前端及相应种子数据。旧格式测试还依赖本机旧版资料或指定夹具。完整后端测试应在 `app/` 下运行；不要把历史定向测试数量写成当前全量结果。
+
+用 `node tests/numeric_actions_browser.mjs` 和 `node tests/output_actions_browser.mjs` 在隔离 Edge 中检查输入、文件打开、导出、打印回执和账户刷新。两个脚本在浏览器内模拟请求和桌面命令，不调用真实设备或打印机。可通过 `PLAYWRIGHT_MODULE_PATH` 指定已安装的 Playwright 模块。
+
+在 Windows 上运行 `node tests/frontend_api_browser.mjs --pages` 等集成用例时，若出现连接拒绝，先核对测试服务退出码及输出目录中的 `vite.log` 和 `backend.log`。本机 Node 24.15.0 下曾出现 Vite 进程退出码 `0xc0000409`，可用独立的 Node 22.24.0 复核，无需更改系统版本。
+
+## 完整源码核对
+
+在 `app` 目录运行 `python tools/source_snapshot.py`，在临时目录复制并核对当前工作树。清单按磁盘上的实际文件内容计算 SHA-256，包含未提交的正式源码、资源、测试、锁文件和构建校验依赖的 3 份模拟信号原件。工具排除本地运行目录、编译缓存、安装包及已删除文件。核对完会自动清理临时副本。
+
+`--output 新目录` 保留副本，`--check 副本目录` 对照当前工作树，`--verify 副本目录` 可在没有 Git 的环境中按清单复查。请在安装依赖和构建前完成复查。仅为本机完整回归创建副本时，可在创建命令后加 `--with-test-samples`，额外复制测试用到的 11 份旧方法、配置、谱图和结果样本、3 份算法基准及验收索引。这些文件默认不随源码复制。
 
 ## 内部测试包构建
 

@@ -6,6 +6,7 @@ import io
 import json
 import struct
 import sys
+from xml.etree import ElementTree
 from pathlib import Path
 
 import pytest
@@ -257,6 +258,81 @@ def test_dat_axes_and_equal_names_survive_transposition_filter_and_export(tmp_pa
     assert table[0] == ["样品号", "Sn"]
     assert table[2] == ["A（第1组）", "102.00"]
     assert len(set(row[0] for row in table[1:])) == 4
+
+
+def test_repeated_dat_elements_require_detail_even_for_older_drafts(tmp_path):
+    database = Database(tmp_path / "reports.sqlite3")
+    database.initialize()
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    service = runtime.reports_service()
+    raw = struct.pack("<Hd2h11p5p5p2h2f", 0x0A64, 42000, 1, 2, b"T\x0b2", b"Sn", b"Sn", 2, 2, 101, 201)
+    path = tmp_path / "duplicate.dat"
+    path.write_bytes(raw)
+    migration = runtime.result_migration_service()
+    migration.commit(migration.stage(str(path), None)["id"], None)
+    payload = {"legacy_result_ids": [1]}
+    with pytest.raises(ReportError) as invalid:
+        service.create(payload)
+    assert invalid.value.code == "report_matrix_ambiguous" and invalid.value.status_code == 422
+    assert "完整明细长表" in invalid.value.message and not service.list()
+    detail = service.create({**payload, "table_layout": "detail"})
+    assert [row["calculated_value"] for row in detail["model"]["rows"]] == [101, 201]
+    assert detail["model"]["rows"][0]["sample_name"] == "T\x0b2"
+    service.confirm(detail["id"])
+    result = service.export(detail["id"], {"format": "excel", "download": True})
+    raw_excel = base64.b64decode(result["content_base64"])
+    assert "质控状态 旧文件未提供" in "".join(ElementTree.fromstring(raw_excel).itertext())
+    other = runtime.postprocessing_service().export({
+        "kind": "result_matrix", "record_ids": ["result:1"], "format": "excel", "output_directory": str(tmp_path)
+    })
+    for content in [raw_excel, Path(other["path"]).read_bytes()]:
+        cells = list(ElementTree.fromstring(content).itertext())
+        assert "T\\u000B2" in cells and any(v.startswith("101.") for v in cells) and any(v.startswith("201.") for v in cells)
+    assert path.read_bytes() == raw
+    # Insert a draft in the pre-fix shape. Published models are immutable.
+    model = {**detail["model"], "table_layout": "legacy_matrix"}
+    digest = _sha({"template": detail["template_key"], "version": detail["template_version"], "model": model})
+    with database.write() as db:
+        draft_id = db.execute(
+            "INSERT INTO reports(report_number,version,template_id,source_run_ids_json,filter_json,arrangement,"
+            "model_json,model_sha256,status,created_at,updated_at) SELECT report_number,version+1,template_id,"
+            "source_run_ids_json,filter_json,arrangement,?,?,'draft',created_at,updated_at FROM reports WHERE id=?",
+            (json.dumps(model), digest, detail["id"]),
+        ).lastrowid
+    for call in (service.preview, service.confirm):
+        with pytest.raises(ReportError) as ambiguous:
+            call(draft_id)
+        assert ambiguous.value.code == "report_matrix_ambiguous"
+    assert service.get(draft_id)["status"] == "draft"
+
+
+def test_matrix_trace_and_long_timestamps_are_readable_across_pages(tmp_path):
+    import pymupdf
+    from backend.modules.reports.rendering import _pdf
+    database, run_id = _seed(tmp_path, result_count=12)
+    service = Runtime(AppConfig(data_dir=tmp_path), database=database).reports_service()
+    report = service.confirm(service.create({"analysis_run_ids": [run_id], "report_number": "Trace-004"})["id"])
+    trace = ["Trace-004 v1", report["model"]["runs"][0]["method_name"],
+             report["model"]["rows"][0]["calculation_profile"], "质控状态 通过"]
+    excel = service.export(report["id"], {"format": "excel", "download": True})
+    workbook = ElementTree.fromstring(base64.b64decode(excel["content_base64"]))
+    sheets = workbook.findall("{urn:schemas-microsoft-com:office:spreadsheet}Worksheet")
+    assert len(sheets) == 2 and "样品号" in list(sheets[0].itertext())
+    outputs = [service.preview(report["id"]), "".join(sheets[1].itertext())]
+    report["model"]["analysis_times"] = [f"2026-12-28T0{i}:52:45.000+00:00" for i in range(6)]
+    report["printing"] = {"paper": "A4", "font_size_pt": 9, "samples_per_page": 3}
+    content, pages = _pdf(report)
+    with pymupdf.open(stream=content, filetype="pdf") as document:
+        assert len(document) == pages >= 4
+        for page in document:
+            assert "分析时间详见报告末尾" in page.get_text()
+            assert all(block[0] >= 0 and block[2] <= page.rect.width for block in page.get_text("blocks"))
+        text = "".join(page.get_text() for page in document)
+        assert all(time in "".join(text.split()) for time in report["model"]["analysis_times"])
+        outputs.append(text)
+    for output in outputs:
+        for value in trace:
+            assert "".join(value.split()) in "".join(output.split())
 
 
 def test_report_order_and_preexisting_draft_compatibility(tmp_path):

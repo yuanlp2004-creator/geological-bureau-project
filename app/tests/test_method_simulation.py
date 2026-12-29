@@ -1,4 +1,4 @@
-"""S11 explicit method scene, through physical frames, monitoring and quantitation."""
+"""S11 explicit method scene, through physical frames, review and quantitation."""
 import pytest
 
 from backend.modules.analysis import AnalysisError
@@ -58,8 +58,14 @@ def _measure(scene):
         assert task["status"] == "completed" and task["completed_repeats"] == 2
         decisions = task["monitoring"]["decisions"]
         assert len(decisions) == 2 and all(d["decision"] == "accept" and not d["anomaly_kinds"] for d in decisions)
-        obs = task["monitoring"]["state"]["observation"]["observations"][0]
-        assert (obs["baseline_position"], obs["peak_position"]) == (500, 649)
+        assert not task["monitoring"]["state"]["observation"]
+        # Check the simulated physical signal itself. Capture never diagnoses these lines.
+        frames = runtime.acquisition_service().frames(task["id"], phase="burn", ccd_index=0, include_points=True)
+        assert len(frames) == 2 * task["burn_frame_count"]
+        for frame in frames:
+            points = frame["points"]
+            assert max(range(490, 511), key=points.__getitem__) == 500
+            assert max(range(645, 654), key=points.__getitem__) == 649
         assert len({s["bands"][0]["mean_sha256"] for s in task["samples"]}) == 2
         samples.extend(s["id"] for s in task["samples"])
 
@@ -130,13 +136,24 @@ def test_method_signal_captures_calibrates_and_fits_measured_points(scene):
         assert min(standards) < measured[element] < max(standards)
 
 
-@pytest.mark.parametrize("options, anomaly", [
-    ({"thresholds": {"baseline_max": 1000}}, "baseline_high"),
-    ({"fault_frame": 0}, "frame_fault"),
-])
-def test_method_signal_still_honours_capture_protection(scene, options, anomaly):
-    task = capture(scene, "STD-01", **options)
+def test_method_signal_with_high_baseline_completes_both_repeats_once(scene):
+    task = capture(scene, "STD-01", thresholds={"baseline_max": 1000})
+    assert task["status"] == "completed" and task["completed_repeats"] == 2
+    decisions = task["monitoring"]["decisions"]
+    assert [(item["decision"], item["attempt"], item["anomaly_kinds"]) for item in decisions] == [
+        ("accept", 0, []), ("accept", 0, [])]
+    service = scene[0].acquisition_service()
+    for sample in task["samples"]:
+        band = service.band(sample["id"], include_points=True)[0]
+        with service.database.read() as db:
+            review = service.spectral_quality(db, sample["id"], values=band["mean_points"], ccd_index=0,
+                line_type="baseline", expected_position=500, scan_width_points=21)
+        assert review["detected"] == ["baseline_high"] and review["baseline_intensity"] > 1000
+
+
+def test_method_signal_still_honours_capture_protection(scene):
+    task = capture(scene, "STD-01", fault_frame=0)
     assert task["status"] == "stopped" and not task["samples"][0]["bands"]
     decisions = task["monitoring"]["decisions"]
-    assert {item["decision"] for item in decisions} == {"retry", "stop"}
-    assert all(anomaly in item["anomaly_kinds"] for item in decisions)
+    assert [(item["decision"], item["attempt"]) for item in decisions] == [("retry", 0), ("stop", 1)]
+    assert all(item["anomaly_kinds"] == ["frame_fault"] for item in decisions)

@@ -5,8 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import HTMLResponse
 from ..schemas.reports import (
-    ReportCreate,
-    ReportExport,
+    ReportCreate, ReportExport, ReportExportResponse, ReportResponse, ReportSourceResponse, ReportSummaryResponse,
 )
 from ..auth import Session
 from ..modules.reports import ReportError
@@ -17,7 +16,7 @@ from .errors import translate_errors
 router = APIRouter()
 
 
-@router.get('/api/v1/reports/legacy-sources', tags=['reports'])
+@router.get('/api/v1/reports/legacy-sources', tags=['reports'], response_model=list[ReportSourceResponse])
 def legacy_report_sources(_: Session = Depends(require_permission('reports.read')), runtime: Runtime = Depends(get_runtime)) -> list[dict]:
     return runtime.reports_service().legacy_sources()
 
@@ -29,7 +28,7 @@ def list_report_templates(
     return runtime.reports_service().templates()
 
 
-@router.get("/api/v1/reports", tags=["reports"])
+@router.get("/api/v1/reports", tags=["reports"], response_model=list[ReportSummaryResponse], response_model_exclude_unset=True)
 def list_reports(
     limit: int = Query(default=50, ge=1, le=200),
     before_id: int | None = Query(default=None, ge=1),
@@ -51,7 +50,7 @@ def list_report_printers(
     return {"printers": runtime.reports_service().printers()}
 
 
-@router.post("/api/v1/reports", status_code=201, tags=["reports"])
+@router.post("/api/v1/reports", status_code=201, tags=["reports"], response_model=ReportResponse, response_model_exclude_unset=True)
 def create_report(
     payload: ReportCreate,
     session: Session = Depends(require_permission("reports.write")),
@@ -62,7 +61,7 @@ def create_report(
         return runtime.reports_service().create(payload.model_dump(mode="json"), session.user_id)
 
 
-@router.get("/api/v1/reports/{report_id}", tags=["reports"])
+@router.get("/api/v1/reports/{report_id}", tags=["reports"], response_model=ReportResponse, response_model_exclude_unset=True)
 def get_report(
     report_id: int, _: Session = Depends(require_permission("reports.read")), *, runtime: Runtime = Depends(get_runtime)
 ) -> dict[str, Any]:
@@ -83,7 +82,7 @@ def preview_report(
         )
 
 
-@router.post("/api/v1/reports/{report_id}/confirm", tags=["reports"])
+@router.post("/api/v1/reports/{report_id}/confirm", tags=["reports"], response_model=ReportResponse, response_model_exclude_unset=True)
 def confirm_report(
     report_id: int,
     session: Session = Depends(require_permission("reports.write")),
@@ -94,7 +93,7 @@ def confirm_report(
         return runtime.reports_service().confirm(report_id, session.user_id)
 
 
-@router.post("/api/v1/reports/{report_id}/exports", tags=["reports"])
+@router.post("/api/v1/reports/{report_id}/exports", tags=["reports"], response_model=ReportExportResponse, response_model_exclude_unset=True)
 def export_report(
     report_id: int,
     payload: ReportExport,

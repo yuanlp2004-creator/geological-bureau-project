@@ -41,11 +41,13 @@ try {
     .getAttribute('value')
   await page.getByLabel('选择编辑方法').selectOption(original)
   // The S16 calculation fixture has more decimal places than the modern UI step.
-  for (const label of ['基线波长 (nm)', '实际基线波长 (nm)']) {
-    const field = page.getByLabel(label, { exact: true })
+  const normalizeReference = async () => {
+    assert.equal(await page.getByLabel('实际基线波长 (nm)', { exact: true }).count(), 0)
+    const field = page.getByLabel('基线波长 (nm)', { exact: true })
     await field.fill(Number(await field.inputValue()).toFixed(4))
     await field.blur()
   }
+  await normalizeReference()
   for (const width of process.env.QA_CDP ? [1440, 1060] : [1920, 1440, 1060]) {
     if (process.env.QA_CDP) {
       await page.evaluate((width) => window.__TAURI__.core.invoke('plugin:window|set_size', {
@@ -96,10 +98,8 @@ try {
       await page.screenshot({ path: `${out}/methods-${width || 'desktop'}-${dark ? 'dark' : 'light'}.png` })
     }
   }
-  await page.getByRole('button', { name: '搜索与整理谱线', exact: true }).click()
-  await page.getByRole('button', { name: '收起清单', exact: true }).click()
-  assert.equal(await page.locator('.spectral-list-surface').isVisible(), false)
-  await page.getByRole('button', { name: '展开谱线清单', exact: true }).click()
+  assert.equal(await page.getByRole('button', { name: /搜索与整理谱线|收起清单|展开谱线清单/ }).count(), 0)
+  assert.equal(await page.getByLabel('搜索谱线', { exact: true }).isVisible(), true)
   assert.equal(await page.locator('.spectral-list-surface').isVisible(), true)
   await page.locator('.method-editor-tabs').getByRole('button', { name: '方法管理与参数' }).click()
   await page.getByRole('button', { name: '新建方法', exact: true }).click()
@@ -181,11 +181,7 @@ try {
     }))
     await page.waitForFunction(() => Math.abs(innerWidth - 1440) < 2)
     await page.locator('.method-editor-tabs button').filter({ hasText: '方法管理与参数' }).click()
-    for (const label of ['基线波长 (nm)', '实际基线波长 (nm)']) {
-      const field = page.getByLabel(label, { exact: true })
-      await field.fill(Number(await field.inputValue()).toFixed(4))
-      await field.blur()
-    }
+    await normalizeReference()
     await page.screenshot({ path: `${out}/parameters-final.png`, fullPage: true })
   }
   assert.deepEqual(errors, [])

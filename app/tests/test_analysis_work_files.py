@@ -102,7 +102,7 @@ def test_frozen_subset_keeps_manual_ccd_point_and_measurement_name(tmp_path, mon
         post.recalculate(dict(request, calculation_profile="modern_v1"))
 
 
-def test_result_reuses_current_merge_and_selects_all_samples_across_pages(tmp_path):
+def test_result_reuses_current_merge_and_selects_all_samples_across_pages(tmp_path, monkeypatch):
     seed(tmp_path)
     config = AppConfig(data_dir=tmp_path)
     database = Database(config.database_path)
@@ -131,7 +131,31 @@ def test_result_reuses_current_merge_and_selects_all_samples_across_pages(tmp_pa
     assert result["report"]["intensity_run_id"] == 1
     assert post.recalculate(request)["id"] == result["id"]
     previous = dict(opened, source_record_ids=["recalc:" + result["id"]])
-    assert post.recalculate(previous)["status"] == "completed"
+    # Earlier versions flattened a parent into lines and sample digests only.
+    # Simulate that writer without changing an immutable row after the fact.
+    save_batch = post.recalculation._save_batch
+
+    def prior_writer(db, inputs, result, *args):
+        result.pop("intensity_references")
+        result.pop("signal_validation")
+        return save_batch(db, inputs, result, *args)
+
+    with monkeypatch.context() as older:
+        older.setattr(post.recalculation, "_save_batch", prior_writer)
+        second = post.recalculate(previous)
+    assert second["status"] == "completed"
+    # Keep both original source subsets when multiple histories share the same frozen run.
+    subset = post.recalculate(dict(request, source_record_ids=opened["source_record_ids"][-1:]))
+    mixed = dict(opened, source_record_ids=["recalc:" + second["id"], "recalc:" + subset["id"]])
+    third = post.recalculate(mixed)
+    assert third["status"] == "completed"
+    refs = third["result"]["intensity_references"]
+    assert {tuple(r["source_record_ids"]) for r in refs} == {
+        tuple(opened["source_record_ids"]), tuple(opened["source_record_ids"][-1:])}
+    assert all(r["intensity_run_id"] == 1 and r["intensity_qc_id"] == result["result"]["intensity_qc_id"]
+               and r["intensity_sha256"] == result["result"]["intensity_sha256"] for r in refs)
+    deep = dict(opened, source_record_ids=["recalc:" + third["id"]])
+    assert post.recalculate(deep)["status"] == "completed"
     assert len(analysis.list_runs()) == 1
     analysis.on_work_file = None
     analysis.merge_results(1, "下一版本")
@@ -146,8 +170,9 @@ def test_result_reuses_current_merge_and_selects_all_samples_across_pages(tmp_pa
     with pytest.raises(PostProcessingError, match="待复核质控"):
         post.recalculate(request)
     review_pending(analysis, analysis.run(1))
-    with pytest.raises(PostProcessingError, match="质控已变化"):
-        post.recalculate(previous)
+    for source in (previous, dict(opened, source_record_ids=["recalc:" + second["id"]]), mixed, deep):
+        with pytest.raises(PostProcessingError, match="质控已变化"):
+            post.recalculate(source)
     blocked = post.recalculate(request)
     assert blocked["status"] == "blocked"
     assert blocked["result"]["blocked"][0]["code"] == "analysis_file_excluded"

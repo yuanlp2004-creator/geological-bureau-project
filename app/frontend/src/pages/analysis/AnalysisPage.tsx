@@ -15,6 +15,7 @@ import { AnalysisCurves } from './AnalysisCurves'
 import { currentCurveFit, curveQcIsCurrent, hasCurrentMergedResults, nextReviewLine, qcGroupBlocksPublishing, qcGroupReviewed } from './standardCurveModel'
 import { AnalysisReportDialog } from './AnalysisReportDialog'
 import { AnalysisCalculationDialog } from './AnalysisCalculationDialog'
+import { AnalysisSpectralNotices, spectralNotices } from './AnalysisSpectralNotices'
 import { AnalysisQuality } from './AnalysisQuality'
 import { AnalysisRawResults } from './AnalysisRawResults'
 import { IntensityOutput } from './IntensityOutput'
@@ -71,6 +72,7 @@ function AnalysisWorkspace({
   const [switchingRun, setSwitchingRun] = useState(false)
   const [runsError, setRunsError] = useState<string | null>(null)
   const [selected, setSelected] = useState<AnalysisRun | null>(null)
+  const notices = spectralNotices(selected?.messages ?? [])
   useEffect(() => { if (selected) onCurrentRunChange?.(selected) }, [selected, onCurrentRunChange])
   const [viewByRun, setViewByRun] = useState<Record<number, AnalysisView>>({})
   const [lineByRun, setLineByRun] = useState<Record<number, string>>({})
@@ -103,12 +105,14 @@ function AnalysisWorkspace({
       : [summary, ...current].sort((a, b) => b.id - a.id))
   }, [])
   const {
-    busy, setBusy, paused, setPaused, pause, calculationRunId, setCalculationRunId,
+    busy: actionBusy, setBusy, paused, setPaused, pause, calculationRunId, setCalculationRunId,
     adjustedPosition, setAdjustedPosition,
     ticket, invalidate, hasPendingOperation, update, mutate, act, observationReady, readObservation,
   } = useAnalysisRunActions({
     token, visit, selected, canExecute, canIntervene, canQuality, loadOptions, onRunChange: updateRun, setManager, onToast,
   })
+  const [intensityBusy, setIntensityBusy] = useState(false)
+  const busy = actionBusy || intensityBusy
   const setup = useAnalysisSetup({
     token, options, loadOptions, busy, canExecute, ticket, mutate, onToast,
     currentMethodVersionId: methodVersionId,
@@ -444,6 +448,7 @@ function AnalysisWorkspace({
             />
             {optionsStatus}
             {selected.status==='completed' && options && <IntensityOutput key={selected.id} token={token} runId={selected.id} defaults={options.intensity_output_defaults}
+              disabled={actionBusy} onBusyChange={setIntensityBusy}
               canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute} onToast={onToast}/>}
           </div>
         )}
@@ -510,6 +515,7 @@ function AnalysisWorkspace({
       <section className="analysis-hero">
         <div className="analysis-title"><span className="analysis-title-icon"><BarChart3 className="page-title-glyph" size={22} strokeWidth={1.75} aria-hidden="true" /></span><div><h1>样品分析</h1></div></div>
         <div className="analysis-header-actions file-actions">
+          <AnalysisSpectralNotices key={selected?.id} notices={notices} busy={busy} />
           <button className="secondary-button" type="button" onClick={setup.openPicker}
             disabled={!canExecute || busy || active.has(selected?.status ?? '')}>
             <ListChecks size={16} aria-hidden="true" />选择谱图
@@ -587,13 +593,18 @@ function AnalysisWorkspace({
         <AnalysisReportDialog key={`report-${selected.id}-${currentMerge?.id}`} token={token} run={selected}
           canWrite={canWriteReports} canExport={canExportReports} onClose={() => setOutput(null)} onToast={onToast} />
       )}
-      {selected?.id === calculationRunId && selected.status === 'completed' && !busy && (
+      {selected?.id === calculationRunId && selected.status === 'completed' && !actionBusy && (
         <AnalysisCalculationDialog
           key={`calculation-${selected.id}`} token={token} runId={selected.id} runName={selected.name} defaults={options?.intensity_output_defaults}
+          notices={notices}
           canPrint={canPrint} canSaveMethod={canSaveMethod} canExecute={canExecute}
           onClose={() => setCalculationRunId(null)}
           onDefaultsSaved={saveOutputDefaults}
-          onConfirm={() => { setCalculationRunId(null); openReview() }}
+          onConfirm={message => {
+            setCalculationRunId(null)
+            openReview()
+            if (message) onToast(message)
+          }}
         />
       )}
       {preview && (

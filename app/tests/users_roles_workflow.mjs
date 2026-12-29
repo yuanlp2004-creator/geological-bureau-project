@@ -4,20 +4,37 @@ import { call, navigate, setWorkspaceTheme } from './contract_browser_support.mj
 
 // 在隔离浏览器或冻结 QA 桌面上验证同一条角色授权主流程。
 export async function checkUsersRoles(page, fixture, result, output) {
+  // Model old accounts through the compatibility API before opening the desktop page.
+  const legacy = await call(page, '/api/v1/roles', {name: '专项只读复核', permission_keys: ['users.read', 'reports.read']})
+  const password = 'QaTest-2026!'
+  await call(page, '/api/v1/users', {username: 'legacy_qa', password, role_ids: [legacy.id]})
   const rolesBefore = await call(page, '/api/v1/roles')
+  const accounts = await call(page, '/api/v1/users')
+  const assigned = new Set(accounts.flatMap(item => item.role_ids))
+  const displayedCount = rolesBefore.filter(role => role.built_in || assigned.has(role.id)).length
+  const roleWrites = []
+  page.on('request', request => {
+    if (/\/api\/v1\/roles(\/\d+)?$/.test(request.url()) && ['POST', 'PATCH'].includes(request.method())) roleWrites.push(request.url())
+  })
   const manifest = await call(page, '/api/v1/capabilities')
   const entry = manifest.capabilities.flatMap(item => item.navigation_entries || []).find(item => item.page === 'users')
   const go = () => navigate(page, entry.group, entry.label, '.auth-page')
-  const selected = async () => (await page.locator('[data-permission-key]:checked').evaluateAll(nodes => nodes.map(node => node.dataset.permissionKey))).sort()
   const sorted = values => [...new Set(values)].sort()
   const analyst = rolesBefore.find(role => role.name === 'analyst')
-  const auditor = rolesBefore.find(role => role.name === 'read_only_auditor')
+  const role = rolesBefore.find(role => role.name === 'read_only_auditor')
   await go()
   await page.getByRole('button', { name: '刷新', exact: true }).waitFor()
-  await page.waitForFunction(count => document.querySelectorAll('.auth-role-card').length === count, rolesBefore.length)
+  await page.waitForFunction(count => document.querySelectorAll('.auth-role-card').length === count, displayedCount)
   assert.equal(await page.locator('.auth-page .disclosure-toggle').count(), 0)
   assert.equal(await page.getByRole('button', { name: '查阅角色与权限' }).count(), 0)
-  result.checks.push('Default view shows every stored role summary and ordinary section actions')
+  assert.equal(await page.getByRole('button', { name: '自定义角色' }).count(), 0)
+  assert.equal(await page.locator('.permission-picker,.role-create-form,[data-permission-key]').count(), 0)
+  assert.equal(await page.locator('.auth-role-details [title="roles.write"], .auth-role-details [title="audit.read"]').count(), 0)
+  const history = page.locator('[data-role-name="专项只读复核"]')
+  await history.getByText('查看权限明细').click()
+  assert.equal(await history.getByText('用户管理：查看').isVisible(), true)
+  await history.getByText('查看权限明细').click()
+  result.checks.push('Historical roles are readable, with no desktop role editor or permission picker')
 
   // Density is fixed by the settings service. Use the live per-user theme control.
   const density = 'comfortable'
@@ -32,17 +49,16 @@ export async function checkUsersRoles(page, fixture, result, output) {
     const reloaded = page.waitForEvent('domcontentloaded')
     await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await reloaded
-    await page.waitForFunction(count => document.querySelectorAll('.auth-role-card').length === count, rolesBefore.length)
+    await page.waitForFunction(count => document.querySelectorAll('.auth-role-card').length === count, displayedCount)
     await page.waitForFunction(({ theme, density }) => document.documentElement.dataset.theme === theme
       && document.querySelector('.app-shell')?.dataset.theme === theme
       && document.querySelector('.app-shell')?.dataset.density === density, { theme, density })
     for (const expanded of [false, true]) {
       if (expanded) {
         await page.getByRole('button', { name: '创建用户', exact: true }).click()
-        await page.getByRole('button', { name: '自定义角色', exact: true }).click()
       }
       const layout = await page.evaluate(() => {
-        const boxes = [...document.querySelectorAll('.auth-role-card, .permission-group, .user-create-form .field, .role-template-fields .field')]
+        const boxes = [...document.querySelectorAll('.auth-role-card, .user-create-form .field')]
           .filter(node => node.checkVisibility()).map(node => {
             const r = node.getBoundingClientRect()
             return { x: r.x, y: r.y, width: r.width, right: r.right, kind: node.className }
@@ -59,7 +75,7 @@ export async function checkUsersRoles(page, fixture, result, output) {
       if (expanded) {
         const fields = layout.boxes.filter(box => box.kind === 'field')
         assert.ok(fields.slice(0, 3).every(box => Math.abs(box.y - fields[0].y) < 2), 'New-user short fields share a row')
-        assert.ok(Math.abs(fields[3].y - fields[4].y) < 2, 'Template and new role name share a row')
+        assert.equal(fields.length, 3)
       }
       result.layouts.push({ width, theme, density, expanded, ...layout })
       if (theme === 'light' && width === 1440 || theme === 'dark' && width === 1060) {
@@ -67,60 +83,39 @@ export async function checkUsersRoles(page, fixture, result, output) {
       }
       if (expanded) {
         await page.getByRole('button', { name: '收起创建用户', exact: true }).click()
-        await page.getByRole('button', { name: '收起自定义角色', exact: true }).click()
       }
     }
   }
   result.checks.push('Eight layouts: per-user light/dark themes, fixed comfortable density, 1060/1440 widths, forms closed/open')
-  await page.getByRole('button', { name: '自定义角色', exact: true }).click()
-  assert.equal(await page.getByLabel('角色权限模板').inputValue(), String(analyst.id))
-  assert.deepEqual(await selected(), sorted(analyst.permission_keys))
-  await page.getByLabel('角色权限模板').selectOption('')
-  assert.deepEqual(await selected(), [])
-  await page.getByLabel('角色权限模板').selectOption(String(auditor.id))
-  const visibleReadOnly = auditor.permission_keys.filter(key => key !== 'audit.read')
-  assert.equal(await page.locator('[data-permission-key="audit.read"]').count(), 0)
-  assert.deepEqual(await selected(), sorted(visibleReadOnly))
-  result.checks.push('Templates copy only visible grants, including default analyst and explicit blank')
-
-  const usersGroup = page.getByRole('checkbox', { name: '整组选取：用户管理', exact: true })
-  await usersGroup.check()
-  const group = usersGroup.locator('xpath=ancestor::fieldset')
-  await group.locator('summary').click()
-  await page.getByRole('checkbox', { name: '用户管理：编辑', exact: true }).uncheck()
-  assert.equal(await usersGroup.evaluate(node => node.indeterminate), true)
-  const methodsGroup = page.getByRole('checkbox', { name: '整组选取：方法与谱线', exact: true })
-  await methodsGroup.check()
-  await methodsGroup.uncheck()
-  const expected = sorted([...visibleReadOnly, 'users.read'])
-  assert.deepEqual(await selected(), expected)
-  await page.getByLabel('新角色名称', { exact: true }).fill('analyst')
-  await page.getByRole('button', { name: '收起自定义角色', exact: true }).click()
-  await page.getByRole('button', { name: '自定义角色', exact: true }).click()
-  assert.equal(await page.getByLabel('新角色名称', { exact: true }).inputValue(), 'analyst')
-  assert.deepEqual(await selected(), expected)
-  const failed = page.waitForResponse(response => response.url().endsWith('/api/v1/roles') && response.request().method() === 'POST')
-  await page.getByRole('button', { name: '创建角色', exact: true }).click()
-  assert.equal((await failed).status(), 409)
-  await page.getByRole('button', { name: '创建角色', exact: true }).waitFor({ state: 'visible' })
-  assert.equal(await page.getByLabel('新角色名称', { exact: true }).inputValue(), 'analyst')
-  assert.deepEqual(await selected(), expected)
-  assert.equal((await call(page, '/api/v1/roles')).length, rolesBefore.length)
-  result.checks.push('Group toggle, partial selection, collapse and duplicate-name failure preserve exact draft')
-
-  const roleName = '专项只读复核'
-  await page.getByLabel('新角色名称', { exact: true }).fill(roleName)
-  const saved = page.waitForResponse(response => response.url().endsWith('/api/v1/roles') && response.request().method() === 'POST')
-  await page.getByRole('button', { name: '创建角色', exact: true }).click()
-  assert.equal((await saved).status(), 201)
-  await page.getByRole('button', { name: '自定义角色', exact: true }).waitFor()
-  const rolesAfter = await call(page, '/api/v1/roles')
-  const role = rolesAfter.find(item => item.name === roleName)
-  assert.deepEqual(sorted(role.permission_keys), expected)
-  for (const previous of rolesBefore) assert.deepEqual(rolesAfter.find(item => item.id === previous.id), previous)
-  result.checks.push('Custom role saves exactly the selected keys; all source roles remain unchanged')
-
   await page.getByRole('button', { name: '创建用户', exact: true }).click()
+  const choices = page.getByLabel('新用户角色')
+  assert.equal(await choices.inputValue(), String(analyst.id))
+  assert.deepEqual(await choices.locator('option').allTextContents(), ['分析员', '方法管理员', '只读用户', '系统管理员'])
+  assert.deepEqual(await choices.evaluate(select => [...select.options].map(option => Number(option.value))),
+    rolesBefore.filter(item => item.built_in).map(item => item.id))
+  await choices.selectOption(String(role.id))
+  const refresh = page.locator('.auth-page').getByRole('button', { name: '刷新', exact: true })
+  const submit = page.locator('.user-create-form button[type="submit"]')
+  await page.route('**/api/v1/roles', route => route.fulfill({ json: [] }), { times: 1 })
+  await refresh.click()
+  await choices.locator('option').first().waitFor({ state: 'detached' })
+  await refresh.waitFor()
+  assert.equal(await choices.isDisabled(), true)
+  assert.equal(await submit.isDisabled(), true)
+  const refreshed = page.waitForResponse(r => r.url().endsWith('/api/v1/roles'))
+  await refresh.click()
+  await refreshed
+  await choices.locator('option').first().waitFor({ state: 'attached' })
+  await refresh.waitFor()
+  assert.equal(await submit.isEnabled(), true)
+  assert.equal(await choices.inputValue(), String(role.id))
+  await page.getByLabel('用户名', {exact:true}).fill('legacy_qa')
+  await page.getByLabel('初始密码', {exact:true}).fill(password)
+  const duplicate = page.waitForResponse(r => r.url().endsWith('/api/v1/users') && r.request().method() === 'POST')
+  await page.locator('.user-create-form button[type="submit"]').click()
+  assert.equal((await duplicate).status(), 409)
+  assert.equal(await choices.inputValue(), String(role.id))
+  result.checks.push('New accounts require one of four built-in roles. Refresh and duplicate-name errors retain the selection')
   await page.getByLabel('用户名', { exact: true }).fill('permission_qa')
   await page.getByLabel('初始密码', { exact: true }).fill('QaTest-2026!')
   await page.getByLabel('新用户角色').selectOption(String(role.id))
@@ -134,15 +129,19 @@ export async function checkUsersRoles(page, fixture, result, output) {
   const user = (await call(page, '/api/v1/users')).find(item => item.username === 'permission_qa')
   assert.deepEqual(user.role_ids, [role.id])
   const audit = await call(page, '/api/v1/audit')
-  assert.ok(audit.some(item => item.action === 'role.permission.change' && item.target_id === role.id))
+  assert.deepEqual(roleWrites, [])
+  assert.deepEqual(await call(page, '/api/v1/roles'), rolesBefore)
+  assert.deepEqual((await call(page, '/api/v1/users')).find(u => u.username === 'legacy_qa').role_ids, [legacy.id])
   assert.ok(audit.some(item => item.action === 'user.create' && item.target_id === user.id))
   const auth = await call(page, '/api/v1/auth/login', { username: 'permission_qa', password: 'QaTest-2026!' })
-  assert.deepEqual(sorted(auth.user.permissions), expected)
-  await page.evaluate(token => sessionStorage.setItem('geospectrum.token', token), auth.access_token)
+  assert.deepEqual(sorted(auth.user.permissions), sorted(role.permission_keys))
+  const prior = await call(page, '/api/v1/auth/login', { username: 'legacy_qa', password })
+  assert.deepEqual(sorted(prior.user.permissions), sorted(legacy.permission_keys))
+  await page.evaluate(token => sessionStorage.setItem('geospectrum.token', token), prior.access_token)
   await page.reload()
   await page.getByTestId('workspace').waitFor()
   await go()
-  await page.waitForFunction(count => document.querySelectorAll('.auth-role-card').length === count, rolesAfter.length)
+  await page.waitForFunction(count => document.querySelectorAll('.auth-role-card').length === count, displayedCount)
   assert.equal(await page.getByRole('button', { name: '创建用户', exact: true }).count(), 0)
   assert.equal(await page.getByRole('button', { name: '自定义角色', exact: true }).count(), 0)
   assert.equal(await page.locator('.role-create-form, .user-create-form').count(), 0)

@@ -90,8 +90,8 @@ def test_source_dependencies_match_public_manifests(sources):
     TopologicalSorter(graph).prepare()
 
 
-def test_http_and_runtime_import_only_public_module_entry_points():
-    for path in [APP / "backend/runtime.py", *(APP / "backend/api").glob("*.py")]:
+def test_http_and_backend_orchestration_import_only_public_module_entry_points():
+    for path in [*(APP / "backend").glob("*.py"), *(APP / "backend/api").glob("*.py")]:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         package = ".".join(path.parent.relative_to(APP).parts)
         for imported in imports(tree, package):
@@ -151,6 +151,8 @@ def test_boundary_checks_cover_local_imports_and_quoted_sql():
     assert table_owner("acquisition_sample_numbers") == "acquisition"
     tree = ast.parse("def run():\n    from ..analysis.repository import AnalysisRepository")
     assert list(imports(tree, "backend.modules.reports")) == ["backend.modules.analysis.repository"]
+    tree = ast.parse("def save():\n    from .modules.acquisition.work_files import write_sample")
+    assert list(imports(tree, "backend")) == ["backend.modules.acquisition.work_files"]
     assert SQL_TABLE.findall('SELECT * FROM "methods" m JOIN [analysis_runs] a ON a.id=m.id') == [
         "methods", "analysis_runs",
     ]

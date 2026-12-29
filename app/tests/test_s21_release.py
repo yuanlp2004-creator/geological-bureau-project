@@ -3,8 +3,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
 import sqlite3
+import stat
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -19,11 +23,130 @@ from backend.modules.manifest import registered_manifests
 from backend.upgrade import UpgradeError, prepare_database_upgrade, prepare_legacy_data_directory
 from backend.sidecar_entry import _read_process_key
 from tools import build_release_manifest
+from tests.contract_sync_support import checkpoint
 from tests.s21_test_build import create_test_build
 
 
 def _hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _wal_upgrade_source(tmp_path):
+    source = tmp_path / "source.db"
+    live = tmp_path / "geospectrum.sqlite3"
+    checkpoint(source, SCHEMA_VERSION - 1)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("CREATE TABLE wal_probe(id INTEGER PRIMARY KEY, frame BLOB)")
+        db.execute("INSERT INTO wal_probe VALUES (1, ?)", (b"only-in-wal" * 50000,))
+        db.commit()
+        dump = list(db.iterdump())
+        for suffix in ("", "-wal"):
+            shutil.copy2(str(source) + suffix, str(live) + suffix)
+    return live, dump
+
+
+def _check_generation(path, version):
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (version,)
+        assert db.execute("SELECT * FROM wal_probe").fetchall() == [(1, b"only-in-wal" * 50000)]
+        return list(db.iterdump())
+
+
+@pytest.mark.parametrize("interruption", ["before", "partial", "committed"])
+def test_process_exit_at_upgrade_boundary_preserves_one_generation_and_full_backup(tmp_path, interruption):
+    path, original = _wal_upgrade_source(tmp_path)
+    child = """
+import os, sys
+from pathlib import Path
+from backend import upgrade
+
+apply = upgrade._apply_snapshot
+def interrupt(source, live):
+    if sys.argv[2] == "before":
+        os._exit(71)
+    if sys.argv[2] == "partial":
+        live.execute("PRAGMA cache_size=16")
+        wal = Path(sys.argv[1] + "-wal")
+        start = wal.stat().st_size
+        def stop(status, remaining, total):
+            if 0 < remaining < total and wal.stat().st_size > start:
+                os._exit(71)
+        upgrade._connect_readonly(source).backup(live, pages=32, progress=stop)
+    apply(source, live)
+    if sys.argv[2] == "committed":
+        os._exit(71)
+
+upgrade._apply_snapshot = interrupt
+upgrade.prepare_database_upgrade(Path(sys.argv[1]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child, str(path), interruption], cwd=Path(__file__).resolve().parents[1], timeout=30,
+        env={**os.environ, **{key: str(tmp_path) for key in ("TEMP", "TMP", "TMPDIR", "SPECTRUM_DATA_DIR")}},
+    )
+    assert result.returncode == 71
+    backup, = (tmp_path / "backups").glob("*.sqlite3")
+    restored = tmp_path / "restored.db"
+    shutil.copy2(backup, restored)
+    assert _check_generation(restored, SCHEMA_VERSION - 1) == original
+    # Run startup before any writable inspection can checkpoint or repair WAL.
+    result = prepare_database_upgrade(path)
+    assert result["status"] == ("not_required" if interruption == "committed" else "upgraded")
+    _check_generation(path, SCHEMA_VERSION)
+    assert prepare_database_upgrade(path)["status"] == "not_required"
+
+
+def test_post_upgrade_error_restores_original_with_wal(tmp_path, monkeypatch):
+    path, original = _wal_upgrade_source(tmp_path)
+    report = tmp_path / "last-upgrade.json"
+    report.write_bytes(b"prior")
+    replace = os.replace
+
+    def fail_report(source, target):
+        if target == report:
+            raise OSError("report publication failed")
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(upgrade.os, "replace", fail_report)
+        with pytest.raises(OSError, match="report publication"):
+            prepare_database_upgrade(path)
+    assert report.read_bytes() == b"prior"
+    assert _check_generation(path, SCHEMA_VERSION - 1) == original
+    assert prepare_database_upgrade(path)["status"] == "upgraded"
+
+
+def test_upgrade_excludes_writers_after_the_last_hash(tmp_path, monkeypatch):
+    live, _ = _wal_upgrade_source(tmp_path)
+    digest = upgrade._source_hashes
+    expected = digest(live)
+
+    def commit_after_hash(path):
+        result = digest(path)
+        with Database(path).write() as db:
+            db.execute("INSERT INTO wal_probe VALUES (2, 'racing')")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(upgrade, "_source_hashes", commit_after_hash)
+        with pytest.raises(UpgradeError, match="database changed"):
+            with upgrade._upgrade_destination(live, expected):
+                pytest.fail("a stale staged database must not be published")
+
+    apply = upgrade._apply_snapshot
+
+    def apply_under_lock(path, destination):
+        with closing(sqlite3.connect(live, timeout=0)) as writer:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                writer.execute("BEGIN IMMEDIATE")
+        apply(path, destination)
+
+    monkeypatch.setattr(upgrade, "_apply_snapshot", apply_under_lock)
+    assert prepare_database_upgrade(live)["status"] == "upgraded"
+    with closing(sqlite3.connect(live)) as db:
+        assert db.execute("SELECT frame FROM wal_probe WHERE id=2").fetchone() == ("racing",)
 
 
 @pytest.mark.parametrize("source_changes", [False, True])
@@ -172,6 +295,73 @@ def test_legacy_migration_reads_live_wal_without_writing_source(tmp_path: Path) 
     finally:
         writer.close()
         keeper.close()
+
+
+def test_legacy_migration_detects_late_commit_and_blocks_writers_during_publication(tmp_path, monkeypatch):
+    old, new = tmp_path / "old", tmp_path / "new"
+    path = old / "geospectrum.sqlite3"
+    Database(path).initialize()
+    (old / "logs").mkdir()
+    copy = shutil.copytree
+    publish = upgrade._replace_with_retry
+    with closing(sqlite3.connect(path, timeout=0)) as writer:
+        writer.execute("CREATE TABLE probe(value)")
+        writer.commit()
+
+        def copy_and_commit(*args, **kwargs):
+            copy(*args, **kwargs)
+            writer.execute("INSERT INTO probe VALUES ('late')")
+            writer.commit()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(upgrade.shutil, "copytree", copy_and_commit)
+            with pytest.raises(UpgradeError, match="已变化"):
+                prepare_legacy_data_directory(old, new)
+        assert not new.exists()
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(UpgradeError, match="锁定原数据库"):
+            prepare_legacy_data_directory(old, new)
+        assert not new.exists()
+        writer.rollback()
+
+        def publish_only_under_lock(staged, target):
+            with closing(sqlite3.connect(path, timeout=0)) as other:
+                for db in (writer, other):
+                    with pytest.raises(sqlite3.OperationalError, match="locked|readonly"):
+                        db.execute("INSERT INTO probe VALUES ('racing')")
+                    db.rollback()
+            subprocess.run([sys.executable, "-c", """
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=0.1) as db:
+    try:
+        db.execute("INSERT INTO probe VALUES ('other process')")
+    except sqlite3.OperationalError as exc:
+        assert "locked" in str(exc) or "readonly" in str(exc)
+    else:
+        raise AssertionError("writer committed during publication")
+""", str(path)], timeout=10, check=True)
+            publish(staged, target)
+
+        monkeypatch.setattr(upgrade, "_replace_with_retry", publish_only_under_lock)
+        assert prepare_legacy_data_directory(old, new)["status"] == "migrated"
+        writer.execute("BEGIN IMMEDIATE")
+        writer.rollback()
+    with closing(sqlite3.connect(new / path.name)) as copied:
+        assert copied.execute("SELECT value FROM probe").fetchall() == [("late",)]
+
+
+def test_read_only_legacy_database_is_preserved(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    path = old / "geospectrum.sqlite3"
+    Database(path).initialize()
+    before = _hash(path)
+    path.chmod(stat.S_IREAD)
+    try:
+        assert prepare_legacy_data_directory(old, new)["status"] == "migrated"
+        assert _hash(path) == before
+        assert not path.with_name(path.name + "-wal").exists()
+    finally:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
 def test_manifest_only_test_module_connects_every_contract(tmp_path: Path) -> None:

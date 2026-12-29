@@ -20,13 +20,14 @@ def snapshot(runtime: Runtime) -> dict[str, list[tuple]]:
         }
 
 
-@pytest.mark.parametrize("operation", ["create_user", "update_user", "create_role", "update_role"])
+@pytest.mark.parametrize("operation", ["create_user", "update_user", "create_role", "update_role", "reset_admin",
+                                       "reset_user_password"])
 def test_account_changes_rollback_if_audit_insert_fails(tmp_path: Path, operation: str) -> None:
     runtime = Runtime(AppConfig(data_dir=tmp_path))
     runtime.database.initialize()
     service = runtime.auth_service
     service.bootstrap("admin", "correct-horse")
-    _, admin_session = service.login("admin", "correct-horse")
+    admin_token, admin_session = service.login("admin", "correct-horse")
     admin = admin_session.user_id
     role = service.create_role(RoleCreate(name="custom", permission_keys=["methods.read"]), admin)
     user = service.create_user(UserCreate(username="viewer", password="viewer-pass", role_ids=[role["id"]]), admin)
@@ -44,11 +45,16 @@ def test_account_changes_rollback_if_audit_insert_fails(tmp_path: Path, operatio
             service.update_user(user["id"], UserUpdate(enabled=False, role_ids=[]), admin)
         elif operation == "create_role":
             service.create_role(RoleCreate(name="new-role", permission_keys=["new.permission"]), admin)
+        elif operation == "reset_admin":
+            service.reset_admin("replacement", "replacement-pass")
+        elif operation == "reset_user_password":
+            service.reset_user_password(user["id"], "replacement-pass", admin)
         else:
             service.update_role(
                 role["id"], RoleUpdate(description="changed", permission_keys=["new.permission"]), admin
             )
     assert snapshot(runtime) == before
+    assert service.get_session(admin_token) == admin_session
     assert service.get_session(token) == session
 
 

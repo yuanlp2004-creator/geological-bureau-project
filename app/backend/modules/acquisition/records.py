@@ -12,15 +12,88 @@ from ...db import utc_now
 from ..methods import OpticalCatalog
 from .codec import _pack_float32, _unpack_float32, _unpack_uint16, average_points
 from .compensation import compensation_notices, describe_frame
+from .monitoring import DEFAULT_MONITORING_THRESHOLDS, evaluate_ccd_window
 from .monitoring_repository import attempt_key, get_monitoring_state, monitoring_config
 from .repository import AcquisitionRepository
 from .values import AcquisitionError
+
+
+def _exposure_counts(db, sample, sample_id, ccd, turn_index, interval, width):
+    """Mean ADC counts over the same frame numbers as the measured line, for finalized attempts only."""
+    from .turns import context
+
+    plan, _ = context(db, sample['task_id'])
+    multiple = plan and plan['multiple']
+    if multiple:
+        if turn_index is None:
+            return None
+        exposure = plan['plan'][turn_index]
+    else:
+        exposure = json.loads(sample['simulator_json'] or '{}').get('exposure_by_ccd', {}).get(str(ccd), {})
+    start, end = interval or (exposure.get('start_frame', 1), exposure.get('end_frame', sample['burn_frame_count']))
+    if not 1 <= start <= end:
+        return None
+    if multiple:
+        rows = db.execute(
+            "SELECT frame_index, points_blob, points_sha256 FROM acquisition_turn_frames "
+            "WHERE task_id=? AND repeat_index=? AND turn_index=? AND ccd_index=? AND accepted=1 "
+            "AND damaged=0 AND phase='burn' AND frame_index BETWEEN ? AND ? ORDER BY frame_index",
+            (sample['task_id'], sample['repeat_index'], turn_index, ccd, start - 1, end - 1),
+        )
+    else:
+        # Finalization promotes only the winning attempt to acquisition_frames.
+        rows = db.execute(
+            "SELECT frame_index, points_blob, points_sha256 FROM acquisition_frames "
+            "WHERE sample_id=? AND ccd_index=? AND damaged=0 AND phase='burn' "
+            "AND frame_index BETWEEN ? AND ? ORDER BY frame_index", (sample_id, ccd, start - 1, end - 1),
+        )
+    total = [0] * width
+    count = 0
+    for row in rows:
+        blob = row['points_blob'] or b''
+        if (row['frame_index'] != start - 1 + count or len(blob) != width * 2
+                or hashlib.sha256(blob).hexdigest() != row['points_sha256']):
+            return None
+        total = [a + b for a, b in zip(total, _unpack_uint16(blob, width), strict=True)]
+        count += 1
+    return [point / count for point in total] if count == end - start + 1 else None
 
 
 class CaptureRecords:
     def __init__(self, repository: AcquisitionRepository):
         self.repository = repository
         self.database = repository.database
+
+    @staticmethod
+    def spectral_quality(
+        db, sample_id, *, values, ccd_index, line_type, expected_position, scan_width_points,
+        interval=None, turn_index=None,
+    ):
+        """Review a measured reference/positioning line without changing the exposure or result."""
+        if line_type not in {'baseline', 'positioning'} or not values:
+            return None
+        sample = db.execute(
+            'SELECT s.task_id, s.repeat_index, t.excitation_condition_json, t.simulator_json, t.burn_frame_count '
+            'FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id '
+            'WHERE s.id=? AND s.finalized=1', (sample_id,),
+        ).fetchone()
+        if sample is None:
+            return None
+        settings = monitoring_config(sample)
+        line = {'ccd_index': ccd_index, 'point_index': expected_position, 'scan_width_points': scan_width_points}
+        # The configured intensity limits are ADC counts. An imported mean may
+        # already have been dark-subtracted and normalized by exposure time.
+        counts = _exposure_counts(db, sample, sample_id, ccd_index, turn_index, interval, len(values))
+        observation = evaluate_ccd_window(
+            counts if counts is not None else values, ccd_index, {'monitored': True, line_type: line},
+            DEFAULT_MONITORING_THRESHOLDS | (settings.get('thresholds') or {}),
+            radius_override=settings.get('search_radius_points'), adc_counts=counts is not None,
+        )
+        if not observation['detected']:
+            return None
+        if counts is None:
+            observation.update(baseline_intensity=None, raw_peak_value=None)
+        return observation
 
     def measurement_frames(self, db, task_id, repeat_index, turn_index, *, allow_paused=False, **filters):
         """Read provisional frames exclusively for measurement observation in the caller's snapshot."""

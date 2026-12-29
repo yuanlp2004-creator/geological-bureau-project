@@ -144,6 +144,8 @@ AUTH_MANIFEST = ModuleManifest(
     audit_actions=(
         "bootstrap",
         "login",
+        "user.admin.reset",
+        "user.password.reset",
         "user.create",
         "user.permission.change",
         "role.permission.change",
@@ -598,7 +600,7 @@ ACQUISITION_MANIFEST = ModuleManifest(
         "sample-list-management",
         "sample-discard",
         "method-owned-sample-turns",
-        "arc-peak-monitoring",
+        "capture-fault-recovery",
         "confirmed-turn-analysis-sample",
     ),
     navigation_entries=(
@@ -683,6 +685,7 @@ ANALYSIS_MANIFEST = ModuleManifest(
     dependencies=("core", "auth", "methods", "acquisition", "spectrum-migration", "devices", "legacy-migration"),
     capabilities=(
         "reference-correction",
+        "arc-peak-monitoring",
         "line-location",
         "maximum-and-gaussian",
         "three-internal-standard-modes",
@@ -789,7 +792,8 @@ REPORTS_MANIFEST = ModuleManifest(
     api_prefix="/api/v1",
     route="/reports",
     permissions=("reports.read", "reports.write", "reports.export"),
-    audit_actions=("report.create", "report.preview", "report.confirm", "report.export"),
+    audit_actions=("report.create", "report.preview", "report.confirm", "report.export.prepare",
+                   "report.export", "report.print.prepare", "report.print"),
     dependencies=("core", "auth", "analysis", "result-migration"),
     capabilities=(
         "versioned-report-model",

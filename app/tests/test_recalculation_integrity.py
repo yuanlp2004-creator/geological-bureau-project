@@ -79,6 +79,70 @@ def test_new_calculation_does_not_reuse_a_capped_batch(tmp_path, monkeypatch):
     assert float(saved["calculated_value"]) == 40 and saved["range_label"] == "超上限·封顶"
 
 
+def test_pre_upgrade_saturated_measurement_is_readable_but_cannot_be_reused(tmp_path, monkeypatch):
+    from backend.modules.analysis import candidate, rules
+    from backend.modules.analysis.work_files import open_analysis, write_analysis
+
+    runtime, service, recalculate, (a, _) = _calculation(tmp_path, monkeypatch, "A-none", copper_peak=65535)
+    file = tmp_path / "prior.pdt"
+    save_batch = service.recalculation._save_batch
+
+    def prior_writer(db, inputs, result, *args):
+        result.pop("signal_validation")
+        return save_batch(db, inputs, result, *args)
+
+    with monkeypatch.context() as old:
+        old.setattr(candidate, "ADC_LIMIT", 65536)
+        old.setattr(rules, "ADC_LIMIT", 65536)
+        old.setattr(service.recalculation, "_save_batch", prior_writer)
+        prior = recalculate(a)
+        assert prior["status"] == "completed"
+        run_id = prior["result"]["sources"][0]["analysis_run_id"]
+        write_analysis(runtime.database, run_id, "intensity", file)
+    assert open_analysis(runtime.database, file, "intensity", None)["run_id"] == run_id
+    with pytest.raises(PostProcessingError, match="饱和"):
+        recalculate("recalc:" + prior["id"])
+    assert service.recalculations()[0]["result"] == prior["result"]
+
+
+@pytest.mark.parametrize("old_writer", [False, True])
+def test_automatic_analysis_qc_blocks_history_and_raw_samples_can_be_reanalyzed(tmp_path, monkeypatch, old_writer):
+    runtime, post, recalculate, (a, b) = _calculation(tmp_path, monkeypatch, "A-none", copper_only=True)
+    analysis = runtime.analysis_service()
+    save = post.recalculation._save_batch
+
+    def prior_writer(db, inputs, result, *args):
+        result.pop("intensity_references")
+        result["signal_validation"] = "detector_window_v1"
+        return save(db, inputs, result, *args)
+
+    with monkeypatch.context() as writer:
+        if old_writer:
+            writer.setattr(post.recalculation, "_save_batch", prior_writer)
+        original = recalculate(a)
+        previous = "recalc:" + original["id"]
+        derived = recalculate(previous)
+    mixed = recalculate("recalc:" + derived["id"], b)
+    assert derived["status"] == mixed["status"] == "completed"
+    assert {ref["source_record_ids"][0] for ref in mixed["result"]["intensity_references"]} == {a, b}
+    assert recalculate(previous)["id"] == derived["id"]
+    run_id = original["result"]["sources"][0]["analysis_run_id"]
+    group = analysis.build_quality(run_id)["quality"]["latest_snapshot"]["groups"][0]
+    excluded = analysis.decide_quality(run_id, {
+        "acquisition_task_id": group["acquisition_task_id"], "line_id": "A-none",
+        "line_result_id": group["members"][0]["line_result_id"], "action": "exclude", "reason": "复核剔除",
+    })
+    assert not excluded["quality"]["latest_snapshot"]["publishable"]
+    for source in (previous, "recalc:" + derived["id"], "recalc:" + mixed["id"]):
+        with pytest.raises(PostProcessingError, match="待复核质控"):
+            recalculate(source)
+    fresh = recalculate(a)
+    assert fresh["status"] == "completed" and fresh["id"] != original["id"]
+    assert fresh["result"]["sources"][0]["analysis_run_id"] != run_id
+    assert recalculate(a)["id"] == fresh["id"]
+    assert next(item for item in post.recalculations() if item["id"] == original["id"])["result"] == original["result"]
+
+
 def test_saved_position_changes_the_recalculation_key_and_preserves_the_prior_export(tmp_path, monkeypatch):
     runtime, service, recalculate, (a, b) = _calculation(tmp_path, monkeypatch, "A-none")
     first = recalculate(b)

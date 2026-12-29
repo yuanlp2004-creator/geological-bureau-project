@@ -69,10 +69,10 @@ def reference_offset(payload: dict, _: Session = Depends(require_permission('met
                      runtime: Runtime = Depends(get_runtime)) -> dict:
     try:
         return runtime.methods_service().reference_offset(payload)
-    except (KeyError, TypeError, ValueError):
-        raise HTTPException(422, detail={'code': 'reference_offset_invalid', 'message': '参考波长无效'})
     except MethodDomainError as exc:
         raise http_error(exc) from exc
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(422, detail={'code': 'reference_offset_invalid', 'message': '参考波长无效'})
 
 
 @router.post("/api/v1/methods/current", response_model=MethodCurrentResponse, tags=["methods"])

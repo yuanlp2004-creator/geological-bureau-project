@@ -67,6 +67,16 @@ class CurvePrintingService:
                            axes.get(curve["coordinate_type"], curve["coordinate_type"])))
 
     @staticmethod
+    def _fit_summary(curve: dict[str, Any], mode: str) -> str:
+        points = curve["diagnostics"]["points"]
+        active = sum(bool(point.get("active", True)) for point in points)
+        inactive = sum(not point.get("active", True) for point in curve.get("points", points))
+        summary = f"参与拟合 {active} · 停用 {inactive}"
+        if active < len(points):
+            summary += " · 空心点未参与拟合" if mode == "image" else " · 停用点仅供诊断"
+        return summary
+
+    @staticmethod
     def _curve_preview_html(curve: dict[str, Any], mode: str) -> str:
         title = f"{CurvePrintingService._curve_title(curve)} · 分析值 ({curve.get('unit', '')})"
         diagnostics = curve["diagnostics"]
@@ -77,13 +87,14 @@ class CurvePrintingService:
                     f"{'—' if item['original_intensity'] is None else format(item['original_intensity'], '.8g')}</td><td>{float(item['adjusted_intensity']):.8g}"
                     f"</td><td>{float(item['standard_value']):.8g}</td><td>{float(item['calculated_value']):.8g}"
                     f"</td><td>{float(item['residual']):.5g}</td><td>"
-                    f"{'—' if item.get('relative_error_percent') is None else format(float(item['relative_error_percent']), '.5g')}</td></tr>"
+                    f"{'—' if item.get('relative_error_percent') is None else format(float(item['relative_error_percent']), '.5g')}</td>"
+                    f"<td>{'参与' if item.get('active', True) else '未参与'}</td></tr>"
                 )
                 for item in diagnostics["points"]
             )
             content = (
                 f"<table><thead><tr><th>#</th><th>标准点</th><th>原始强度</th><th>修正强度</th><th>标准值</th><th>计算值</th>"
-                f"<th>残差</th><th>相对误差 %</th></tr></thead><tbody>{rows}</tbody></table>"
+                f"<th>残差</th><th>相对误差 %</th><th>拟合</th></tr></thead><tbody>{rows}</tbody></table>"
             )
         else:
             chart = curve["chart"]
@@ -104,7 +115,8 @@ class CurvePrintingService:
             circles = "".join(
                 (
                     f"<circle cx='{40 + 820 * (transform(item['standard_value']) - min_x) / span_x:.2f}' "
-                    f"cy='{300 - 260 * (transform(item['adjusted_intensity']) - min_y) / span_y:.2f}' r='5'/>"
+                    f"cy='{300 - 260 * (transform(item['adjusted_intensity']) - min_y) / span_y:.2f}' "
+                    f"class='{'active' if item.get('active', True) else 'inactive'}' r='5'/>"
                 )
                 for item in points
             )
@@ -122,8 +134,10 @@ class CurvePrintingService:
             f"""text-align:right}}th:nth-child(2),td:nth-child(2){{text-align:left}}svg{{width:100%;"""
             f"""height:auto;background:#f8fafb}}svg rect{{fill:#fff;stroke:#9fb2bd}}polyline{{fill:none;"""
             f"""stroke:#267d88;stroke-width:2.4}}circle{{fill:#ed8c4a;stroke:#fff;stroke-width:2}}"""
+            f"""circle.inactive{{fill:none;stroke:#576776}}"""
             f"""footer{{margin-top:14px;color:#768590}}@media print{{body{{margin:0}}}}</style></head>"""
-            f"""<body><header><h1>{html.escape(title)}</h1><small>曲线快照 #{curve["id"]}</small>"""
+            f"""<body><header><h1>{html.escape(title)}</h1><small>曲线快照 #{curve["id"]} · """
+            f"""{CurvePrintingService._fit_summary(curve, mode)}</small>"""
             f"""</header>{content}<footer>相关系数 """
             f"""{diagnostics.get("correlation") if diagnostics.get("correlation") is not None else "—"} · """
             f"""RMSE {diagnostics["rmse"]:.8g}</footer></body></html>"""
@@ -145,10 +159,12 @@ class CurvePrintingService:
             height - 25 * mm,
             f"{self._curve_title(curve)}  ·  快照 #{curve['id']}  ·  分析值 ({curve.get('unit', '')})",
         )
+        pdf.drawString(18 * mm, height - 31 * mm, self._fit_summary(curve, mode)
+                       + f" · RMSE {curve['diagnostics']['rmse']:.8g}")
         if mode == "text":
             y = height - 38 * mm
-            headers = ("#", "标准点", "原始强度", "修正强度", "标准值", "计算值", "残差", "相对误差 %")
-            xs = (12, 23, 56, 91, 126, 161, 196, 235)
+            headers = ("#", "标准点", "原始强度", "修正强度", "标准值", "计算值", "残差", "相对误差 %", "拟合")
+            xs = (12, 23, 56, 91, 126, 161, 196, 235, 270)
             pdf.setFont(font, 8.5)
             pdf.setFillColor(colors.HexColor("#405969"))
             for x, label in zip(xs, headers, strict=True):
@@ -168,6 +184,7 @@ class CurvePrintingService:
                     f"{item['calculated_value']:.8g}",
                     f"{item['residual']:.5g}",
                     '—' if item.get('relative_error_percent') is None else f"{item['relative_error_percent']:.5g}",
+                    "参与" if item.get("active", True) else "未参与",
                 )
                 for x, value in zip(xs, values, strict=True):
                     pdf.drawString(x * mm, y, value)
@@ -194,10 +211,12 @@ class CurvePrintingService:
             pdf.setLineWidth(1.4)
             pdf.drawPath(path, stroke=1)
             pdf.setFillColor(colors.HexColor("#ed8c4a"))
+            pdf.setStrokeColor(colors.HexColor("#576776"))
             for item in points:
                 x = left + (transform(item['standard_value']) - min_x) / span_x * plot_width
                 y = bottom + (transform(item['adjusted_intensity']) - min_y) / span_y * plot_height
-                pdf.circle(x, y, 2.2, stroke=0, fill=1)
+                active = item.get("active", True)
+                pdf.circle(x, y, 2.2, stroke=int(not active), fill=int(active))
         pdf.showPage()
         pdf.save()
         return output.getvalue()

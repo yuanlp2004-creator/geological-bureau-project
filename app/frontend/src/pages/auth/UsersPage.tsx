@@ -1,9 +1,9 @@
 import { SectionHeading } from '../../components/SectionHeading'
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react'
-import { Check, LogOut, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { Check, KeyRound, LogOut, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react'
+import { ResetPasswordDialog } from './ResetPasswordDialog'
 import { api, type AuthUser, type Capability, type ManagedRole, type ManagedUser } from '../../api'
-import { PermissionPicker, permissionGroupLabel, permissionLabel } from './PermissionPicker'
-import { isAvailablePermission, isDesktopPermission } from './permissionChoices'
+import { desktopRoles, permissionGroupLabel, permissionLabel } from './rolePermissions'
 import { FormFeedback, useFormFeedback } from '../../components/FormFeedback'
 
 const builtinLabels: Record<string, { name: string; purpose: string }> = {
@@ -17,132 +17,108 @@ const roleLabel = (name: string) => builtinLabels[name]?.name ?? name
 export function UsersPage({
   token,
   currentUser,
+  onOwnPasswordReset,
+  switchBlockedReason,
   onToast
 }: {
   token: string
   currentUser: AuthUser
+  onOwnPasswordReset: () => void
+  switchBlockedReason: () => string | null
   onToast: (message: string) => void
 }) {
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [roles, setRoles] = useState<ManagedRole[]>([])
   const [loading, setLoading] = useState(false)
   const userFeedback = useFormFeedback()
-  const roleFeedback = useFormFeedback()
   const [creatingUser, setCreatingUser] = useState(false)
-  const [creatingRole, setCreatingRole] = useState(false)
+  const [updatingUser, setUpdatingUser] = useState(false)
+  const requestId = useRef(0)
+  const writing = creatingUser || updatingUser
   const [showUserForm, setShowUserForm] = useState(false)
-  const [showRoleForm, setShowRoleForm] = useState(false)
-  const [templateId, setTemplateId] = useState('')
-  const [roleDraftInitialized, setRoleDraftInitialized] = useState(false)
+  const [resetTarget, setResetTarget] = useState<ManagedUser | null>(null)
   const userFormId = useId()
-  const roleFormId = useId()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [roleId, setRoleId] = useState('')
-  const [roleName, setRoleName] = useState('')
-  const [rolePermissions, setRolePermissions] = useState<string[]>([])
+  const [roleId, setRoleId] = useState<number>()
   const [capabilities, setCapabilities] = useState<Capability[]>([])
-  const permissionKeys = [...new Set([...capabilities.flatMap((item) => item.permissions),
-    ...roles.flatMap((role) => role.permission_keys), ...currentUser.permissions])].filter(isAvailablePermission).sort()
-  const selectedTemplate = roles.find((role) => String(role.id) === templateId)
+  const builtinRoles = roles.filter(role => role.built_in)
+  const selectedRole = builtinRoles.find(role => roleId === undefined ? role.name === 'analyst' : role.id === roleId)
   const canWriteUsers = currentUser.permissions.includes('users.write')
-  const canWriteRoles = currentUser.permissions.includes('roles.write')
+  const canResetPassword = canWriteUsers && currentUser.roles.includes('system_administrator')
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (saved?: string) => {
+    const current = ++requestId.current
     setLoading(true)
     try {
       const [nextUsers, nextRoles, manifest] = await Promise.all([api.users(token), api.roles(token), api.capabilities()])
+      if (current !== requestId.current) return
       setUsers(nextUsers)
-      setRoles(nextRoles.map((role) => ({ ...role, permission_keys: role.permission_keys.filter(isDesktopPermission) })))
+      setRoles(desktopRoles(nextRoles, nextUsers))
       setCapabilities(manifest.capabilities)
-      setRoleId((current) => current || (nextRoles[0] ? String(nextRoles[0].id) : ''))
+      if (saved) onToast(saved)
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '无法读取用户和角色')
+      if (current !== requestId.current) return
+      onToast(saved ? `${saved}，但列表刷新失败，请重新刷新。` : error instanceof Error ? error.message : '无法读取用户和角色')
     } finally {
-      setLoading(false)
+      if (current === requestId.current) setLoading(false)
     }
   }, [onToast, token])
   useEffect(() => {
+    setCreatingUser(false)
+    setUpdatingUser(false)
     void load()
+    return () => { requestId.current++ }
   }, [load])
 
   const createUser = async (event: FormEvent) => {
     event.preventDefault()
-    if (creatingUser) return
+    if (loading || writing || !selectedRole) return
+    const current = ++requestId.current
     userFeedback.clear()
     setCreatingUser(true)
     try {
-      await api.createUser(token, { username, password, role_ids: roleId ? [Number(roleId)] : [] })
+      await api.createUser(token, { username, password, role_ids: [selectedRole.id] })
+      if (current !== requestId.current) return
       setUsername('')
       setPassword('')
-      await load()
-      onToast('用户已创建')
+      setCreatingUser(false)
+      await load('用户已创建')
     } catch (error) {
+      if (current !== requestId.current) return
       userFeedback.report(error, '创建用户失败', {
         'username is required': 'username', 'username already exists': 'username',
         'password must be at least 8 characters': 'password', 'duplicate role': 'role_ids', 'unknown role': 'role_ids',
       })
     } finally {
-      setCreatingUser(false)
+      if (current === requestId.current) setCreatingUser(false)
     }
   }
   const toggleUser = async (item: ManagedUser) => {
+    if (writing) return
+    const current = ++requestId.current
+    setUpdatingUser(true)
+    setLoading(false)
     try {
       await api.updateUser(token, item.id, { enabled: !item.enabled })
-      await load()
-      onToast('用户状态已更新')
+      if (current !== requestId.current) return
+      setUsers(list => list.map(user => user.id === item.id ? { ...user, enabled: !item.enabled } : user))
+      setUpdatingUser(false)
+      await load('用户状态已更新')
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '更新用户失败')
-    }
-  }
-  const chooseTemplate = (value: string) => {
-    setTemplateId(value)
-    const template = roles.find((role) => String(role.id) === value)
-    const keys = template?.permission_keys ?? []
-    setRolePermissions([...new Set(template?.built_in ? keys.filter(isAvailablePermission) : keys)].sort())
-  }
-  const toggleRoleForm = () => {
-    if (!showRoleForm && !roleDraftInitialized) {
-      const template = roles.find((role) => role.name === 'analyst')
-      chooseTemplate(template ? String(template.id) : '')
-      setRoleDraftInitialized(true)
-    }
-    setShowRoleForm((value) => !value)
-  }
-  const createRole = async (event: FormEvent) => {
-    event.preventDefault()
-    if (creatingRole) return
-    roleFeedback.clear()
-    setCreatingRole(true)
-    try {
-      const template = roles.find((role) => String(role.id) === templateId)
-      await api.createRole(token, {
-        name: roleName,
-        description: template ? `基于${roleLabel(template.name)}调整的权限组合` : '自定义权限组合',
-        permission_keys: rolePermissions
-      })
-      setRoleName('')
-      setRolePermissions([])
-      setTemplateId('')
-      setRoleDraftInitialized(false)
-      setShowRoleForm(false)
-      await load()
-      onToast('角色已创建，可在创建用户时选择此角色')
-    } catch (error) {
-      roleFeedback.report(error, '创建角色失败', { 'role name is required': 'name', 'role already exists': 'name' })
+      if (current === requestId.current) onToast(error instanceof Error ? error.message : '更新用户失败')
     } finally {
-      setCreatingRole(false)
+      if (current === requestId.current) setUpdatingUser(false)
     }
   }
 
   return (
     <div className="page-content auth-page refined-page remaining-page">
-      
       <div className="auth-grid">
         <section className="surface auth-section">
           <div className="surface-heading">
             <SectionHeading title={<> 账户列表  <span className="count-badge">{users.length}</span> </>} />
-            <div className="file-actions"> <button className="secondary-button" onClick={() => void load()} disabled={loading}>
+            <div className="file-actions"> <button className="secondary-button" onClick={() => void load()} disabled={loading || writing}>
           <RefreshCw size={16} className={loading ? 'spin' : ''} />
           {loading ? '刷新中…' : '刷新'}
         </button> {canWriteUsers && <button className="secondary-button" aria-expanded={showUserForm}
@@ -171,16 +147,17 @@ export function UsersPage({
                 </label>
                 <label className="field">
                   <span>角色</span>
-                  <select {...userFeedback.field('role_ids')} aria-label="新用户角色" disabled={creatingUser} value={roleId} onChange={(event) => setRoleId(event.target.value)}>
-                    <option value="">无角色</option>
-                    {roles.map((role) => (
+                  <select {...userFeedback.field('role_ids')} aria-label="新用户角色" required
+                    disabled={loading || creatingUser || !selectedRole} value={selectedRole?.id ?? ''}
+                    onChange={(event) => setRoleId(Number(event.target.value))}>
+                    {builtinRoles.map((role) => (
                       <option value={role.id} key={role.id}>
                         {roleLabel(role.name)}
                       </option>
                     ))}
                   </select>
                 </label>
-                <button className="primary-button" type="submit" disabled={loading || creatingUser}>
+                <button className="primary-button" type="submit" disabled={loading || writing || !selectedRole}>
                   <UserPlus size={15} />
                   {creatingUser ? '创建中…' : '创建用户'}
                 </button>
@@ -202,7 +179,7 @@ export function UsersPage({
                   <tr key={item.id}>
                     <td>
                       <strong>{item.username}</strong>
-                      <small>{item.username === currentUser.username ? '当前会话' : `ID ${item.id}`}</small>
+                      <small>{item.built_in && '内置管理员 · '}{item.username === currentUser.username ? '当前会话' : `ID ${item.id}`}</small>
                     </td>
                     <td>
                       {item.roles.length ? (
@@ -212,7 +189,7 @@ export function UsersPage({
                           </span>
                         ))
                       ) : (
-                        <span className="muted">无角色</span>
+                        <span className="muted">未分配</span>
                       )}
                     </td>
                     <td>
@@ -220,74 +197,57 @@ export function UsersPage({
                         {item.enabled ? '已启用' : '已停用'}
                       </span>
                     </td>
-                    <td>
-                      {canWriteUsers && item.id !== currentUser.id && (
+                    <td><div className="user-row-actions">
+                      {canResetPassword && !item.built_in && (
+                        <button type="button" className="secondary-button" disabled={loading || writing}
+                          title={`重置 ${item.username} 的密码`} onClick={() => setResetTarget(item)}>
+                          <KeyRound size={14} />重置密码
+                        </button>
+                      )}
+                      {canWriteUsers && !item.built_in && item.id !== currentUser.id && (
                         <button
                           className="icon-button compact"
                           title={item.enabled ? '停用用户' : '启用用户'}
+                          disabled={writing}
                           onClick={() => void toggleUser(item)}
                         >
                           {item.enabled ? <LogOut size={14} /> : <Check size={14} />}
                         </button>
                       )}
-                    </td>
+                    </div></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         </section>
+        {resetTarget && <ResetPasswordDialog token={token} account={resetTarget}
+          isCurrent={resetTarget.id === currentUser.id} switchBlockedReason={switchBlockedReason}
+          onClose={() => setResetTarget(null)} onSaved={() => {
+            setResetTarget(null)
+            if (resetTarget.id === currentUser.id) onOwnPasswordReset()
+            else onToast(`已重置“${resetTarget.username}”的密码`)
+          }} />}
         <section className="surface auth-section">
           <div className="surface-heading">
-            <div>
-              <h2><ShieldCheck size={17} /> 角色与权限</h2>
-            </div>
-            {canWriteRoles && <button className="secondary-button" aria-expanded={showRoleForm}
-              aria-controls={roleFormId} onClick={toggleRoleForm} disabled={loading || creatingRole}>
-              {showRoleForm ? '收起自定义角色' : '自定义角色'}
-            </button>}
+            <h2><ShieldCheck size={17} /> 角色与权限</h2>
           </div>
           <div className="auth-role-list">
             {roles.map((role) => {
               const labels = [...new Set(role.permission_keys.map((key) => permissionGroupLabel(key, capabilities)))]
               return <article className="auth-role-card" key={role.id} data-role-name={role.name}>
                 <div className="auth-role-title"><strong>{roleLabel(role.name)}</strong>
-                  <small>{role.built_in ? '系统内置' : '自定义'} · {role.permission_keys.length} 项权限</small></div>
-                <p>{(role.built_in && builtinLabels[role.name]?.purpose) || role.description || '自定义权限组合'}</p>
-                <small className="auth-role-summary">{labels.slice(0, 4).join('、') || '无权限'}
+                  <small>{role.built_in ? '系统内置' : '历史角色'} · {role.permission_keys.length} 项权限</small></div>
+                <p>{(role.built_in && builtinLabels[role.name]?.purpose) || role.description || '仅供已有账号使用。'}</p>
+                <small className="auth-role-summary">{labels.slice(0, 4).join('、') || '无桌面权限'}
                   {labels.length > 4 ? ` 等 ${labels.length} 组` : ''}</small>
                 <details className="auth-role-details"><summary>查看权限明细</summary>
                   <ul>{role.permission_keys.map((key) => <li key={key} title={key}>{permissionLabel(key, capabilities)}</li>)}</ul>
-                  {!role.permission_keys.length && <p>此角色未分配权限。</p>}
+                  {!role.permission_keys.length && <p>此角色没有可用的桌面权限。</p>}
                 </details>
               </article>
             })}
           </div>
-          {canWriteRoles && <div id={roleFormId} hidden={!showRoleForm}>
-            <form className="inline-form role-create-form" onChangeCapture={roleFeedback.clear} onSubmit={createRole}>
-              <FormFeedback feedback={roleFeedback} />
-              <div className="role-template-fields">
-                <label className="field"><span>权限模板</span>
-                  <select aria-label="角色权限模板" value={templateId} onChange={(event) => chooseTemplate(event.target.value)} disabled={creatingRole}>
-                    <option value="">从空白开始</option>
-                    {roles.map((role) => <option value={role.id} key={role.id}>{roleLabel(role.name)}（{role.permission_keys.length} 项）</option>)}
-                  </select>
-                </label>
-                <label className="field"><span>新角色名称</span>
-                  <input {...roleFeedback.field('name')} value={roleName} onChange={(event) => setRoleName(event.target.value)} required disabled={creatingRole} />
-                </label>
-              </div>
-              <p className="field-hint">模板复制当前权限。更换模板会替换下方选择；收起表单会保留草稿。</p>
-              <div {...roleFeedback.field('permission_keys')}>
-                <PermissionPicker keys={permissionKeys} selected={rolePermissions} onChange={setRolePermissions}
-                retainedKeys={selectedTemplate?.built_in === false ? selectedTemplate.permission_keys : undefined}
-                capabilities={capabilities} disabled={loading || creatingRole} />
-              </div>
-              <button className="primary-button" type="submit" disabled={loading || creatingRole}>
-                <ShieldCheck size={15} />{creatingRole ? '创建中…' : '创建角色'}
-              </button>
-            </form>
-          </div>}
         </section>
       </div>
     </div>

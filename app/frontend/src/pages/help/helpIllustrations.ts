@@ -20,7 +20,7 @@ export const helpIllustrations: Record<string, ReturnType<typeof picture>> = {
   'evaporation-view': picture('evaporation-view', 1209, 780),
   'home': picture('home', 1440, 920),
   'maintenance': picture('maintenance', 1168, 415),
-  'method-geometry': picture('method-geometry', 576, 366),
+  'method-geometry': picture('method-geometry', 576, 365),
   'method-parameters': picture('method-parameters', 576, 365),
   'method-quality': picture('method-quality', 1168, 175),
   'new-method': picture('new-method', 1168, 97),

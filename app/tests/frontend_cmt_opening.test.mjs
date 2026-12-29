@@ -41,6 +41,13 @@ test('ordinary JSON and repeated opens work without any preview', async () => {
   assert.deepEqual(await readCmtOpen(streamed(line('opened', result)), reject), result)
 })
 
+test('partial legacy writes carry the same unknown outcome for JSON and streaming servers', async () => {
+  const unknown = () => Object.assign(new Error('未能确认操作结果'), { code: 'request_outcome_unknown' })
+  for (const response of [new Response('{"run_id":'), Response.json({}), streamed('{"type":"opened"')]) {
+    await assert.rejects(readCmtOpen(response, assert.fail, undefined, unknown), { code: 'request_outcome_unknown' })
+  }
+})
+
 
 test('a header can update progress but a late failure never produces an opened file', async () => {
   const received = []

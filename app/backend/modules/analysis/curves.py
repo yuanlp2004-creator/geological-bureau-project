@@ -1,7 +1,8 @@
 """标准曲线调整、拟合、发布及结果合并事务。"""
 
 from __future__ import annotations
-from .rules import _analysis_lines, _base_curve_points, _qc_group_publishable, check_standard_sources, method_baseline
+from .rules import (_analysis_lines, _base_curve_points, _qc_group_publishable, blocking_measurement_warning,
+                    check_standard_sources, method_baseline)
 
 import json
 import math
@@ -22,6 +23,7 @@ from .reference_correction import corrected_points, verify_correction, reference
 
 def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
     curves: dict[str, dict] = {}
+    quality_by_run = {}
     for curve in db.execute(
         "SELECT c.line_id, s.id, s.fit_json, s.coordinate_type, s.qc_snapshot_id, s.run_id FROM analysis_active_curves c "
         "JOIN analysis_curve_snapshots s ON s.id=c.curve_snapshot_id JOIN analysis_runs r ON r.id=c.run_id "
@@ -31,7 +33,9 @@ def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
         line_id = curve['line_id']
         if line_id in curves:
             continue
-        qc = AnalysisRepository._latest_qc(db, curve['run_id'])
+        if curve["run_id"] not in quality_by_run:
+            quality_by_run[curve["run_id"]] = AnalysisRepository._latest_qc(db, curve['run_id'])
+        qc = quality_by_run[curve["run_id"]]
         groups = AnalysisRepository._line_qc_groups(qc, line_id)
         if (groups and all(_qc_group_publishable(group) for group in groups) and curve['qc_snapshot_id']
                 in AnalysisRepository._current_line_qc_ids(db, curve['run_id'], line_id, qc)):
@@ -39,9 +43,9 @@ def published_line_curves(db, version_id: int, profile: str) -> dict[str, dict]:
     return curves
 
 
-def _check_line_internal_standard(groups: list[dict]) -> None:
+def _check_line_measurements(groups: list[dict]) -> None:
     for group in groups:
-        warning = next((w for w in group["warnings"] if w["code"] == "analysis_qc_internal_standard_invalid"), None)
+        warning = blocking_measurement_warning(group)
         if warning:
             raise AnalysisError(
                 "analysis_curve_qc_unresolved",
@@ -160,7 +164,7 @@ class CurveService:
                     raise AnalysisError(code, "曲线或质控已变化，请先刷新并重新拟合")
                 base_fit = json.loads(snapshot["fit_json"])
                 groups = self.repository._line_qc_groups(qc, line_id)
-                _check_line_internal_standard(groups)
+                _check_line_measurements(groups)
                 if not all(_qc_group_publishable(group) for group in groups):
                     raise AnalysisError("analysis_curve_qc_unresolved", "请先处理当前谱线的重复性质控提示")
             if action == "auto_correct":
@@ -171,6 +175,7 @@ class CurveService:
                     raise AnalysisError("analysis_reference_signal", "标样或校正强度超出计算范围，已保留原曲线") from exc
                 correction["base_snapshot_id"] = snapshot["id"]
             elif action == "restore_method":
+                _check_line_measurements(self.repository._line_qc_groups(qc, line_id))
                 workspace.update(method_baseline(line, workspace, method_compatible=sources.method_compatible))
             elif action == "adapt_control":
                 control_id = request.get("control_task_id")
@@ -370,7 +375,7 @@ class CurveService:
             if line is None:
                 raise AnalysisError("analysis_curve_line_not_found", "分析线不存在", status_code=404)
             qc = self.repository._latest_qc(db, run_id)
-            _check_line_internal_standard(self.repository._line_qc_groups(qc, line_id))
+            _check_line_measurements(self.repository._line_qc_groups(qc, line_id))
             workspace = self.repository._curve_workspace(db, run_id, line, qc, CurveSources(db, run, payload))
             if request.get("initial_only"):
                 if workspace["adjustment_set_id"] is not None:
@@ -803,7 +808,8 @@ class CurveService:
                 if not sources.accepts(curve)
                 or curve["qc_snapshot_id"] not in self.repository._current_line_qc_ids(db, run_id, line_id, qc)
             ]
-            if stale or not all(_qc_group_publishable(group) for group in json.loads(qc['groups_json'])):
+            groups = json.loads(qc['groups_json'])
+            if stale or not all(_qc_group_publishable(group) for group in groups):
                 raise AnalysisError(
                     "analysis_merge_qc_stale",
                     "质控已变化，请重新拟合并发布各分析线曲线后再合并",
@@ -822,7 +828,7 @@ class CurveService:
                 valid_contents = sorted(float(point['standard_value']) for point in curve_points if point.get('adjusted_intensity') is not None)
                 switch_content = sum(valid_contents[-2:]) / 2 if valid_contents else 0
                 for row in db.execute(
-                    "SELECT * FROM analysis_curve_results WHERE curve_snapshot_id=? AND is_standard=0 ORDER BY acquisition_task_id",
+                    "SELECT * FROM analysis_curve_results WHERE curve_snapshot_id=? AND is_standard=0 ORDER BY id",
                     (snapshot_id,),
                 ).fetchall():
                     task_id = int(row["acquisition_task_id"])
@@ -852,7 +858,14 @@ class CurveService:
                         }
                     )
             merged_samples: list[dict[str, Any]] = []
-            for task_id in sorted(sample_meta):
+            # Old QC snapshots may list tasks by capture ID. Use their frozen
+            # member positions when creating a new merge, never rewrite an old one.
+            positions = {
+                group.get("sample_group_position", group["acquisition_task_id"]):
+                min(member["sample_position"] for member in group["members"])
+                for group in groups if group["members"]
+            }
+            for task_id in sorted(sample_meta, key=lambda key: positions.get(key, math.inf)):
                 values: list[dict[str, Any]] = []
                 for (candidate_task, element), items in sorted(
                     candidates.items(), key=lambda entry: (entry[0][0], min(item["line_order"] for item in entry[1]))

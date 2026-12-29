@@ -27,6 +27,16 @@
   color: var(--ui-muted);
   border-bottom: 1px solid var(--desk-rule);
 }
+.analysis-measurement-status .calibration-notice-link {
+  margin-left: 8px;
+  padding: 0;
+  font: inherit;
+  color: var(--ui-warning);
+  text-decoration: underline;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
 :root .app-shell .analysis-desk-body .analysis-sample-rail { display:flex; flex-direction:column; gap:0; min-height:0; padding:0; }
 :root .app-shell .analysis-desk-body .analysis-sample-rail > header {
   background: var(--surface);
@@ -100,6 +110,26 @@
 .analysis-merge-history > .analysis-matrix { margin-top: 0; }
 .analysis-merge-history > span { max-height: 16dvh; overflow: auto; overflow-wrap: anywhere; }
 :root .app-shell .analysis-legacy-page > .viewer-operation-dialog:has(.analysis-calculation-confirmation) { width:min(420px,calc(100vw - 32px)); }
+:root .app-shell .analysis-header-actions .spectral-notice-button,
+.calculation-spectral-notices {
+  color: var(--ui-warning);
+  background: color-mix(in srgb, var(--ui-warning) 8%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ui-warning) 40%, var(--line));
+}
+.calculation-spectral-notices { border-radius: 6px; padding: 9px 12px; font-size: 13px; }
+.spectral-notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 55dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  color: var(--ink);
+}
+.calculation-spectral-notices .spectral-notice-list { max-height: min(24dvh, 180px); margin-top: 4px; }
+.spectral-notice-list li + li { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px; }
 .analysis-calculation-options {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));

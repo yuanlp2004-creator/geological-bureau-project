@@ -20,10 +20,10 @@ const waiting = {
   last_anomalies: ['frame_fault'], last_summary: '监测异常：CCD 帧损坏。等待人工接管',
 }
 
-function render(state) {
+function render(state, acquiring = false) {
   return renderToStaticMarkup(createElement(AcquisitionMonitoring, {
     monitoring: { state, monitored: true, retry_limit: 1, decisions: [] },
-    enabled: true,
+    enabled: true, acquiring,
     intervene: async () => {},
   }))
 }
@@ -37,6 +37,17 @@ test('状态、重采次数和禁用接受的原因可见', () => {
   assert.match(html, /<button(?=[^>]*disabled)(?=[^>]*value="accept")[^>]*>接受当前帧/)
   assert.match(html, /继续重采/)
   assert.match(html, /安全停机/)
+})
+
+test('旧任务的光谱告警只在查看历史时显示，缺帧与人工接管继续可见', () => {
+  const old = { ...waiting, status: 'alert', awaiting_intervention: false,
+    last_anomalies: ['baseline_low', 'baseline_high', 'baseline_shift', 'peak_shift'],
+    last_summary: '监测异常：定位峰位偏移' }
+  assert.equal(render(old, true), '')
+  assert.match(render(old), /历史光谱告警.*定位峰位偏移/)
+  const gap = { ...old, last_anomalies: ['peak_shift', 'frame_fault'], last_summary: '第 2 帧短收' }
+  assert.match(render(gap, true), /异常告警.*第 2 帧短收/)
+  assert.match(render({ ...waiting, last_anomalies: ['peak_shift'] }, true), /等待人工接管/)
 })
 
 test('常态监测和已接受状态不占据工作台高度，实际告警仍显示', () => {

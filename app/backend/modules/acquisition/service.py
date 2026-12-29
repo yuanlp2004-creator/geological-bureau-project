@@ -19,6 +19,7 @@ from ..devices import (
     CaptureSequence,
     DeviceError,
     DeviceEvent,
+    DeviceProfiles,
     SerialAcqAdapter,
     create_device_adapter,
     monitor_capture,
@@ -33,6 +34,7 @@ from .execution import (
     serial_countdown_finished,
 )
 from .monitoring_repository import (
+    active_attempt_state,
     get_monitoring_state,
     monitoring_config,
     save_monitoring_state,
@@ -130,6 +132,7 @@ class AcquisitionService:
         return [json.loads(row['layout']) for row in rows if row['layout']]
 
     interval_band = staticmethod(CaptureRecords.interval_band)
+    spectral_quality = staticmethod(CaptureRecords.spectral_quality)
 
     def __init__(self, database: Database, *, exit_gate=None, on_frame_saved=None, on_serial_notice=None,
                  ownership=None, handoff=None, on_work_file=None):
@@ -212,11 +215,46 @@ class AcquisitionService:
                     result.append({'task_id': task_id, **diagnostics})
         return result
 
+    @staticmethod
+    def _verify_resume_profile(db, task, profile):
+        """A current profile cannot prove which port an older task used."""
+        if not json.loads(task["excitation_condition_json"] or "{}").get("_capture_profile"):
+            event = json.loads(task["last_event_json"] or "{}")
+            details = event.get("details") or {}
+            if (profile["transport"] == "serial"
+                    or details.get("transport") not in (None, profile["transport"])
+                    or details.get("mirror") not in (None, bool(profile["mirror"]))):
+                raise AcquisitionError("device_profile_unverified",
+                                       "旧任务缺少可核对的设备档案，请检查原始记录并新建摄谱任务", status_code=409)
+        try:
+            DeviceProfiles(db).snapshot_for_start(profile)
+        except DeviceError as exc:
+            raise AcquisitionError(exc.code, exc.message, details=exc.details, status_code=exc.status_code) from exc
+
+    def _start_context(self, task_id, actor):
+        # Check before reserving the instrument or handing off an alignment session.
+        task, _, profile = self.repository._context(task_id)
+        if task["status"] in {"between_repeats", "paused"}:
+            try:
+                with self.database.read() as db:
+                    self._verify_resume_profile(db, task, profile)
+            except AcquisitionError as exc:
+                if task["status"] == "between_repeats" and exc.code == "device_profile_unverified":
+                    # No safe path to another repeat. Preserve completed samples
+                    # and let the operator prepare a separate retest.
+                    self._fail_task(task_id, exc.code, exc.message, actor)
+                raise
+        return task, profile
+
     def _start_adapter(self, task_id: int, task: sqlite3.Row, profile: sqlite3.Row, *,
                        next_repeat=False, continuation=False, band_name=None) -> tuple[AcqSimulatorAdapter | SerialAcqAdapter, Any]:
-        self._hardware.starting(task_id)
+        self._hardware.starting(task_id, profile)
         from .turns import context
         with self.database.read() as db:
+            if next_repeat or continuation:
+                # A saved snapshot describes past measurements. Before reusing
+                # the device, verify it is still enabled with the same settings.
+                self._verify_resume_profile(db, task, profile)
             config, state = context(db, task_id)
             attempt = get_monitoring_state(db, task_id)['attempt']
         turn = json.loads(task['excitation_condition_json'] or '{}').get('capture_turn')
@@ -256,9 +294,7 @@ class AcquisitionService:
                 position = confirm_simulated_turn(adapter, turn['angle_deg'], args['correlation_id'])
                 event = adapter.start_debug(**{**args, 'seed': args['seed'] + turn['turn_index'] * 1009},
                                             turn_slot=turn['turn_index'])
-                with self.database.write() as db:
-                    self.repository._message(db, task_id, 'info', 'acquisition.turn.positioned',
-                                             f"转角 {turn['angle_deg']:g}° 已到位", position)
+                event = replace(event, details={**event.details, "turn_position": position})
             event = _seeded_acquisition_event(event, task=task, phase="burn", frame_index=0, replay=adapter.replay)
         except DeviceError as exc:
             raise AcquisitionError(
@@ -307,6 +343,13 @@ class AcquisitionService:
     def capture_is_active(self) -> bool:
         return self._sequence.current() is not None or bool(self._pending_capture_ids(only_one=True))
 
+    @staticmethod
+    def uses_device_profile(connection: sqlite3.Connection, profile_id: int) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM acquisition_tasks WHERE device_profile_id=? AND discarded_at IS NULL "
+            "AND status NOT IN ('draft', 'stopped', 'failed', 'completed') LIMIT 1", (profile_id,)
+        ).fetchone() is not None
+
     def fail_interrupted_captures(self) -> None:
         for task_id in self._pending_capture_ids():
             self._fail_task(task_id, 'acquisition_interrupted', '本地服务中断，摄谱未完成，已收数据保留')
@@ -318,17 +361,11 @@ class AcquisitionService:
                 raise AcquisitionError('capture_sequence_busy', '当前任务正在执行连续摄谱', status_code=409)
             if _sequence and self._sequence.cancelled(task_id):
                 raise AcquisitionError('capture_sequence_cancelled', '连续摄谱已停止', status_code=409)
-            task, _, profile = self.repository._context(task_id)
+            task, profile = self._start_context(task_id, actor_user_id)
             with self._queue_start(task['queue_item_id']):
-                acquired = False
-                if not _sequence:
-                    _, acquired = self._hardware.reserve(f"{task['task_kind']}-acquisition", profile, task_id, actor_user_id)
-                try:
+                with self._hardware.startup(f"{task['task_kind']}-acquisition", profile, task_id,
+                                            actor_user_id, sequence=_sequence):
                     return self._start(task_id, actor_user_id, turn_index=turn_index, single_turn=single_turn, band_name=band_name)
-                except Exception:
-                    if acquired or _sequence:
-                        self._close_adapter(task_id)
-                    raise
 
     @contextmanager
     def _queue_start(self, item_id):
@@ -364,24 +401,17 @@ class AcquisitionService:
         awaiting_turn = task['status'] == 'paused' and bool(task.get('turns', {}).get('awaiting_turn'))
         return self._hardware.sequence(self._sequence, pending, owner=f"{task['task_kind']}-acquisition",
                                     resume_reserved=awaiting_turn,
-                                    profile=self.repository._context(task_id)[2], actor=actor_user_id,
+                                    profile=self._start_context(task_id, actor_user_id)[1], actor=actor_user_id,
                                     all_members=[item['id'] for item in members] if members else None,
                                     start=lambda i: self.start(i, actor_user_id, turn_index=turn_index, _sequence=True, band_name=band_name),
                                     step=lambda i: self.step(i, actor_user_id, single_repeat=True),
                                     get_task=self.get_task, stop=lambda i: self._stop_control(i, actor_user_id, retry=False),
                                     fail=lambda i, code, message: self._fail_task(i, code, message, actor_user_id))
 
-    def _check_queue_sample(self, task) -> None:
-        if task['queue_item_id'] is None:
-            return
-        with self.database.read() as db:
-            self.repository.require_queue_available(db, task['queue_item_id'], task['id'])
-        item = self.sample_queues.get_item(task['queue_id'], task['queue_item_id'])
-        if item['spectrum_hash']:
-            raise AcquisitionError('queue_item_already_acquired', '队列项已经完成采集，不能重复激发', status_code=409)
-        if ((item['post_name'] or item['pre_name'] or '') != task['sample_name']
-                or item['repeats'] != task['repeat_count']):
-            raise AcquisitionError('queue_selection_changed', '样号或重复次数已变化，请核对待测样品后再摄谱', status_code=409)
+    @staticmethod
+    def queue_name_locked(connection: sqlite3.Connection, item_id: int) -> bool:
+        """A completed capture owns post-naming of its surviving repeats and queue entry."""
+        return AcquisitionRepository.queue_name_locked(connection, item_id)
 
     def _start(self, task_id: int, actor_user_id: int | None = None, *, turn_index: int | None = None,
                single_turn: bool = False, band_name: str | None = None) -> dict[str, Any]:
@@ -404,7 +434,7 @@ class AcquisitionService:
         if (turn_index is not None and (not config or turn_index != expected)) or (single_turn and turn_index is None):
             raise AcquisitionError('sample_turn_out_of_order', '请从当前待采转角开始摄谱', status_code=409)
         if awaiting or status in {'draft', 'between_repeats'}:
-            self._check_queue_sample(task)
+            self.repository.check_queue_sample(task)
         if awaiting:
             try:
                 adapter, _ = self._start_adapter(task_id, task, profile, continuation=True)
@@ -445,7 +475,7 @@ class AcquisitionService:
         except AcquisitionError as exc:
             self._fail_task(task_id, exc.code, exc.message, actor_user_id)
             raise
-        self._progress.start(task, adapter.session_id, event, actor_user_id,
+        self._progress.start(task, adapter.session_id, event, actor_user_id, profile=profile,
                              single_turn=single_turn, band_name=band_name)
         self._run_serial(task_id, adapter, actor_user_id)
         return self.repository._task_dict(task_id)
@@ -540,7 +570,7 @@ class AcquisitionService:
     def _resolve_attempt(self, task, sample, settings, turn_index, actor, *, damaged=False, allow_restart=True):
         task_id = task['id']
         with self.database.read() as db:
-            state = get_monitoring_state(db, task_id)
+            state = active_attempt_state(db, task_id)
             complete = not damaged and attempt_complete(db, task, sample, turn_index, state['attempt'])
         if not complete and not damaged:
             state.update(attempt_anomalies=[*state.get('attempt_anomalies', []), 'frame_fault'],
@@ -556,9 +586,9 @@ class AcquisitionService:
         if action in {AttemptAction.ACCEPT, AttemptAction.WARN}:
             self._settle_serial_turn(task)
             with self.database.write() as db:
-                summary = state['last_summary'] if anomalies or state.get('observation', {}).get('compensated') else (
-                    '标定窗口监测正常，完整采集尝试已确认' if state['status'] == 'normal'
-                    else '当前转角未监测，完整采集尝试已确认')
+                if not anomalies and not state.get('observation', {}).get('compensated'):
+                    state.update(status='normal', last_anomalies=[], last_summary=None, observation={})
+                summary = state['last_summary'] or '采集帧完整，已确认本次摄谱'
                 self._progress.monitor_decision(db, task, turn_index, state, action.value, summary, actor)
                 return self._progress.finish_monitored(db, task, sample, turn_index, state, actor)
 
@@ -577,8 +607,6 @@ class AcquisitionService:
 
         with self.database.write() as db:
             if retry:
-                if state.get('observation', {}).get('correction_offset') is not None:
-                    self._progress.monitor_decision(db, task, turn_index, state, 'correct', '已记录峰位偏移量供诊断', actor)
                 summary = f"{state['last_summary']}。开始第 {state['retry_count'] + 1}/{limit} 次自动重采"
                 self._progress.monitor_decision(db, task, turn_index, state, 'retry', summary, actor)
                 state['last_summary'] = summary
@@ -635,8 +663,11 @@ class AcquisitionService:
             self._progress.tick_countdown(task)
             return self.repository._task_dict(task_id)
         if action is StepAction.START_REPEAT:
-            self._check_queue_sample(task)
-            self._begin_next_repeat(task_id, actor_user_id)
+            task, profile = self._start_context(task_id, actor_user_id)
+            self.repository.check_queue_sample(task)
+            with self._hardware.startup(f"{task['task_kind']}-acquisition", profile, task_id,
+                                        actor_user_id, sequence=False):
+                self._begin_next_repeat(task_id, actor_user_id)
         if action in {StepAction.START_REPEAT, StepAction.WAIT_FOR_REPEAT}:
             return self.repository._task_dict(task_id)
 
@@ -928,6 +959,8 @@ class AcquisitionService:
             state = get_monitoring_state(db, task_id)
             if task['status'] != 'paused' or not state['awaiting_intervention'] or task['discarded_at']:
                 raise AcquisitionError('acquisition_intervention_not_required', '当前任务未等待人工接管', status_code=409)
+            if action != 'stop':
+                self._verify_resume_profile(db, task, profile)
             _, _, turn_index, _, _ = self._monitor_context(db, task)
             sample = self.repository._current_sample(db, task_id, task['current_repeat_index'])
         if action == 'stop':
@@ -1031,7 +1064,7 @@ class AcquisitionService:
             # A normal stop at the boundary remains resumable. Legacy conflicts
             # need a terminal state without touching the winning queue result.
             try:
-                self._check_queue_sample(task)
+                self.repository.check_queue_sample(task)
             except AcquisitionError as exc:
                 self._end_partial_queue(task_id, actor_user_id, exc.message)
             return {**self.repository._task_dict(task_id), 'stop_confirmed': True}
@@ -1163,7 +1196,7 @@ class AcquisitionService:
                 suffix = f"_重测{db.execute('SELECT MAX(id)+1 FROM acquisition_tasks').fetchone()[0]}"
                 name = name[:120 - len(suffix)] + suffix
             if source['task_kind'] == 'sample':
-                self._check_queue_sample(source)
+                self.repository.check_queue_sample(source, db)
                 session_id = source['excitation_condition'].get('sample_session_id')
                 # If the response was lost, reopening the newer attempt is the only safe way to resume.
                 if session_id:
@@ -1188,6 +1221,10 @@ class AcquisitionService:
                 raise AcquisitionError("acquisition_task_discarded", "该摄谱任务已删除", status_code=409)
             if source["status"] not in {"draft", "between_repeats", "completed", "failed", "stopped"}:
                 raise AcquisitionError("acquisition_task_busy", "当前摄谱尚未结束，不能预热", status_code=409)
+            if source["status"] != "draft":
+                with self.database.read() as db:
+                    task, _, profile = self.repository._context(task_id, db)
+                    self._verify_resume_profile(db, task, profile)
             parent_id = source["excitation_condition"].get("preheat_source_task_id", task_id)
             capture_turn = source.get('capture_turn')
             payload = {key: source[key] for key in (

@@ -530,6 +530,7 @@ class CalibrationService:
 
     def publish_calibration(self, calibration_version_id: int, actor_user_id: int | None = None, *, name: str | None = None) -> dict[str, Any]:
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT * FROM dispersion_calibration_versions WHERE id=?", (calibration_version_id,)
             ).fetchone()
@@ -562,10 +563,8 @@ class CalibrationService:
                 version = db.execute('SELECT COALESCE(MAX(version),0)+1 FROM dispersion_calibration_versions WHERE name=?', (base_name,)).fetchone()[0]
                 db.execute('UPDATE dispersion_calibration_versions SET name=?,version=? WHERE id=?', (base_name,version,calibration_version_id))
                 row = db.execute('SELECT * FROM dispersion_calibration_versions WHERE id=?', (calibration_version_id,)).fetchone()
-            name = base_name
             catalog = OpticalCatalog(db)
-            if catalog.has_calibration_name(name):
-                name = f"{base_name} · v{row['version']}"
+            name = catalog.available_calibration_name(base_name, row['version'])
             parent_id = catalog.add_calibration(
                 name, row["ccd_layout_id"], row["coefficients_json"], utc_now(),
                 wavelength_min=row["wavelength_min"], wavelength_max=row["wavelength_max"],

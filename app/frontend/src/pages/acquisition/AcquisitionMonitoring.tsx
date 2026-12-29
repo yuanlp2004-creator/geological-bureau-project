@@ -22,14 +22,18 @@ export function interventionRequest(state: Monitoring['state'], enabled: boolean
   return { action: command.action, reason: reason.trim() }
 }
 
-export function AcquisitionMonitoring({ monitoring, enabled, intervene }: {
+export function AcquisitionMonitoring({ monitoring, acquiring, enabled, intervene }: {
   monitoring: Monitoring
+  acquiring: boolean
   enabled: boolean
   intervene: (decision: AcquisitionIntervention) => Promise<void>
 }) {
   const { state } = monitoring
   const [reason, setReason] = useState('')
-  const statusLabel = statusLabels[state.status]
+  const historicalAlert = state.status === 'alert' && state.last_anomalies.length > 0 &&
+    state.last_anomalies.every(kind => ['baseline_low', 'baseline_high', 'baseline_shift', 'peak_shift'].includes(kind))
+  if (historicalAlert && acquiring && !state.awaiting_intervention) return null
+  const statusLabel = historicalAlert ? '历史光谱告警' : statusLabels[state.status]
   if (!statusLabel && !state.awaiting_intervention) return null
 
   const blocked = state.accept_blocked_reason
@@ -39,7 +43,7 @@ export function AcquisitionMonitoring({ monitoring, enabled, intervene }: {
     const request = interventionRequest(state, enabled, reason, action ?? '')
     if (request) void intervene(request)
   }
-  return <section className="capture-monitoring" aria-label="电弧与峰位监测" data-monitoring-state={state.status}>
+  return <section className="capture-monitoring" aria-label="摄谱状态与处置" data-monitoring-state={state.status}>
     <div className="capture-monitoring-summary">
       <strong role="status">{statusLabel ?? '等待人工接管'}</strong>
       {Boolean(monitoring.retry_limit || state.retry_count) && <span>已重采 {state.retry_count} 次</span>}

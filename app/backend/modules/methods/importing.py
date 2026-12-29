@@ -10,6 +10,7 @@ from ...serialization import stable_json
 from .catalog import OpticalCatalog
 from .errors import MethodDomainError
 from .legacy_values import restore_imported_exposure
+from .values import method_name_key
 
 if TYPE_CHECKING:
     from .service import MethodService
@@ -31,6 +32,7 @@ class MethodImport:
         self._catalog = OpticalCatalog(connection)
         self._suffix = f" · 旧版 {fingerprint[:6]}"
         self._now = now
+        self._names = {method_name_key(row[0]) for row in connection.execute("SELECT name FROM methods")}
 
     def _target_name(self, desired: str, exists: str) -> str:
         return desired + self._suffix if self._db.execute(exists, (desired,)).fetchone() else desired
@@ -46,7 +48,11 @@ class MethodImport:
     def publish(
         self, desired: str, description: str, payload: dict[str, Any], actor_user_id: int
     ) -> ImportedMethod:
-        name = self._target_name(desired, "SELECT 1 FROM methods WHERE name=? COLLATE NOCASE")
+        name = desired
+        copy_index = 1
+        while method_name_key(name) in self._names:
+            name = desired + self._suffix + (f"-{copy_index}" if copy_index > 1 else "")
+            copy_index += 1
         restore_imported_exposure(payload)
         canonical, errors = self._methods._validate_payload(payload, self._db)
         if errors:
@@ -63,4 +69,5 @@ class MethodImport:
             "created_at, created_by) VALUES (?, 1, 'published', ?, '[]', ?, ?)",
             (method_id, stable_json(canonical), self._now, actor_user_id),
         )
+        self._names.add(method_name_key(name))
         return ImportedMethod(method_id, name, canonical)

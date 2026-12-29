@@ -1,1 +1,5 @@
 -r backend/requirements.txt
+
+# Test-only PDF inspection and Starlette TestClient transport.
+PyMuPDF>=1.26,<2
+httpx2>=2,<3

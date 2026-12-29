@@ -27,6 +27,16 @@ enum ExitState {
     Authorized,
 }
 
+impl ExitState {
+    fn begin(&mut self) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        *self = Self::Checking;
+        true
+    }
+}
+
 #[derive(Clone, serde::Serialize)]
 struct RuntimeConfig {
     api_base: String,
@@ -350,26 +360,26 @@ fn prepare_device_exit(config: &RuntimeConfig) -> Result<(), String> {
     stop_response(&response)
 }
 
-fn request_safe_exit(app: &tauri::AppHandle) {
-    {
-        let state = app.state::<Mutex<ExitState>>();
-        let mut state = state.lock().unwrap();
-        if !matches!(*state, ExitState::Idle) {
-            return;
+fn finish_desktop_exit(state: &Mutex<ExitState>, config: Option<&RuntimeConfig>, exit: impl FnOnce()) {
+    // A failed stop request is diagnostic on window close. Installation requires confirmation.
+    if let Some(config) = config {
+        if let Err(error) = prepare_device_exit(config) {
+            eprintln!("GeoSpectrum device cleanup: {error}");
         }
-        *state = ExitState::Checking;
+    }
+    *state.lock().unwrap() = ExitState::Authorized;
+    exit();
+}
+
+fn request_safe_exit(app: &tauri::AppHandle) {
+    if !app.state::<Mutex<ExitState>>().lock().unwrap().begin() {
+        return;
     }
     let handle = app.clone();
     let config = app.state::<SidecarState>().0.lock().unwrap().exit_config();
     std::thread::spawn(move || {
-        if let Some(config) = config {
-            if let Err(error) = prepare_device_exit(&config) {
-                eprintln!("GeoSpectrum device cleanup: {error}");
-            }
-        }
         let state = handle.state::<Mutex<ExitState>>();
-        *state.lock().unwrap() = ExitState::Authorized;
-        handle.exit(0);
+        finish_desktop_exit(&state, config.as_ref(), || handle.exit(0));
     });
 }
 
@@ -439,8 +449,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_development_api_base, read_sample_file, stop_response, validate_export,
-                write_export_file, MAX_EXPORT_BYTES};
+    use super::{finish_desktop_exit, parse_development_api_base, read_sample_file, stop_response,
+                validate_export, write_export_file, ExitState, RuntimeConfig, MAX_EXPORT_BYTES};
+    use std::sync::Mutex;
     use uuid::Uuid;
 
     #[test]
@@ -456,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn native_exit_requires_an_explicit_successful_device_stop_response() {
+    fn stop_response_requires_an_explicit_successful_confirmation() {
         assert!(stop_response("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"safe_to_exit\":true,\"errors\":[]}").is_ok());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":false,\"errors\":[\"stop_unconfirmed\"]}").is_err());
         assert_eq!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":false,\"errors\":[{\"code\":\"serial_stop_unconfirmed\",\"message\":\"未收到完整回传\"}]}"),
@@ -469,6 +480,51 @@ mod tests {
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":\"true\"}").is_err());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":true,\"errors\":[{}]}").is_err());
         assert!(stop_response("HTTP/1.1 200 OK\r\n\r\n{\"safe_to_exit\":false,\"safe_to_exit\":true}").is_err());
+    }
+
+    #[test]
+    fn window_close_waits_for_cleanup_then_exits_even_when_stop_is_unconfirmed() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for body in [r#"{"safe_to_exit":true}"#, r#"{"safe_to_exit":false}"#, "partial"] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let config = RuntimeConfig {
+                api_base: format!("http://{}", listener.local_addr().unwrap()),
+                process_key: "test-key".into(),
+            };
+            let state = Mutex::new(ExitState::Idle);
+            assert!(state.lock().unwrap().begin());
+            let mut exited = false;
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let headers: Vec<_> = BufReader::new(&stream).lines()
+                        .map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+                    assert_eq!(headers[0], "POST /api/v1/devices/prepare-exit HTTP/1.1");
+                    assert!(headers.iter().any(|line| line == "X-GeoSpectrum-Process-Key: test-key"));
+                    assert!(matches!(*state.lock().unwrap(), ExitState::Checking));
+                    assert!(!state.lock().unwrap().begin());
+                    write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}").unwrap();
+                });
+                finish_desktop_exit(&state, Some(&config), || {
+                    assert!(matches!(*state.lock().unwrap(), ExitState::Authorized));
+                    exited = true;
+                });
+            });
+            assert!(exited);
+            assert!(!state.lock().unwrap().begin());
+        }
+    }
+
+    #[test]
+    fn window_close_also_exits_without_a_paired_server() {
+        let state = Mutex::new(ExitState::Idle);
+        assert!(state.lock().unwrap().begin());
+        let mut exited = false;
+        finish_desktop_exit(&state, None, || exited = true);
+        assert!(exited);
+        assert!(matches!(*state.lock().unwrap(), ExitState::Authorized));
     }
 
     #[test]

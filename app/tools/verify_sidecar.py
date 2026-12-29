@@ -156,22 +156,17 @@ def main() -> int:
             if not health:
                 raise RuntimeError("sidecar health endpoint did not become ready")
 
-            username = f"sidecar-{uuid.uuid4().hex[:12]}"
-            password = f"Acceptance-{uuid.uuid4().hex}"
-            request_json(
-                port,
-                process_key,
-                "POST",
-                "/api/v1/auth/bootstrap",
-                payload={"username": username, "password": password},
-            )
+            if not request_json(port, process_key, "GET", "/api/v1/auth/status")["bootstrapped"]:
+                raise RuntimeError("desktop administrator was not provisioned")
             login = request_json(
                 port,
                 process_key,
                 "POST",
                 "/api/v1/auth/login",
-                payload={"username": username, "password": password},
+                payload={"username": "spectrum", "password": "spectrum"},
             )
+            if login["user"]["roles"] != ["system_administrator"]:
+                raise RuntimeError("desktop administrator has unexpected roles")
             token = login["access_token"]
             profiles = request_json(port, process_key, "GET", "/api/v1/devices/profiles", token=token)
             if not profiles:

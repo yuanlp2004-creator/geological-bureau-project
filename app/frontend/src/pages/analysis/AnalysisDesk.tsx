@@ -17,6 +17,7 @@ import { SpectrumPointDetails } from '../../components/SpectrumPointDetails'
 import { formatSpectrumTime } from '../../components/dateFormat'
 import { ViewerDialog } from '../spectra/ViewerDialog'
 import { AnalysisSampleNamesDialog } from './AnalysisSampleNamesDialog'
+import { SpectralNoticeList } from './AnalysisSpectralNotices'
 import { AnalysisExposureControls, useAnalysisExposure } from './AnalysisExposure'
 import { useFixedSpectrumView } from '../../components/useFixedSpectrumView'
 import { spectralLineMenuGroups } from '../../components/spectrumMenu'
@@ -271,6 +272,7 @@ export function AnalysisDesk(p: Props) {
   const isConfirmed = (row: CalibrationPreview['positions'][number]) =>
     row.confirmation_required && confirmed[row.line_id] === row.measured_point
   const calibrationIssue = calibration?.positions.find(row => row.issue && !isConfirmed(row))
+  const calibrationNotices = needsCalibration && !linesKey ? calibration?.spectral_notices : undefined
   const confirmable = Boolean(needsCalibration && p.canExecute && referenceKey && scope === 'all'
     && calibration?.positions.every(row => row.found && !row.offset_points && (!row.issue || row.confirmation_required)))
   const confirmPosition = (row: CalibrationPreview['positions'][number]) => {
@@ -547,7 +549,11 @@ export function AnalysisDesk(p: Props) {
       <span className="legacy-toolbar-separator" />
       <SpectroscopyToolButton icon="close" label={run && ['running', 'paused'].includes(run.status) ? '停止测量并关闭' : '关闭样品分析'} disabled={!p.switchingRun && (!run || (p.busy && !running))} onClick={p.onClose} />
     </div>
-    {measurementStatus && <div className="analysis-measurement-status" role="status">{measurementStatus}</div>}
+    {measurementStatus && <div className="analysis-measurement-status" role="status">
+      {measurementStatus}
+      {Boolean(calibrationNotices?.length) && <button type="button" className="calibration-notice-link"
+        onClick={() => setDialog('calibration')}>查看光谱提示（{calibrationNotices?.length}）</button>}
+    </div>}
     <div className={`legacy-view-body analysis-desk-body${p.railCollapsed ? ' left-hidden' : ''}`}>
       {!p.railCollapsed && <aside className="legacy-view-rail analysis-sample-rail">
         <header><h2>{source?.storage_mode === 'full_interval' ? '全时样品' : '均值样品'}</h2>{management.button}<button aria-label="隐藏样品列表" onClick={p.onHideRail}>×</button></header>
@@ -605,6 +611,9 @@ export function AnalysisDesk(p: Props) {
           onClose={() => setDialog(null)} />)}
     {dialog === 'calibration' && calibration && <ViewerDialog width={observation.count > 0 ? 940 : 870} title={scope === 'reference' ? '校参考线' : '校正谱线'} onClose={() => setDialog(null)}>
       {calibrating && <p role="status">正在处理谱线位置…</p>}
+      {calibrationNotices && <div className="calculation-spectral-notices">
+        <SpectralNoticeList notices={calibrationNotices} />
+      </div>}
       <div className="viewer-dialog-fields">
         <label>位置来源<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="measured">本次实测位置</option><option value="stored">还原原方法保存位置</option><option value="theoretical">复位理论位置</option></select></label>
         {needsCalibration && scope === 'all' && <label>测量点位核对<select value={reviewSample} onChange={event => setReviewSample(Number(event.target.value))}>

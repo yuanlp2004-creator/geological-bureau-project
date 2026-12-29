@@ -18,6 +18,7 @@ type CommonProps = Omit<
   step?: number | string
   stepWithArrows?: boolean
   commitOnChange?: boolean
+  retainInvalidText?: boolean
 }
 
 type RequiredNumericInputProps = CommonProps & {
@@ -59,6 +60,7 @@ export function NumericInput(props: NumericInputProps) {
     step,
     stepWithArrows,
     commitOnChange = true,
+    retainInvalidText = false,
     required = true,
     className,
     onBlur,
@@ -168,7 +170,7 @@ export function NumericInput(props: NumericInputProps) {
         }}
         onChange={(event) => {
           const nextText = event.target.value
-          if (!PARTIAL_NUMBER.test(nextText.trim())) return
+          if (!retainInvalidText && !PARTIAL_NUMBER.test(nextText.trim())) return
           setText(nextText)
           const result = applyValidity(nextText, false)
           if (commitOnChange && !result.message && result.value !== null) (onValueChange as (next: number) => void)(result.value)

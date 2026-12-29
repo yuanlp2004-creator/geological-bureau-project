@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 from typing import Any
 from ...db import Database
 from .geometry import MethodGeometry
 from .repository import MethodRepository
-from .values import valid_unit
+from .values import checked_number, finite_number, valid_unit
 
 
 class MethodValidator:
@@ -41,18 +40,7 @@ class MethodValidator:
             *,
             integer: bool = False,
         ) -> float | None:
-            value = conditions.get(field)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-                add(field, "number_required", "必须是有限数字")
-                return None
-            numeric = float(value)
-            if integer and not numeric.is_integer():
-                add(field, "integer_required", "必须是整数")
-            if minimum is not None and numeric < minimum:
-                add(field, "below_minimum", f"不能小于 {minimum:g}")
-            if maximum is not None and numeric > maximum:
-                add(field, "above_maximum", f"不能大于 {maximum:g}")
-            return numeric
+            return checked_number(errors, field, conditions.get(field), minimum, maximum, integer=integer)
 
         layout_reference = conditions.get("ccd_layout_id", "default")
         layout = self.repository._layout(db, layout_reference)
@@ -154,15 +142,15 @@ class MethodValidator:
                 if not isinstance(exposure, dict):
                     add(prefix, "angle_exposure_invalid", "转角曝光配置必须是对象")
                     continue
-                angle = exposure.get("angle_deg")
-                if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not math.isfinite(float(angle)):
+                angle = finite_number(exposure.get("angle_deg"))
+                if angle is None:
                     add(f"{prefix}.angle_deg", "angle_invalid", "转角必须是有限数字")
-                elif not 0 <= float(angle) <= 360:
+                elif not 0 <= angle <= 360:
                     add(f"{prefix}.angle_deg", "angle_out_of_range", "转角必须在 0–360° 范围内")
-                elif float(angle) in seen_angles:
+                elif angle in seen_angles:
                     add(f"{prefix}.angle_deg", "angle_duplicate", "同一转角只能配置一次")
                 else:
-                    seen_angles.add(float(angle))
+                    seen_angles.add(angle)
                 if len(exposures) > 1:
                     ccds = exposure.get('ccd_indices')
                     label = f'第 {index + 1} 个转角'

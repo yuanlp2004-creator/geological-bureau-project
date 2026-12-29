@@ -425,7 +425,6 @@ export function MethodsPage({
                   <div className="method-parameters-grid">
                     <MethodGeometry
                       token={token}
-                      autoReferenceOffset={allowAutoRequests}
                       hasIssue={hasIssue}
                       currentLayout={currentLayout}
                       changeCalibration={changeCalibration}

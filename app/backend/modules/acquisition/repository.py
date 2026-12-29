@@ -40,11 +40,32 @@ _ANALYSIS_SAMPLE_SELECT = """
     LEFT JOIN acquisition_sample_list l ON l.sample_id=s.id
 """
 
+# A direct ID must pass the same checks as the picker. Retain the reason so a
+# stale selection can report a more useful error than "sample not found".
+_ANALYSIS_INPUTS = f"""
+    SELECT *, CASE
+        WHEN discarded OR discarded_at IS NOT NULL THEN 'discarded'
+        WHEN preheat THEN 'preheat'
+        WHEN single_of_multiple THEN 'incomplete_turn'
+        WHEN task_kind != 'sample' THEN 'conversion_required'
+        WHEN NOT completed_and_finalized THEN 'not_finalized'
+        WHEN method_version_id IS NULL THEN 'missing_method'
+    END AS analysis_blocker
+    FROM ({_ANALYSIS_SAMPLE_SELECT})
+"""
+
 
 class AcquisitionRepository:
     def __init__(self, database: Database):
         self.database = database
-        self.sample_queues = SampleQueueService(database)
+        self.sample_queues = SampleQueueService(database, name_locked=self.queue_name_locked)
+
+    @staticmethod
+    def queue_name_locked(connection: sqlite3.Connection, item_id: int) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM acquisition_tasks WHERE queue_item_id=? AND discarded_at IS NULL "
+            "AND status NOT IN ('draft', 'stopped', 'failed') LIMIT 1", (item_id,)
+        ).fetchone() is not None
 
     @staticmethod
     def require_queue_available(db, queue_item_id: int | None, task_id: int | None = None) -> None:
@@ -60,6 +81,20 @@ class AcquisitionRepository:
                 f"该样号正在任务 #{pending['id']}「{pending['name']}」中摄谱，请打开原任务续测，或结束原任务后重测。",
                 details={'task_id': pending['id']}, status_code=409)
 
+    def check_queue_sample(self, task, db: sqlite3.Connection | None = None) -> None:
+        if task['queue_item_id'] is None:
+            return
+        if db is None:
+            with self.database.read() as connection:
+                return self.check_queue_sample(task, connection)
+        self.require_queue_available(db, task['queue_item_id'], task['id'])
+        item = self.sample_queues.get_item(task['queue_id'], task['queue_item_id'], connection=db)
+        if item['spectrum_hash']:
+            raise AcquisitionError('queue_item_already_acquired', '队列项已经完成采集，不能重复激发', status_code=409)
+        if ((item['post_name'] or item['pre_name'] or '') != task['sample_name']
+                or item['repeats'] != task['repeat_count']):
+            raise AcquisitionError('queue_selection_changed', '样号或重复次数已变化，请核对待测样品后再摄谱', status_code=409)
+
     @staticmethod
     def _profile_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         result = dict(row)
@@ -70,7 +105,7 @@ class AcquisitionRepository:
 
     def _context(
         self, task_id: int, db: sqlite3.Connection | None = None
-    ) -> tuple[sqlite3.Row, sqlite3.Row, sqlite3.Row]:
+    ) -> tuple[sqlite3.Row, sqlite3.Row, sqlite3.Row | dict]:
         if db is None:
             with self.database.read() as connection:
                 return self._context(task_id, connection)
@@ -80,7 +115,7 @@ class AcquisitionRepository:
                 "acquisition_task_not_found", "采集任务不存在", details={"task_id": task_id}, status_code=404
             )
         layout = OpticalCatalog(db).layout(task["ccd_layout_id"])
-        profile = DeviceProfiles(db).by_id(task["device_profile_id"])
+        profile = DeviceProfiles(db).for_task(task["device_profile_id"], json.loads(task["excitation_condition_json"] or "{}"))
         if layout is None or profile is None:
             raise AcquisitionError(
                 "acquisition_configuration_missing", "采集任务引用的设备或 CCD 布局不存在", status_code=409
@@ -134,6 +169,7 @@ class AcquisitionRepository:
                 else ([] if field == "ccd_indices_json" else (None if field == "last_event_json" else {}))
             )
         result["status"] = str(result["status"])
+        captured = result["excitation_condition"].pop("_capture_profile", None) is not None
         if capture_turn := result['excitation_condition'].get('capture_turn'):
             result['capture_turn'] = capture_turn
             result['capture_turns'] = self.capture_turn_members(db, capture_turn)
@@ -173,14 +209,7 @@ class AcquisitionRepository:
                 task['burn_frames_captured'] + task['dark_frames_captured']) / max(1, task['burn_frame_count'] + task['dark_frame_count'])
             result['progress'] = round(min(100, 100 * (task['completed_repeats'] * count + partial)
                 / max(1, task['repeat_count'] * count)), 2)
-        result["profile"] = {
-            "id": profile["id"],
-            "name": profile["name"],
-            "transport": profile["transport"],
-            "mirror": bool(profile["mirror"]),
-            "screen_width_mm": profile["screen_width_mm"],
-            "screen_resolution_px": profile["screen_resolution_px"],
-        }
+        result["profile"] = DeviceProfiles.task_summary(profile, result, captured=captured, include_mirror=True)
         samples = [
             self._sample_dict(row, db)
             for row in db.execute(
@@ -281,9 +310,8 @@ class AcquisitionRepository:
                            sample_kind, repeat_index, result_sha256 AS input_sha256,
                            task_id AS acquisition_task_id, task_name AS acquisition_task_name,
                            method_version_id, method_id, method_version
-                    FROM ({_ANALYSIS_SAMPLE_SELECT})
-                    WHERE completed_and_finalized AND NOT preheat AND NOT discarded AND NOT COALESCE(single_of_multiple, 0)
-                          AND method_version_id IS NOT NULL
+                    FROM ({_ANALYSIS_INPUTS})
+                    WHERE analysis_blocker IS NULL
                     ORDER BY completed_at, id"""
             )
         ]
@@ -293,7 +321,7 @@ class AcquisitionRepository:
     @staticmethod
     def analysis_sample_inputs(db: sqlite3.Connection, sample_ids: list[int]) -> dict[int, dict[str, Any]]:
         placeholders = ",".join("?" for _ in sample_ids)
-        rows = db.execute(f"SELECT * FROM ({_ANALYSIS_SAMPLE_SELECT}) WHERE id IN ({placeholders})", sample_ids)
+        rows = db.execute(f"SELECT * FROM ({_ANALYSIS_INPUTS}) WHERE id IN ({placeholders})", sample_ids)
         return {row["id"]: dict(row) for row in rows}
 
     def options(self) -> dict[str, Any]:

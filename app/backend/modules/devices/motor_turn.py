@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sqlite3
 import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -67,23 +68,22 @@ def requires_motor(database: Database, profile, *, multiple: bool) -> bool:
     return profile["transport"] == "serial" and (multiple or motor_binding(database, profile["id"]) is not None)
 
 
-def save_motor_binding(database: Database, profile: dict, binding: MotorBinding | None, actor: int) -> None:
+def save_motor_binding(db: sqlite3.Connection, profile: dict, binding: MotorBinding | None, actor: int) -> None:
     if binding is not None:
         _validate_ports(profile, binding)
         if any(angle.evidence and angle.evidence.ccd_index not in profile["ccd_indices"] for angle in binding.angles):
             raise DeviceError("motor_evidence_ccd_mismatch", "定位依据的 CCD 不在当前设备档案中", status_code=409)
     key = f"devices.motor_binding.{profile['id']}"
     now = utc_now()
-    with database.write() as db:
-        if binding is None:
-            db.execute("DELETE FROM app_metadata WHERE key=?", (key,))
-        else:
-            db.execute("INSERT INTO app_metadata(key,value,updated_at) VALUES(?,?,?) "
-                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                       (key, binding.model_dump_json(), now))
-        db.execute("INSERT INTO audit_events(actor_user_id,action,target_type,target_id,details_json,created_at) "
-                   "VALUES (?,'device.profile.update','device_profile',?,?,?)",
-                   (actor, profile['id'], json.dumps({"motor_binding": binding.model_dump() if binding else None}), now))
+    if binding is None:
+        db.execute("DELETE FROM app_metadata WHERE key=?", (key,))
+    else:
+        db.execute("INSERT INTO app_metadata(key,value,updated_at) VALUES(?,?,?) "
+                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                   (key, binding.model_dump_json(), now))
+    db.execute("INSERT INTO audit_events(actor_user_id,action,target_type,target_id,details_json,created_at) "
+               "VALUES (?,'device.profile.update','device_profile',?,?,?)",
+               (actor, profile['id'], json.dumps({"motor_binding": binding.model_dump() if binding else None}), now))
 
 
 def _validate_ports(profile, binding: MotorBinding) -> None:

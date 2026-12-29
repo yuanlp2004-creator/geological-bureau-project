@@ -57,6 +57,7 @@ class MethodOffsetResponse(OpenResponse):
     wavelength_delta_nm: JsonNumber
     point_delta: int
     ccd_index: int
+    reference_point_index: int | None = None
 
 
 class MethodDeletionResponse(OpenResponse):

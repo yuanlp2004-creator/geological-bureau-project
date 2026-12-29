@@ -64,12 +64,12 @@ class DispersionRepository:
                 "dispersion_task_not_found", "色散采集任务不存在", details={"task_id": task_id}, status_code=404
             )
         layout = OpticalCatalog(db).layout(task["ccd_layout_id"])
-        profile = DeviceProfiles(db).by_id(task["device_profile_id"])
+        condition = json.loads(task['condition_json'] or '{}')
+        profile = DeviceProfiles(db).for_task(task["device_profile_id"], condition)
         if layout is None or profile is None:
             raise DispersionError(
                 "dispersion_configuration_missing", "采集任务引用的布局或设备档案不存在", status_code=409
             )
-        condition = json.loads(task['condition_json'] or '{}')
         if 'reference_coefficients' in condition:
             layout = dict(layout) | {'reference_coefficients': condition['reference_coefficients']}
         return _TaskContext(task, layout, profile)
@@ -155,13 +155,8 @@ class DispersionRepository:
             "point_width_um": context.layout['point_width'],
             "gap_points": json.loads(context.layout['gap_points_json']),
         }
-        task["profile"] = {
-            "id": context.profile["id"],
-            "name": context.profile["name"],
-            "transport": context.profile["transport"],
-            "screen_width_mm": context.profile["screen_width_mm"],
-            "screen_resolution_px": context.profile["screen_resolution_px"],
-        }
+        captured = task["condition"].pop("_capture_profile", None) is not None
+        task["profile"] = DeviceProfiles.task_summary(context.profile, task, captured=captured)
         task["lines"] = [
             self._line_decode(row)
             for row in db.execute(

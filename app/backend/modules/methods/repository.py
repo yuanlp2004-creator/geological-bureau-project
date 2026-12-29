@@ -13,6 +13,7 @@ from ...db import Database
 from .errors import MethodDomainError
 from .geometry import MethodGeometry
 from .catalog import OpticalCatalog
+from .values import method_name_key
 
 ArchivedCalibrations = Callable[[sqlite3.Connection], set[int]]
 
@@ -103,13 +104,9 @@ class MethodRepository:
 
     @staticmethod
     def _duplicate_name(db: sqlite3.Connection, name: str, exclude_id: int | None = None) -> bool:
-        if exclude_id is None:
-            row = db.execute("SELECT 1 FROM methods WHERE name=? COLLATE NOCASE", (name,)).fetchone()
-        else:
-            row = db.execute(
-                "SELECT 1 FROM methods WHERE name=? COLLATE NOCASE AND id<>?", (name, exclude_id)
-            ).fetchone()
-        return row is not None
+        key = method_name_key(name)
+        return any(mid != exclude_id and method_name_key(saved) == key
+                   for mid, saved in db.execute("SELECT id, name FROM methods"))
 
     def list(self, *, include_deleted: bool = False) -> list[dict[str, Any]]:
         with self.database.read() as db:

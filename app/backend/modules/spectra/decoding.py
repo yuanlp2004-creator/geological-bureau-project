@@ -7,7 +7,7 @@ import hashlib
 import struct
 from typing import Any
 
-from ..result_matrix import ResultMatrixError, decode_result_line
+from ..result_matrix import ResultMatrixError, decode_result_line, matrix_metadata, verified_matrix
 from ..wavelength import ccd_left_step, wavelength_or_none as _wave
 from .values import SpectrumViewerError, _finite, _json
 
@@ -188,9 +188,10 @@ def decode_raw(
 
 
 def decode_result_matrix(row: Any, *, line: int) -> dict[str, Any]:
-    payload = _json(row["payload_json"], {})
     try:
-        decoded_line = decode_result_line(payload, row["matrix_blob"] or b"", line=line)
+        payload = matrix_metadata(row)
+        matrix = verified_matrix(row, payload, fmt=row["format"], line=line)
+        decoded_line = decode_result_line(payload, matrix, line=line)
     except ResultMatrixError as exc:
         status = 422 if exc.code == "spectrum_line_invalid" else 500
         raise SpectrumViewerError(exc.code, str(exc), status_code=status, details=exc.details) from exc

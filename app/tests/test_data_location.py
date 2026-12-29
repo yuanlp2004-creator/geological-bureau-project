@@ -1,13 +1,17 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend import data_location, work_storage
 from backend.config import AppConfig
+from backend.db import Database
 from backend.main import create_app
 from backend.upgrade import UpgradeError
 
@@ -26,6 +30,105 @@ def profile(tmp_path):
     with TestClient(create_app(config)) as client:
         assert client.post("/api/v1/auth/bootstrap", json=ADMIN).status_code == 201
     return config
+
+
+@pytest.mark.parametrize("prior_pending", [False, True])
+def test_schedule_commit_failure_restores_previous_selection(profile, tmp_path, monkeypatch, prior_pending):
+    db = Database(profile.database_path)
+    previous = tmp_path / "previous"
+    proposed = tmp_path / "proposed"
+    if prior_pending:
+        data_location.schedule(db, str(previous), 1)
+    before = data_location.location(db)
+    connect = db.connect
+
+    def deny_commit():
+        connection = connect()
+        connection.set_authorizer(
+            lambda action, name, *_: sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_TRANSACTION and name == "COMMIT" else sqlite3.SQLITE_OK
+        )
+        return connection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "connect", deny_commit)
+        with pytest.raises(RuntimeError, match="设置失败"):
+            data_location.schedule(db, str(proposed), 1)
+    assert data_location.location(db) == before
+    with db.write() as connection:
+        assert connection.execute("SELECT count(*) FROM audit_events WHERE action='settings.update'").fetchone()[0] == int(prior_pending)
+        # SQLite may reuse the rolled-back event ID for an unrelated change.
+        connection.execute("INSERT INTO audit_events(action,target_type,details_json,created_at) "
+                           "VALUES ('settings.update','settings','{}','later')")
+    expected = previous if prior_pending else profile.data_dir
+    assert data_location.startup_directory(profile.data_dir) == expected
+    assert not proposed.exists()
+
+
+def test_schedule_after_commit_error_reports_the_committed_cancellation(profile, tmp_path, monkeypatch):
+    db = Database(profile.database_path)
+    target = tmp_path / "other"
+    data_location.schedule(db, str(target), 1)
+    write = db.write
+
+    @contextmanager
+    def fail_after_commit():
+        with write() as connection:
+            yield connection
+        raise sqlite3.OperationalError("after commit")
+
+    monkeypatch.setattr(db, "write", fail_after_commit)
+    assert data_location.schedule(db, str(profile.data_dir), 1) == {"current": str(profile.data_dir)}
+    assert data_location.startup_directory(profile.data_dir) == profile.data_dir
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_existing_pending_file_must_match_the_latest_committed_setting(profile, tmp_path, committed):
+    db = Database(profile.database_path)
+    target = tmp_path / "legacy-request"
+    state = {"current": str(profile.data_dir), "pending": str(target)}
+    if committed:
+        details = {"changed_groups": ["data_location"], "before": {"current": state["current"]}, "after": state}
+        with db.write() as connection:
+            connection.execute("INSERT INTO audit_events(action,target_type,details_json,created_at) "
+                               "VALUES ('settings.update','settings',?,'prior')", (json.dumps(details),))
+    data_location._write(profile.data_dir, state)
+    assert data_location.startup_directory(profile.data_dir) == (target if committed else profile.data_dir)
+    if not committed:
+        assert not target.exists()
+        assert "未确认" in data_location.location(db)["error"]
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_schedule_process_exit_uses_only_committed_change(profile, tmp_path, committed):
+    target = tmp_path / "new"
+    child = """
+from backend import data_location
+from backend.db import Database
+import os, sys
+from pathlib import Path
+
+write = data_location._write
+def interrupt(root, state):
+    write(root, state)
+    os._exit(72)
+if sys.argv[3] == 'False':
+    data_location._write = interrupt
+data_location.schedule(Database(Path(sys.argv[1])), sys.argv[2], 1)
+os._exit(72)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child, str(profile.database_path), str(target), str(committed)],
+        cwd=Path(__file__).resolve().parents[1], timeout=30,
+        env={**os.environ, **{key: str(tmp_path) for key in ("TEMP", "TMP", "TMPDIR", "SPECTRUM_DATA_DIR")}},
+    )
+    assert result.returncode == 72
+    selected = data_location.startup_directory(profile.data_dir)
+    assert selected == (target if committed else profile.data_dir)
+    assert target.exists() == committed
+    with closing(sqlite3.connect(selected / profile.database_path.name)) as db:
+        assert db.execute("SELECT count(*) FROM audit_events WHERE action='settings.update'").fetchone()[0] == int(committed)
 
 
 def test_restart_includes_late_wal_records_and_retains_original(profile, tmp_path):

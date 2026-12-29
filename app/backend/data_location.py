@@ -6,7 +6,8 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from contextlib import closing
+import uuid
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 from .db import Database, utc_now
@@ -17,7 +18,7 @@ _STATE = "data-location.json"
 _DATABASE = "geospectrum.sqlite3"
 
 
-def _read(root: Path) -> dict:
+def _read(root: Path, db: sqlite3.Connection | None = None) -> dict:
     try:
         raw = (root / _STATE).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -25,7 +26,41 @@ def _read(root: Path) -> dict:
     state = json.loads(raw)
     if not isinstance(state, dict) or not isinstance(state.get("current"), str) or not Path(state["current"]).is_absolute():
         raise ValueError("数据目录配置损坏，请检查原启动目录")
-    return state
+    # A pre-commit file contains only the prior effective state and a reference.
+    # Legacy files have no reference. A rolled-back row ID can be reused, so
+    # require the unique change ID too before accepting a pending move or cancel.
+    change = state.pop("scheduled_change", None)
+    if change is None and not state.get("pending"):
+        return state
+    source = Path(state["current"]) / _DATABASE
+    if not source.is_file() or source.stat().st_size == 0:
+        raise UpgradeError(f"找不到已选数据库，请检查数据盘：{source.parent}")
+    with (nullcontext(db) if db is not None else closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True))) as reader:
+        if change is None:
+            # Older builds wrote pending directly before COMMIT. Honor it only
+            # when the last committed directory setting agrees with the file.
+            for (raw,) in reader.execute("SELECT details_json FROM audit_events WHERE action='settings.update' "
+                                         "AND target_type='settings' ORDER BY id DESC"):
+                details = json.loads(raw)
+                if details.get("changed_groups") == ["data_location"]:
+                    if details.get("after") == state:
+                        return state
+                    break
+            return {"current": state["current"], "error": "上次保存位置未确认，已保留原数据目录，请重新选择。"}
+        if (not isinstance(change, dict) or type(change.get("audit_id")) is not int
+                or not isinstance(change.get("id"), str) or not isinstance(change.get("before"), dict)
+                or change["before"].get("current") != state["current"]):
+            raise ValueError("数据目录切换记录损坏，请检查原启动目录")
+        before = change["before"]
+        row = reader.execute(
+            "SELECT details_json FROM audit_events WHERE id=? AND action='settings.update' AND target_type='settings'",
+            (change["audit_id"],),
+        ).fetchone()
+    if row:
+        details = json.loads(row[0])
+        if details.get("change_id") == change["id"] and details.get("before") == before:
+            return details["after"]
+    return before
 
 
 def _write(root: Path, state: dict) -> None:
@@ -107,15 +142,29 @@ def schedule(database: Database, directory: str, actor: int) -> dict:
         if any(path.is_relative_to(current / WORK_FOLDER) for path in files):
             state["work_folder_required"] = True
         state["pending"] = str(target)
-    with database.write() as db:
-        before = location(database)
-        if before == state:
-            return state
-        details = {"changed_groups": ["data_location"], "before": before, "after": state}
-        db.execute("INSERT INTO audit_events(actor_user_id, action, target_type, target_id, details_json, created_at) "
-                   "VALUES (?, 'settings.update', 'settings', NULL, ?, ?)",
-                   (actor, json.dumps(details, ensure_ascii=False), utc_now()))
-        _write(root, state)
+    change_id = uuid.uuid4().hex
+    prepared = False
+    try:
+        with database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            before = _read(root, db)
+            if Path(before["current"]) != current:
+                raise ValueError("当前数据目录已变化，请重新启动软件")
+            if before == state:
+                return state
+            details = {"changed_groups": ["data_location"], "before": before, "after": state, "change_id": change_id}
+            event = db.execute("INSERT INTO audit_events(actor_user_id, action, target_type, target_id, details_json, created_at) "
+                               "VALUES (?, 'settings.update', 'settings', NULL, ?, ?)",
+                               (actor, json.dumps(details, ensure_ascii=False), utc_now()))
+            change = {"audit_id": event.lastrowid, "id": change_id, "before": before}
+            _write(root, {"current": str(current), "scheduled_change": change})
+            prepared = True
+    except (OSError, RuntimeError, sqlite3.Error) as exc:
+        if prepared and _read(root) == state:
+            return state  # The transaction committed before the error was reported.
+        if isinstance(exc, sqlite3.Error):
+            raise RuntimeError("保存数据目录设置失败") from exc
+        raise
     return state
 
 
@@ -124,7 +173,7 @@ def _migrate(root: Path, current: Path, target: Path) -> None:
     source = current / _DATABASE
     with closing(sqlite3.connect(source.as_uri() + "?mode=rw", uri=True)) as guard:
         guard.execute("BEGIN IMMEDIATE")
-        state = _read(root)
+        state = _read(root, guard)
         if state["current"] != str(current) or state.get("pending") != str(target):
             raise UpgradeError("保存位置已更改，请重新启动软件")
         previous, files = _work_plan(guard, current, target)

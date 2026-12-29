@@ -43,6 +43,34 @@
     font-weight: 500;
   }
 
+  .reference-wave {
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+    align-content: start;
+  }
+
+  .reference-wave > :is(span, .numeric-input-error) {
+    grid-column: 1 / -1;
+  }
+
+  .reference-point {
+    grid-area: 2 / 2;
+    font-size: 14px;
+    color: color-mix(in srgb, var(--ui-accent) 65%, var(--ui-text));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .reference-wave:has(input:invalid) .reference-point {
+    visibility: hidden;
+  }
+
+  .method-geometry:has(.reference-wave input:invalid) .reference-offset-control output {
+    span { display: none; }
+    &::after { content: '—'; }
+  }
+
   .method-interval-mode {
     gap: 7px;
     font-size: 13px;

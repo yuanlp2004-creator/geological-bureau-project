@@ -125,6 +125,52 @@ function currentBackend(generation?: string | null) {
   return backend
 }
 
+export function outcomeUnknown() {
+  return new ApiError('未能确认操作结果，请刷新查看当前状态后再决定是否重试', 0, 'request_outcome_unknown')
+}
+
+// A response may arrive one header or one NDJSON record at a time. Keep the
+// original deadline and caller signal until consumption, cancellation or EOF.
+function trackedBody(response: Response, signal: AbortSignal, readOnly: boolean, cleanup: () => void): Response {
+  const reader = response.body!.getReader()
+  let closed = false
+  let abort: () => void
+  const finish = () => {
+    closed = true
+    signal.removeEventListener('abort', abort)
+    cleanup()
+  }
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      abort = () => {
+        finish()
+        controller.error(readOnly ? signal.reason : outcomeUnknown())
+        void reader.cancel(signal.reason).catch(() => {})
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (closed) return
+        if (!done) return controller.enqueue(value)
+        finish()
+        controller.close()
+      } catch (error) {
+        if (closed) return
+        finish()
+        controller.error(readOnly ? error : outcomeUnknown())
+      }
+    },
+    cancel(reason) {
+      finish()
+      return reader.cancel(reason)
+    }
+  })
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+}
+
 async function sendRequest(path: string, init?: TransportInit, waitForStartup = false): Promise<Response> {
   const runtime = await desktopRuntime()
   const state = currentBackend(runtime?.generation)
@@ -157,6 +203,11 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
   init?.signal?.addEventListener('abort', abort, { once: true })
   if (init?.signal?.aborted) abort()
   const timeout = window.setTimeout(() => controller.abort(new DOMException('请求超时', 'TimeoutError')), timeoutMs)
+  const cleanup = () => {
+    window.clearTimeout(timeout)
+    init?.signal?.removeEventListener('abort', abort)
+  }
+  let trackingBody = false
   try {
     for (;;) {
       controller.signal.throwIfAborted()
@@ -166,21 +217,26 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
         if (localBackend) state.ready = true
         break
       } catch (error) {
+        if (!readOnly) throw outcomeUnknown()
         if (controller.signal.aborted) throw controller.signal.reason
-        if (!readOnly)
-          throw new ApiError('未能确认操作结果，请刷新查看当前状态后再决定是否重试', 0, 'request_outcome_unknown')
         if (!waitForStartup || state.ready) throw error
         await waitForRetry(controller.signal, 100)
       }
     }
-  } catch (error) {
-    if (!readOnly && controller.signal.reason?.name === 'TimeoutError') {
-      throw new ApiError('操作等待超时，结果尚未确认，请刷新查看当前状态', 0, 'request_outcome_unknown')
+    // Chromium can expose an empty stream on 204. Fetch forbids constructing
+    // a new Response with a stream for any bodyless status.
+    const noBody = init?.method?.toUpperCase() === 'HEAD' || [204, 205, 304].includes(response.status)
+    if (response.body && !noBody) {
+      if (waitForStartup && response.ok) {
+        // The shared health probe uses only the HTTP status.
+        void response.body.cancel().catch(() => {})
+      } else {
+        response = trackedBody(response, controller.signal, readOnly, cleanup)
+        trackingBody = true
+      }
     }
-    throw error
   } finally {
-    window.clearTimeout(timeout)
-    init?.signal?.removeEventListener('abort', abort)
+    if (!trackingBody) cleanup()
   }
   if (!response.ok) {
     const body = await response.text()
@@ -208,6 +264,13 @@ async function sendRequest(path: string, init?: TransportInit, waitForStartup = 
 
 export async function request<T>(path: string, init?: TransportInit): Promise<T> {
   const response = await requestRaw(path, init)
-  if (response.status === 204) return undefined as T
-  return response.json() as Promise<T>
+  if (response.status === 204 || response.status === 205 || init?.method?.toUpperCase() === 'HEAD') {
+    return undefined as T
+  }
+  try {
+    return await response.json() as T
+  } catch (error) {
+    if (!['GET', 'HEAD'].includes((init?.method ?? 'GET').toUpperCase())) throw outcomeUnknown()
+    throw error
+  }
 }

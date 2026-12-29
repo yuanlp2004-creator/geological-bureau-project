@@ -83,7 +83,8 @@ def _serve(args, data_dir, process_key, recovery):
     from backend.config import AppConfig
     from backend.runtime import Runtime
 
-    runtime = Runtime(AppConfig(data_dir=data_dir, startup_dir=startup_dir),
+    runtime = Runtime(AppConfig(data_dir=data_dir, startup_dir=startup_dir,
+                                provision_desktop_admin=args.host == "127.0.0.1"),
                       process_key=process_key, sidecar_recovery=recovery)
     application = main_module.create_app(runtime=runtime)
     server_class = DesktopServer if recovery is not None else uvicorn.Server

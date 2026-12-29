@@ -101,7 +101,9 @@
    - 人工确认停机：`POST /api/v1/devices/disconnect?confirmed_connection_test_id=...`。
    - 对中交接释放重试：`POST /api/v1/devices/disconnect?retry_alignment_release_id=...`。
 6. **调试对中与转角切换**：`DeviceService.switch_debug_angle()` 在切换期间持有 `_turn_cancel` 事件并清空 `_angle`/`_settled_at`；`step_debug()` 会丢弃转角到位前开始曝光的旧帧，防止画面把旧角光谱误标成新角。真实设备通过 `MotorTurn` 读取 `database.path.parent / "motor-api.key"` 凭据，禁止 HTTP 重定向与代理，先 `preflight()` 再 `/move`、轮询 `/operations/{id}`，到位后 `/refresh` 二次校验位置与速度。
-7. **桌面退出与更新门控**：`POST /api/v1/devices/prepare-update` 与 `prepare-exit` 为隐藏内部端点（仅配对的桌面进程可调用），确认无连接、无转角动作、无未确认停机后才允许退出或升级。
+7. **桌面退出与安装更新**使用两个仅允许配对桌面进程调用的内部端点。
+   - 普通关窗调用 `POST /api/v1/devices/prepare-exit`，后端执行 `runtime.shutdown()` 并返回结果。请求失败或停机未确认时，桌面程序把错误写入标准错误流，仍继续退出。窗口关闭不能证明仪器已停。
+   - 应用内安装调用 `POST /api/v1/devices/prepare-update`，还需要版本一致、`maintenance.write` 权限和更新预留成功。设备仍连接、正在转角、停机待处理或收尾失败时，后端撤销预留，桌面程序中止安装。详见[桌面退出流程](21_Tauri与发布链.md#普通关窗与后端清理)。
 
 ## 5. 关键约束与避坑点
 

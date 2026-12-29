@@ -147,6 +147,7 @@ class AnalysisInputs:
                 details={"line_id": line.get("id"), "wavelength_nm": line.get("wavelength_nm")},
             )
         ccd_index, expected_float = (location['ccd_index'], location['point_index']) if location else detected[:2]
+        method_position = expected_float
         saved_point = self._saved_point(saved_positions, line.get('source_line_id', line['id']), ccd_index, location)
         calibration = json.loads(run['measurement_calibration_json'] or '{}')
         alignment = calibration.get('positions', {})
@@ -246,6 +247,16 @@ class AnalysisInputs:
         measured_line = {**line, "internal_standard_mode": "none"} if missing else line
         candidate = calculate_candidate(measured_line, lines, sample_position, line_position, ccd_index, expected_float, values,
             offsets, prior_results, run["calculation_profile"], forced_position, fixed_position=fixed)
+        if line['line_type'] in {'baseline', 'positioning'}:
+            # Inspect the selected exposure against the method, independent of F5/F6,
+            # previously saved points and any manual choice in this checkpoint.
+            observation = AcquisitionService.spectral_quality(
+                db, sample['acquisition_sample_id'], values=values, ccd_index=ccd_index, line_type=line['line_type'],
+                expected_position=method_position, scan_width_points=line.get('scan_width_points'),
+                interval=interval, turn_index=location['turn_index'] if location else None,
+            )
+            if observation:
+                candidate['spectral_quality'] = observation
         candidate['intermediates']['position_source'] = (
             'manual_review' if forced_position is not None else 'calibration' if checked
             else 'saved_capture' if saved_point is not None else 'automatic')
@@ -309,7 +320,8 @@ class AnalysisInputs:
         by_id = AcquisitionService.analysis_sample_inputs(db, sample_ids)
         if len(by_id) != len(sample_ids):
             raise AnalysisError("analysis_sample_not_found", "一个或多个采集样品不存在", status_code=404)
-        if any(row["discarded"] for row in by_id.values()):
+        blockers = {row["analysis_blocker"] for row in by_id.values()} - {None}
+        if "discarded" in blockers:
             raise AnalysisError("analysis_sample_discarded", "已删除的异常样品不能用于新分析", status_code=409)
         # 数据库 IN 查询不保证顺序，必须按用户选择恢复样品顺序，再锁定同一已发布方法版本。
         ordered = [by_id[value] for value in sample_ids]
@@ -318,10 +330,12 @@ class AnalysisInputs:
                 {key: row[key] for key in ('sample_name', 'number_group', 'number_position')} for row in ordered]:
             raise AnalysisError('analysis_capture_number_changed', '摄谱样号或重复分组已变化，请重新选择谱图并核对样号',
                                 status_code=409)
-        if any(row["preheat"] for row in ordered):
+        if "preheat" in blockers:
             raise AnalysisError("analysis_sample_preheat", "预热记录仅供观察，请选择正式摄谱样品", status_code=409)
-        if any(row["single_of_multiple"] for row in ordered):
+        if "incomplete_turn" in blockers:
             raise AnalysisError("analysis_sample_turn_incomplete", "单角记录仅供观察，请选择包含全部转角的样品摄谱记录")
+        if "conversion_required" in blockers:
+            raise AnalysisError("analysis_sample_conversion_required", "请先选择蒸发记录的帧区间并转为样品，再进行分析")
         names = payload.get('sample_names')
         numbering = payload.get("sample_numbering")
         if numbering is not None and names is not None:
@@ -335,12 +349,14 @@ class AnalysisInputs:
                 if row['task_id'] in grouped_names and grouped_names[row['task_id']] != name:
                     raise AnalysisError('analysis_repeat_names_mismatch', '同一样品的重复记录必须使用相同编号', status_code=422)
                 grouped_names[row['task_id']] = name
-        if any(not row["completed_and_finalized"] for row in ordered):
+        if "not_finalized" in blockers:
             raise AnalysisError("analysis_sample_not_finalized", "只能分析已完成且已固化的采集样品")
+        if blockers:
+            raise AnalysisError("analysis_method_mismatch", "所选样品未引用有效方法版本")
         method_version_ids = {row["method_version_id"] for row in ordered}
         selected_version_id = payload.get("method_version_id")
         if selected_version_id is None:
-            if len(method_version_ids) != 1 or None in method_version_ids:
+            if len(method_version_ids) != 1:
                 raise AnalysisError("analysis_method_mismatch", "所选样品未引用同一方法版本")
             selected_version_id = next(iter(method_version_ids))
         if any(int(row["method_version_id"] or 0) != int(selected_version_id) for row in ordered):

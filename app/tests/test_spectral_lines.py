@@ -398,6 +398,29 @@ def test_cycle_and_maximum_count_have_stable_codes(line_client) -> None:
         assert "line_limit_exceeded" in {item["code"] for item in count_errors}
 
 
+def test_numeric_validation_keeps_condition_and_spectral_line_error_paths(line_client):
+    from backend.modules.methods import DEFAULT_CONDITIONS
+    from backend.modules.spectral_lines import canonical_lines, validate_spectral_lines
+
+    _, runtime, _ = line_client
+    service = runtime.methods_service()
+    conditions = {**DEFAULT_CONDITIONS, "rsd_threshold": 10**500, "dark_frame_count": 2.5}
+    lines = canonical_lines([_line(255.0, id="Fe")], DEFAULT_CONDITIONS)
+    analysis_index = next(i for i, item in enumerate(lines) if item["line_type"] == "analysis")
+    line = lines[analysis_index]
+    line.update(priority=True, lower_peak=601, wavelength_nm=10**500)
+    line["standard_points"][0]["value"] = 10**500
+    with runtime.database.read() as db:
+        issues = service.validate_conditions(conditions, db)
+        issues += validate_spectral_lines(service, db, conditions, lines)
+    codes = {(item["field"], item["code"]) for item in issues}
+    assert {("rsd_threshold", "number_required"), ("dark_frame_count", "integer_required"),
+            (f"lines.{analysis_index}.priority", "number_required"),
+            (f"lines.{analysis_index}.lower_peak", "above_maximum"),
+            (f"lines.{analysis_index}.wavelength_nm", "number_required"),
+            (f"lines.{analysis_index}.standard_points.0.value", "standard_value_invalid")} <= codes
+
+
 def test_spectral_line_permissions_follow_method_roles(line_client) -> None:
     client, _, admin_headers = line_client
     method_id = _method(client, admin_headers)["id"]

@@ -1,8 +1,9 @@
-/** reports requests and models; moved without changing payloads or responses. */
-import { request, requestRaw } from './client'
+import { request, requestRaw, type DeclaredFields } from './client'
+import type * as Contract from './coreResponses.generated'
 import type { AnalysisValueRange } from './analysis'
 import type { PrinterOption } from './methods'
-export type LegacyReportSource = { id: number; sample_names: string[]; source_sha256: string; measure_time: string }
+
+export type LegacyReportSource = DeclaredFields<Contract.ReportSourceResponse>
 
 export type ReportTemplate = {
   id: number
@@ -13,68 +14,15 @@ export type ReportTemplate = {
   enabled: boolean
 }
 
-export type ReportRow = AnalysisValueRange & {
-  report_number: string
-  sample_name: string
-  sample_display_name?: string
-  sample_number_history?: { id: number; sample_name_original: string; capture_name?: string }[]
-  element: string
-  wavelength_nm: number
-  calculated_value: number
-  display_value?: string
-  unit: string
-  curve_snapshot_id: number
-  calculation_profile: string
-  qc_status: string
-  analysis_run_id: number
-  line_id: string
-  merge_snapshot_id: number
-}
+export type ReportRow =
+  | DeclaredFields<Contract.LegacyDatReportRow>
+  | (DeclaredFields<Contract.AnalysisReportRow> & AnalysisValueRange)
 
-export type ReportSummary = {
-  id: number
-  report_number: string
-  version: number
-  template_id: number
-  template_key?: string
-  template_name?: string
-  template_version?: number
-  source_run_ids: number[]
-  first_legacy_result_id?: number | null
-  filter: Record<string, unknown>
-  arrangement: 'standard' | 'exchange'
-  model_sha256: string
-  status: string
-  created_at: string
-  updated_at: string
+export type ReportSummary = DeclaredFields<Contract.ReportSummaryResponse>
+export type Report = Omit<DeclaredFields<Contract.ReportResponse>, 'model'> & {
+  model: Omit<DeclaredFields<Contract.ReportModelResponse>, 'rows'> & { rows: ReportRow[] }
 }
-
-export type Report = ReportSummary & {
-  model: {
-    source_kind?: 'legacy_dat'
-    provenance_note?: string
-    legacy_sources?: Array<{ id: number; source_sha256: string; matrix_sha256: string }>
-    columns: string[]
-    rows: ReportRow[]
-    runs: Array<Record<string, unknown>>
-    arrangement: string
-    filters: Record<string, unknown>
-  }
-}
-
-export type ReportExport = {
-  filename?: string
-  content_base64?: string
-  id: string
-  report_id: number
-  format: string
-  status: string
-  path: string | null
-  content_sha256: string
-  byte_length: number
-  page_count: number
-  media_type: string
-}
+export type ReportExport = DeclaredFields<Contract.ReportExportResponse>
 
 export const reportsApi = {
   legacyReportSources: (token: string) => request<LegacyReportSource[]>('/api/v1/reports/legacy-sources', { headers: { Authorization: `Bearer ${token}` } }),
@@ -98,6 +46,8 @@ export const reportsApi = {
     token: string,
     payload: {
       analysis_run_ids: number[]
+      legacy_result_ids?: number[]
+      legacy_unit?: string
       template_key: string
       report_number?: string
       arrangement: 'standard' | 'exchange'

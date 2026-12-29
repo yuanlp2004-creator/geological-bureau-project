@@ -69,6 +69,36 @@ def test_capture_commits_samples_before_publishing_and_opens_the_same_ids(tmp_pa
         assert client.post("/api/v1/analyses/runs", json={"acquisition_sample_ids": ids}).status_code == 201
 
 
+def test_retry_excludes_only_discarded_capture_and_keeps_the_other_file(tmp_path):
+    database, method = seed_capture(tmp_path, multiple=False)
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    with TestClient(create_app(runtime=runtime)) as client:
+        assert client.post("/api/v1/auth/bootstrap", json=ADMIN).is_success
+        login(client)
+        default = Path(client.get(DIRECTORY).json()["directory"])
+        default.rmdir()
+        default.write_bytes(b"blocked")
+        acquisition = runtime.acquisition_service()
+        tasks = [acquisition.create_task({"method_id": method, "sample_name": name, "repeat_count": 1})
+                 for name in ("Discard", "Keep")]
+        for task in tasks:
+            assert finish_repeat(acquisition, task["id"])["status"] == "completed"
+        assert client.get(DIRECTORY).json()["failed_count"] == 2
+        assert client.delete(f"/api/v1/acquisitions/tasks/{tasks[0]['id']}").status_code == 204
+        assert client.get(DIRECTORY).json()["failed_count"] == 1
+        default.unlink()
+        for _ in range(2):
+            assert client.post(RETRY).json()["failed_count"] == 0
+        [saved] = default.glob("*.cdt")
+        assert "Keep" in saved.name
+        with database.read() as db:
+            assert db.execute("SELECT count(*) FROM audit_events WHERE action='work_file.failed'").fetchone()[0] == 2
+            assert not db.execute("SELECT 1 FROM app_settings WHERE key GLOB 'work_files.failed.*'").fetchone()
+        # Lack of positive disposal evidence must not erase a pending entry.
+        runtime.work_files.save("sample", 987654, None)
+        assert client.post(RETRY).json()["failed_count"] == 1
+
+
 def test_auto_save_retry_after_restart_and_no_overwrite(tmp_path):
     config = AppConfig(data_dir=tmp_path / "db")
     folder = tmp_path / "工作目录"

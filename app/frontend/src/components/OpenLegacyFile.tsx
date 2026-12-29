@@ -3,7 +3,7 @@ import { CheckCircle2, FolderOpen, X } from 'lucide-react'
 import { combineSamples, type OpenedOutput, type OpenedSamples } from '../api/workFiles'
 export type { OpenedOutput, OpenedSamples } from '../api/workFiles'
 import { systemApi } from '../api/system'
-import { request, requestRaw } from '../api/client'
+import { outcomeUnknown, request, requestRaw } from '../api/client'
 import { readCmtOpen, type CmtPreview, type LegacyOpened } from '../api/cmtOpening'
 
 export type { LegacyOpened } from '../api/cmtOpening'
@@ -150,7 +150,7 @@ function LegacyFileControl({ token, purpose, label = '打开文件', disabled = 
           headers: { Authorization: `Bearer ${token}`, ...(stream && { Accept: purpose === 'spectra' ? 'application/x-ndjson' : 'application/x-ndjson; profile=header' }) },
           body: JSON.stringify({path: selected, purpose})
         })
-        const result: LegacyOpened = stream ? await readCmtOpen(response, data => {
+        const result: LegacyOpened = await readCmtOpen(response, data => {
           if (current !== generation.current) return
           setExpanded(false)
           onCmtPreview?.(data)
@@ -158,7 +158,7 @@ function LegacyFileControl({ token, purpose, label = '打开文件', disabled = 
           if (current !== generation.current) return
           setExpanded(false)
           setProgress(`已读到首条样品 ${name || '谱带 ' + band}，正在校验完整文件…`)
-        }) : await response.json()
+        }, outcomeUnknown)
         if (current !== generation.current) return
         try {
           const end = Math.max(selected.lastIndexOf('/'), selected.lastIndexOf('\\'))

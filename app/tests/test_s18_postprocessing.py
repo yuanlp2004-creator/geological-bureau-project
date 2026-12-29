@@ -329,7 +329,7 @@ def test_export_replace_failure_keeps_existing_file_and_cleans_temporary(tmp_pat
         raise PermissionError("injected replace failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_exports.os, "replace", reject_replace)
+        patch.setattr(file_exports, "_replace_with_backup", reject_replace)
         with pytest.raises(PermissionError, match="injected replace failure"):
             service.export(payload)
     assert target.read_bytes() == b"preserved existing export"
@@ -338,6 +338,39 @@ def test_export_replace_failure_keeps_existing_file_and_cleans_temporary(tmp_pat
         assert list(db.iterdump()) == before
     service.export(payload)
     assert target.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+@pytest.mark.parametrize("kind", ["raw_intensity", "processed_intensity"])
+def test_legacy_intensity_export_uses_physical_ccd_indices(tmp_path, kind):
+    database, service = _fixture(tmp_path)
+    with database.write() as db:
+        db.execute("""UPDATE spectrum_bands SET ccd_indices_json='[0,2]',layout_json='{"ccd_indices":[0,2]}'""")
+        db.execute("UPDATE ccd_layouts SET ccd_indices_json='[0,2]' WHERE id=2")
+    converted = service.convert_edt({
+        "record_ids": ["raw:1"], "start_frame": 1, "end_frame": 3,
+        "target_ccd_layout_id": 2, "target_ccd_indices": [0, 2],
+    })
+    sample = f"sample:{converted['sample_ids'][0]}"
+    result = service.export({"record_ids": ["raw:1", sample], "kind": kind, "format": "csv", "output_directory": str(tmp_path)})
+    with Path(result["path"]).open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames == ["source_id", "source_sha256", "measure_time", "ccd", "frame_index", "point_index", "value"]
+        exported = list(reader)
+    rows = [row for row in exported if row["source_id"] == "raw:1"]
+    linked = [row for row in exported if row["source_id"] == sample]
+    assert len(rows) == len(linked) == (18 if kind == "raw_intensity" else 6)
+    assert [(row["ccd"], row["point_index"], row["value"]) for row in rows] == [
+        (row["ccd"], row["point_index"], row["value"]) for row in linked
+    ]
+    assert {row["ccd"] for row in rows} == {"0", "2"}
+    assert rows[3]["ccd"] == "2" and rows[3]["point_index"] == "0"
+    if kind == "raw_intensity":
+        assert result["report"]["frame_index_base"] == {"raw:1": 1, sample: 0}
+        assert all(int(raw["frame_index"]) == int(new["frame_index"]) + 1 for raw, new in zip(rows, linked))
+        assert rows[3]["frame_index"] == "1" and rows[3]["value"] == "4"
+        assert rows[-1]["frame_index"] == "3" and rows[-1]["value"] == "8"
+    else:
+        assert rows[3]["frame_index"] == "mean" and float(rows[3]["value"]) == 5
 
 
 def test_export_formats_have_stable_columns_and_atomic_same_name(tmp_path: Path) -> None:
@@ -623,6 +656,14 @@ def test_recalculation_uses_one_injected_analysis_and_preserves_failures(tmp_pat
     calls = []
 
     class ControlledAnalysis:
+        def frozen_intensity(self, db, run_id, method_version_id, profile, sources):
+            assert db.in_transaction and run_id == 98765 and method_version_id == version_id
+            assert sources == [f"sample:{sample_id}"]
+            return {
+                "reference": {"intensity_run_id": run_id, "intensity_qc_id": None, "intensity_sha256": "0" * 64},
+                "rows": {sources[0]: {"line_results": [{"line_id": "L1", "excluded": False, "intermediates": {}}]}},
+            }
+
         def curve_evaluators(self, ids, version, profile):
             calls.append("curves")
             return {

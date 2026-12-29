@@ -45,6 +45,25 @@ def test_cubic_residuals_are_available_but_only_method_compatible_fits_can_publi
         assert _evaluate(saved["coefficients"], 254) == pytest.approx(500)
 
 
+def test_publish_with_manually_occupied_version_names_preserves_all_publications(tmp_path):
+    database = Database(tmp_path / "names.sqlite3")
+    database.initialize()
+    service = DispersionService(database)
+    task = service.create_task(dict(name="标定", ccd_indices=[0], lines=[
+        dict(element=f"Fe{i}", wavelength_nm=250+i, ccd_index=0, actual_position=100+i*100)
+        for i in range(6)]))
+    published = []
+    for name in ("A", "A · v2", "A · v2 (2)", "A"):
+        draft = service.fit_calibration(task["id"], {"degree": 2})
+        published.append(service.publish_calibration(draft["id"], name=name))
+    with database.read() as db:
+        names = [db.execute("SELECT name FROM dispersion_calibrations WHERE id=?",
+                            (item["calibration_id"],)).fetchone()[0] for item in published]
+    assert names[:3] == ["A", "A · v2", "A · v2 (2)"]
+    assert len(set(names)) == 4 and published[-1]["version"] == 2
+    assert all(service.publish_calibration(item["id"]) == item for item in published)
+
+
 def test_next_dispersion_band_keeps_turn_reference_and_adjusted_gap(tmp_path):
     database = Database(tmp_path / "next.sqlite3")
     database.initialize()

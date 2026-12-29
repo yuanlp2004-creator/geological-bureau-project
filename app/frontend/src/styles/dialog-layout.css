@@ -1,5 +1,5 @@
 /* Button-opened windows use their own layout, independent of dock/sidebar widths. */
-:root .app-shell dialog:is(.legacy-task-details, .spectrum-observer-dialog, .viewer-operation-dialog,
+:root :is(.app-shell, .auth-entry) dialog:is(.legacy-task-details, .spectrum-observer-dialog, .viewer-operation-dialog,
   .spectroscopy-task-dialog, .device-debug-evidence, .method-open-dialog, .help-image-dialog, .action-confirmation) {
   box-sizing: border-box;
   min-width: 0;
@@ -14,15 +14,15 @@
   line-height: 1.6;
 }
 :root .app-shell dialog:not([open]) { display: none; }
-:root .app-shell dialog:is(.legacy-task-details, .spectrum-observer-dialog, .action-confirmation) {
+:root :is(.app-shell, .auth-entry) dialog:is(.legacy-task-details, .spectrum-observer-dialog, .action-confirmation) {
   width: min(780px, calc(100vw - 32px));
   padding: 20px;
   border: 1px solid var(--line);
   border-radius: 8px;
   box-shadow: 0 14px 48px #0005;
 }
-:root .app-shell dialog::backdrop { background: rgb(6 23 39 / 40%); }
-:root .app-shell dialog > :is(header, .help-image-heading) {
+:root :is(.app-shell, .auth-entry) dialog::backdrop { background: rgb(6 23 39 / 40%); }
+:root :is(.app-shell, .auth-entry) dialog > :is(header, .help-image-heading) {
   position: sticky;
   top: -20px;
   z-index: 2;
@@ -33,8 +33,8 @@
   margin: 0 0 16px;
   background: var(--surface);
 }
-:root .app-shell dialog > header h2 { margin: 0; min-width: 0; font-size: 17px; line-height: 1.5; overflow-wrap: anywhere; }
-:root .app-shell dialog > :is(header, .help-image-heading) > button {
+:root :is(.app-shell, .auth-entry) dialog > header h2 { margin: 0; min-width: 0; font-size: 17px; line-height: 1.5; overflow-wrap: anywhere; }
+:root :is(.app-shell, .auth-entry) dialog > :is(header, .help-image-heading) > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -84,7 +84,7 @@
   border-top: 1px solid var(--line);
 }
 
-:root .app-shell dialog.action-confirmation { width: 420px; }
+:root :is(.app-shell, .auth-entry) dialog.action-confirmation { width: 420px; }
 .action-confirmation > header h2 { display: flex; align-items: center; gap: 9px; }
 .action-confirmation > header h2 svg { flex: none; color: var(--ui-warning); }
 .action-confirmation > p { margin: 0; }

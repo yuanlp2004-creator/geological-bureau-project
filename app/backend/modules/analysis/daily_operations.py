@@ -7,6 +7,7 @@ import struct
 from .candidate import calculate_candidate
 from .algorithms import _search_peak
 from .errors import AnalysisError
+from .measurement_log import spectral_notice
 from .serialization import _sha
 from ..acquisition import AcquisitionService, AcquisitionError
 from ..spectral_lines import MAX_ACTUAL_WAVELENGTH_OFFSET_NM, exposure_interval
@@ -19,7 +20,7 @@ def preview_positions(service, run_id: int, sample_position: int, *, scope: str 
         db.execute('BEGIN')
         run, payload, lines = service.repository._context(db, run_id)
         return _preview(service, db, run, payload, lines, sample_position, scope, measurement_passes, manual_points,
-                        search_points=search_points)
+                        search_points=search_points, review_spectra=run['status'] == 'draft')
 
 
 def _source_key(run, sample_position, scope, positions, passes, search_points):
@@ -31,7 +32,7 @@ def _source_key(run, sample_position, scope, positions, passes, search_points):
 
 
 def _preview(service, db, run, payload, lines, sample_position, scope, measurement_passes=None, manual_points=None,
-             *, search_points=None, confirm_crossings=False):
+             *, search_points=None, confirm_crossings=False, review_spectra=False):
     sample = db.execute('SELECT * FROM analysis_run_samples WHERE run_id=? AND position=?', (run['id'], sample_position)).fetchone()
     if sample is None:
         raise AnalysisError('analysis_sample_not_found', '请选择运行中的样品')
@@ -109,9 +110,25 @@ def _preview(service, db, run, payload, lines, sample_position, scope, measureme
     ready = (saved and all(row.get('offset_points', 0) == 0 for row in positions)) if scope == 'all' else (saved or not positions)
     if manual_points:
         _apply_manual_points(positions, manual_points, manual_bands, run['calculation_profile'] == 'legacy_2_0_2')
-    return {'run_id': run['id'], 'sample_position': sample_position, 'method_version_id': run['method_version_id'],
-            'source_key': source_key, 'positions': positions,
-            'save_allowed': saved, 'measurement_ready': ready}
+    result = {'run_id': run['id'], 'sample_position': sample_position, 'method_version_id': run['method_version_id'],
+              'source_key': source_key, 'positions': positions, 'save_allowed': saved, 'measurement_ready': ready}
+    if review_spectra and align_measurement and not ready:
+        # A failed F5/F6 may keep the operator from starting measurement. Show
+        # the line evidence now, outside both the F9 receipt and the run log.
+        catalog = {line['id']: line for line in lines}
+        for row, _, values, width in measurement_inputs:
+            if row['line_type'] not in {'baseline', 'positioning'}:
+                continue
+            line = catalog[row['line_id']]
+            observation = AcquisitionService.spectral_quality(
+                db, sample['acquisition_sample_id'], values=values, ccd_index=row['ccd_index'],
+                line_type=row['line_type'], expected_position=row['stored_point'], scan_width_points=width,
+                interval=exposure_interval(line, conditions), turn_index=row.get('turn_index'),
+            )
+            if observation:
+                message, _ = spectral_notice(line, observation, row['ccd_index'], row.get('angle_deg'))
+                result.setdefault('spectral_notices', []).append(message)
+    return result
 
 
 def _crossed_line(row, end, positions):

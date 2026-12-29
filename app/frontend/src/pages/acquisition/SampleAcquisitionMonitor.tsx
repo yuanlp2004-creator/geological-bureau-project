@@ -288,7 +288,7 @@ export function SampleAcquisitionMonitor({
       inputToolbar={inputToolbar} sampleInput={sampleInput}
       monitoring={showSaved ? notice && <div className="capture-monitoring" data-monitoring-state="alert"
         role="status" title={notice}>{briefCompensation(notice)}</div> : selected && monitoring &&
-        <AcquisitionMonitoring key={selected.id} monitoring={monitoring} enabled={enabled} intervene={intervene} />}
+        <AcquisitionMonitoring key={selected.id} monitoring={monitoring} acquiring={acquiring} enabled={enabled} intervene={intervene} />}
       topActions={<><SpectroscopyToolButton icon="sample-input" label="录入已摄样品编号"
         disabled={!sampleMode || !recordNumbers.canEdit} onClick={recordNumbers.edit} />
         {captureLines.actions}
@@ -303,7 +303,7 @@ export function SampleAcquisitionMonitor({
         {angle !== undefined && <span>{angle}°{turn?.key_band ? ' · 关键波段' : ''}
           {awaitingTurn ? ` · 等待 ${sampleTurns?.plan[nextTurn]?.angle_deg}° 摄谱` : sampleTurns?.multiple && canStart && readyAngle ? ' · 试样摄谱将连续采集' : ''}</span>}
         {showRepeats && selected && <span>已完成 {selected.completed_repeats}/{selected.repeat_count} 重复</span>}
-        {retries > 0 && <span title="异常时仪器可能自动再次激发">自动重采最多 {retries} 次</span>}
+        {retries > 0 && <span title="仅在采集故障允许重试时自动再次激发。基线和峰位异常不会触发重采。">故障自动重采上限 {retries} 次</span>}
       </>}
       lineBar={captureLines.lineBar}
       recordTitle={selected?.task_kind === 'evaporation' ? '蒸发谱带名' : '样品编号'}

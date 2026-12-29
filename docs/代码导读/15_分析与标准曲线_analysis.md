@@ -53,7 +53,7 @@
 | **旧谱导入** | [`analysis/legacy_import.py`](../../app/backend/modules/analysis/legacy_import.py) | 校验 CDT/CMT 布局、重复组连续性（≤10 次）、帧数与 `S0→S1` 命名，单事务导入并审计 |
 | **即时与预览** | [`analysis/measurement.py`](../../app/backend/modules/analysis/measurement.py) | 摄谱过程中的只读即时强度/浓度计算（仅复用已发布曲线，不写正式分析表） |
 | **即时与预览** | [`analysis/concentration_preview.py`](../../app/backend/modules/analysis/concentration_preview.py) | 单谱记录只读浓度估算（优先已发布曲线，否则回退方法内有效标准点） |
-| **测量日志** | [`analysis/measurement_log.py`](../../app/backend/modules/analysis/measurement_log.py) | 逐样/逐线测量信息记录与 `legacy_2_0_2` 参考线偏移 > 3 点飞样预警 |
+| **测量日志** | [`analysis/measurement_log.py`](../../app/backend/modules/analysis/measurement_log.py) | 样品分析按曝光区间复核基线强度、基线和定位峰位置。校线未就绪时可预览，正式测量后可回看。保留 `legacy_2_0_2` 参考线偏移 > 3 点的飞样复核 |
 | **强度输出** | [`analysis/intensity_output.py`](../../app/backend/modules/analysis/intensity_output.py) | 生成峰值/背景宽表，导出 Excel/PDF/JSON/TXT，并支持保存校正波长草稿 |
 | **报告输入契约** | [`analysis/report_inputs.py`](../../app/backend/modules/analysis/report_inputs.py) | `AnalysisReportReader`：在调用方连接内只读提供已完成运行、最新合并结果及曲线 QC 有效性 |
 | **前端主控** | [`AnalysisPage.tsx`](../../app/frontend/src/pages/analysis/AnalysisPage.tsx) | 统一管理当前运行、视图切换、批次加载、曲线动作、发布/合并与对话框编排 |
@@ -67,7 +67,7 @@
 ## 3. 核心对象与数据表
 
 - **运行与输入锁**：`analysis_runs`（固化 `method_version_id`、`calculation_profile`、`input_snapshot_json`、`input_sha256`、`measurement_calibration_json`、`result_sha256`）和 `analysis_run_samples`（按 `position` 固定样品顺序及单样 `result_matrix_json`）。
-- **逐谱线测量与慢进干预**：`analysis_line_results`（保存峰位、背景、净信号、高斯参数、定量信号与 `intermediates_json`）、`analysis_checkpoints`（`pending`/`accepted`/`discarded`/`cancelled` 及 `deadline_at`）、`analysis_interventions`（记录人工前后位置与理由）、`analysis_messages`（过程日志与飞样预警）。
+- **逐谱线测量与慢进干预**：`analysis_line_results`（保存峰位、背景、净信号、高斯参数、定量信号与 `intermediates_json`）、`analysis_checkpoints`（`pending`/`accepted`/`discarded`/`cancelled` 及 `deadline_at`）、`analysis_interventions`（记录人工前后位置与理由）、`analysis_messages`（过程日志、光谱提示与飞样预警。关闭普通日志仍记录光谱提示，提示不参与定量或校线签名）。
 - **重复质控快照**：`analysis_qc_decisions`（组级 `accept` 或重复级 `exclude`/`restore` 决定）与 `analysis_qc_snapshots`（不可变序列快照，含各组统计、预警与 `publishable` 标记）。
 - **曲线工作区与不可变快照**：
   - `analysis_curve_adjustment_sets`：可演进的工作区状态（拟合模式、坐标、点启用与修正强度）。

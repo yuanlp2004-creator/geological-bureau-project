@@ -64,7 +64,13 @@ class CaptureSequence:
                             try:
                                 result = step(task_id)
                             except self._error as exc:
-                                if exc.code not in {"acquisition_task_busy", "dispersion_task_busy"}:
+                                # Pause may have committed since our previous result.
+                                # The step saw the authoritative state under the task
+                                # lock. Re-read it, including a possible fast resume.
+                                if (exc.code in {"acquisition_task_not_running", "dispersion_task_not_running"}
+                                        and exc.details.get("status") == "paused"):
+                                    result = get_task(task_id)
+                                elif exc.code not in {"acquisition_task_busy", "dispersion_task_busy"}:
                                     raise
                     if self._cancelled(run):
                         for _ in range(100):

@@ -246,6 +246,19 @@ fn save_installer(app: &AppHandle, staged: Staged) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+fn install_after_confirmation(
+    exit: &Mutex<ExitState>,
+    confirmation: Result<(), String>,
+    install: impl FnOnce(),
+) -> Result<(), String> {
+    if let Err(error) = confirmation {
+        *exit.lock().unwrap() = ExitState::Idle;
+        return Err(error);
+    }
+    install();
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn finish_update(
     app: AppHandle,
@@ -267,33 +280,52 @@ pub(crate) async fn finish_update(
         return Err("便携版请保存安装包后手动安装".into());
     }
     let exit = app.state::<Mutex<ExitState>>();
-    {
-        let mut state = exit.lock().unwrap();
-        if !matches!(*state, ExitState::Idle) {
-            return Err("正在退出软件".into());
+    if !exit.lock().unwrap().begin() {
+        return Err("正在退出软件".into());
+    }
+    install_after_confirmation(&exit, prepare_install(&app, &token).await, || {
+        // The Windows updater exits the process directly, bypassing RunEvent::Exit.
+        stop_sidecar(&app);
+        if staged.release.install(staged.bytes).is_err() {
+            app.dialog()
+                .message("安装程序启动失败，将重新打开当前版本。")
+                .title("软件更新")
+                .blocking_show();
+            *exit.lock().unwrap() = ExitState::Authorized;
+            app.restart();
         }
-        *state = ExitState::Checking;
-    }
-    if let Err(error) = prepare_install(&app, &token).await {
-        *exit.lock().unwrap() = ExitState::Idle;
-        return Err(error);
-    }
-    // The Windows updater exits the process directly, bypassing RunEvent::Exit.
-    stop_sidecar(&app);
-    if staged.release.install(staged.bytes).is_err() {
-        app.dialog()
-            .message("安装程序启动失败，将重新打开当前版本。")
-            .title("软件更新")
-            .blocking_show();
-        *exit.lock().unwrap() = ExitState::Authorized;
-        app.restart();
-    }
+    })?;
     Ok(String::new())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_update_check_keeps_the_backend_running_and_permits_retry() {
+        let exit = Mutex::new(ExitState::Idle);
+        for confirmation in [
+            validate_stop_confirmation(r#"{"safe_to_exit":false}"#),
+            validate_stop_confirmation("partial"),
+            Err("timeout".into()),
+        ] {
+            assert!(exit.lock().unwrap().begin());
+            let result = install_after_confirmation(&exit, confirmation.clone(), || {
+                panic!("must not stop the backend or install without confirmation");
+            });
+            assert_eq!(result, confirmation);
+            assert!(matches!(*exit.lock().unwrap(), ExitState::Idle));
+        }
+        assert!(exit.lock().unwrap().begin());
+        let confirmed = validate_stop_confirmation(r#"{"safe_to_exit":true,"errors":[]}"#);
+        let mut installed = false;
+        install_after_confirmation(&exit, confirmed, || {
+            assert!(!exit.lock().unwrap().begin());
+            installed = true;
+        }).unwrap();
+        assert!(installed);
+    }
 
     #[test]
     fn release_urls_require_https_and_review_is_loopback_only() {

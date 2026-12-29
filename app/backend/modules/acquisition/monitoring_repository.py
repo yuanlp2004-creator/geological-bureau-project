@@ -4,6 +4,7 @@ import sqlite3
 from typing import Any
 
 from ...db import utc_now
+from .monitoring import SPECTRAL_FINDINGS
 from .values import _json
 
 
@@ -36,6 +37,23 @@ def get_monitoring_state(db: sqlite3.Connection, task_id: int) -> dict[str, Any]
     merged = default_monitoring_state()
     merged.update(json.loads(row["state_json"] or "{}"))
     return merged
+
+
+def active_attempt_state(db: sqlite3.Connection, task_id: int) -> dict[str, Any]:
+    """Resume older attempts without turning spectral findings into device commands.
+
+    Read-only history and attempts already awaiting an operator keep their evidence.
+    A real short read may be pending alongside an earlier spectral warning.
+    """
+    state = get_monitoring_state(db, task_id)
+    findings = state.get("attempt_anomalies", [])
+    if any(kind in SPECTRAL_FINDINGS for kind in findings):
+        faults = [kind for kind in findings if kind not in SPECTRAL_FINDINGS]
+        state.update(attempt_anomalies=faults, last_anomalies=faults)
+        if not faults:
+            state.update(status="pending", last_summary=None, observation={})
+        state.pop("before_gap", None)
+    return state
 
 
 def save_monitoring_state(db: sqlite3.Connection, task_id: int, state: dict[str, Any]) -> None:

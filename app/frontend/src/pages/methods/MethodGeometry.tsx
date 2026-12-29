@@ -1,20 +1,58 @@
 import { AnalysisUnitSelect } from '../../components/AnalysisUnitSelect'
-import {
-  ChartSpline
-} from 'lucide-react'
+import { ChartSpline } from 'lucide-react'
 import {
   api,
+  ApiError,
   type MethodConditions,
   type MethodOptions
 } from '../../api'
-import { useEffect, useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CcdLayoutOption, DispersionOption } from '../../api/methods'
 import { NumericInput as EmptyableNumberInput } from '../../components/NumericInput'
+import { formatCcdPoint } from './spectralLineDraft'
+
+type ReferencePreview = { reference?: string; offset: string }
+
+function useReferencePreview(token: string, conditions: MethodConditions, hasCalibration: boolean): ReferencePreview | null {
+  const { ccd_layout_id, dispersion_calibration_id, reference_wavelength_nm, actual_reference_wavelength_nm } = conditions
+  const [preview, setPreview] = useState<ReferencePreview | null>(null)
+  useLayoutEffect(() => {
+    setPreview(null)
+    if (!hasCalibration) return
+    let current = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api.referenceOffset(token, {
+          ccd_layout_id, dispersion_calibration_id, reference_wavelength_nm, actual_reference_wavelength_nm
+        })
+        if (!current) return
+        const { ccd_index, reference_point_index: point, point_delta, wavelength_delta_nm } = result
+        setPreview({
+          reference: point == null ? undefined : formatCcdPoint(ccd_index, point),
+          offset: `${wavelength_delta_nm.toFixed(4)} nm (${point_delta} 点)`
+        })
+      } catch (error) {
+        if (!current) return
+        const invalid = error instanceof ApiError && error.code === 'reference_offset_outside_ccd'
+        const position = invalid ? error.details as { ccd_index?: number; reference_point_index?: number } : null
+        setPreview({
+          reference: position?.ccd_index != null && position.reference_point_index != null
+            ? formatCcdPoint(position.ccd_index, position.reference_point_index) : undefined,
+          offset: invalid ? error.message : '偏移计算失败'
+        })
+      }
+    }, 120)
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
+  }, [token, hasCalibration, ccd_layout_id, dispersion_calibration_id, reference_wavelength_nm, actual_reference_wavelength_nm])
+  return hasCalibration ? preview : { offset: '请选择色散曲线' }
+}
 
 // 父页面统一持有草稿、选中项和请求状态。
 type PanelProps = {
   token: string
-  autoReferenceOffset: boolean
   hasIssue: (field: string) => boolean
   currentLayout: CcdLayoutOption | undefined
   changeCalibration: (calibrationId: number) => void
@@ -27,7 +65,6 @@ type PanelProps = {
 
 export function MethodGeometry({
   token,
-  autoReferenceOffset,
   hasIssue,
   currentLayout,
   changeCalibration,
@@ -37,18 +74,19 @@ export function MethodGeometry({
   setCondition,
   conditions,
 }: PanelProps) {
-  const [offset, setOffset] = useState<{ wavelength_delta_nm: number; point_delta: number } | null>(null)
-  const [offsetInput, setOffsetInput] = useState<MethodConditions | null>(null)
-  const calculateOffset = autoReferenceOffset || offsetInput === conditions
+  const hasCalibration = !!currentCalibration?.enabled && currentCalibration.ccd_layout_id === currentLayout?.id
+    && conditions.selected_ccds.length > 0
+  const preview = useReferencePreview(token, conditions, hasCalibration)
   const offsetLabelId = useId()
-  useEffect(() => {
-    let cancelled = false
-    setOffset(null)
-    if (!calculateOffset) return
-    void api.referenceOffset(token, conditions).then((value) => { if (!cancelled) setOffset(value) })
-      .catch(() => { if (!cancelled) setOffset(null) })
-    return () => { cancelled = true }
-  }, [token, conditions, calculateOffset])
+  const pointId = useId()
+  const beforeEdit = useRef(conditions)
+  const changeReference = (wave: number) => {
+    setCondition('reference_wavelength_nm', wave)
+    // 逐字输入会经过其他波长。按 Esc 或在本次编辑中改回原值时，一并恢复原有校线结果。
+    if (wave === beforeEdit.current.reference_wavelength_nm && wave !== conditions.reference_wavelength_nm) {
+      setCondition('actual_reference_wavelength_nm', beforeEdit.current.actual_reference_wavelength_nm)
+    }
+  }
   return (
     <section
       className={`surface method-section method-geometry ${hasIssue('selected_ccds') || hasIssue('reference_wavelength_nm') || hasIssue('actual_reference_wavelength_nm') ? 'has-errors' : ''}`}
@@ -76,23 +114,20 @@ export function MethodGeometry({
             ))}
           </select>
         </label>
-        <label className="field">
+        <label className="field span-2 reference-wave">
           <span>基线波长 (nm)</span>
           <EmptyableNumberInput
+            aria-label="基线波长 (nm)"
+            aria-describedby={pointId}
             step={conditions.calculation_profile === 'legacy_2_0_2' ? 'any' : '0.0001'}
             value={conditions.reference_wavelength_nm}
-            onValueChange={(value) => setCondition('reference_wavelength_nm', value)}
+            onFocus={() => { beforeEdit.current = conditions }}
+            onValueChange={changeReference}
             disabled={!canWrite}
           />
-        </label>
-        <label className="field">
-          <span>实际基线波长 (nm)</span>
-          <EmptyableNumberInput
-            step={conditions.calculation_profile === 'legacy_2_0_2' ? 'any' : '0.0001'}
-            value={conditions.actual_reference_wavelength_nm}
-            onValueChange={(value) => setCondition('actual_reference_wavelength_nm', value)}
-            disabled={!canWrite}
-          />
+          <small className="reference-point" id={pointId} title="（CCD 编号，点位）">
+            {preview?.reference ?? '—'}
+          </small>
         </label>
         <label className="field">
           <span>扫描宽度</span>
@@ -108,11 +143,8 @@ export function MethodGeometry({
           <span id={offsetLabelId}>基线偏移</span>
           <div className="field-with-action reference-offset-control">
             <output aria-labelledby={offsetLabelId}>
-              {offset ? `${offset.wavelength_delta_nm.toFixed(4)} nm (${offset.point_delta} 点)`
-                : calculateOffset ? '波长超出有效 CCD 范围' : '待计算'}
+              <span>{preview?.offset ?? '计算中…'}</span>
             </output>
-            {!calculateOffset && <button type="button" className="secondary-button"
-              onClick={() => setOffsetInput(conditions)}>计算偏移</button>}
             <button type="button" className="secondary-button" disabled={!canWrite}
               onClick={() => setCondition('actual_reference_wavelength_nm', conditions.reference_wavelength_nm)}>偏移清零</button>
           </div>

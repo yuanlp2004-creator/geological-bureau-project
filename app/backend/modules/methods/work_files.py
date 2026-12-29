@@ -14,7 +14,7 @@ from .legacy_values import legacy_payload
 from .lines import MAX_LINE_COUNT
 from .repository import ArchivedCalibrations
 from .service import MethodService
-from .values import NAME_MAX_GB18030_BYTES, validate_method_name
+from .values import NAME_MAX_GB18030_BYTES, method_name_key, validate_method_name
 
 
 _FORMAT = "geospectrum-method-v1"
@@ -57,7 +57,20 @@ def _optical_key(row):
                     for key in row.keys() if key not in {"id", "created_at", "ccd_layout_id"}})
 
 
-def _entry(db, method):
+def _check_names(methods):
+    names = {}
+    for entry in methods:
+        name = entry["name"]
+        key = method_name_key(name)
+        if key in names:
+            raise MethodDomainError(
+                "method_file_name_conflict", f"方法“{names[key]}”与“{name}”重名，请先在原库中改名",
+                status_code=409, details={"names": [names[key], name]},
+            )
+        names[key] = name
+
+
+def _entry(db, method, *, exporting=False):
     catalog = OpticalCatalog(db)
     versions = []
     for row in db.execute("SELECT version,state,payload_json FROM method_versions WHERE method_id=? ORDER BY version",
@@ -69,13 +82,21 @@ def _entry(db, method):
             payload["legacy_migration"].pop("run_id", None)
         keys, layout_id = [], None
         for item, field in _references(payload):
+            reference = item.get(field, "default")
             if field == "ccd_layout_id":
-                layout = catalog.layout(item.get(field, "default"))
+                layout = catalog.layout(reference)
                 layout_id = layout["id"] if layout else None
                 keys.append(_optical_key(layout))
             else:
-                calibration = catalog.calibration(item.get(field, "default"))
+                calibration = catalog.calibration(reference)
                 keys.append(_optical_key(calibration) if calibration and calibration["ccd_layout_id"] == layout_id else None)
+            if exporting and (keys[-1] is None or type(reference) not in (str, int)):
+                label = "CCD 布局" if field == "ccd_layout_id" else "色散校准"
+                raise MethodDomainError(
+                    "method_file_optics", f"方法“{method['name']}”版本 {row['version']} 的{label}“{reference}”缺失或不匹配，无法导出",
+                    status_code=409, details={"method_id": method["id"], "version": row["version"],
+                                              "field": field, "reference": reference},
+                )
         versions.append({"version": row["version"], "state": row["state"], "payload": payload, "optics": keys})
     return {**{key: method[key] for key in ("name", "description", "work_type", "status", "current_version")},
             "versions": versions}
@@ -90,16 +111,19 @@ def export_method_file(database: Database, method_id: int | None, actor: int) ->
         size = 0
         for row in rows:
             try:
-                entry = _entry(db, row)
+                entry = _entry(db, row, exporting=True)
                 if not entry["versions"]:
                     raise ValueError
                 size += len(stable_json(entry).encode("utf-8"))
+            except MethodDomainError:
+                raise
             except (KeyError, TypeError, AttributeError, ValueError, ArithmeticError, RecursionError) as exc:
                 raise MethodDomainError("method_file_source", f"方法“{row['name']}”版本数据无效，无法导出") from exc
             _check_size(size)
             methods.append(entry)
     if not methods:
         raise MethodDomainError("method_not_found", "没有可导出的方法", status_code=404)
+    _check_names(methods)
     scope = "library" if method_id is None else "method"
     archive = {"format": _FORMAT, "scope": scope, "methods": methods}
     try:
@@ -129,9 +153,9 @@ def _read_archive(path: Path):
     if digest != _digest(archive):
         raise MethodDomainError("method_file_checksum", "方法文件内容校验失败，请使用完整的原文件")
     methods = archive["methods"]
-    if (not isinstance(methods, list) or not methods or archive["scope"] == "method" and len(methods) != 1
-            or len({entry["name"].casefold() for entry in methods}) != len(methods)):
+    if not isinstance(methods, list) or not methods or archive["scope"] == "method" and len(methods) != 1:
         raise ValueError
+    _check_names(methods)
     return methods, digest
 
 
@@ -172,7 +196,7 @@ def _names(original, digest):
     raise MethodDomainError("method_file_name_conflict", "无法为重名方法分配副本名称")
 
 
-def _restore(db, service, entry, actor, now):
+def _restore(db, service, entry, actor, now, names):
     name, versions = entry["name"], entry["versions"]
     if (set(entry) != {"name", "description", "work_type", "status", "current_version", "versions"}
             or not isinstance(name, str) or not name or name.strip() != name or not isinstance(entry["description"], str)
@@ -212,9 +236,11 @@ def _restore(db, service, entry, actor, now):
 
     # Reopening an imported archive reuses its unchanged drafts, including a prior conflict copy.
     for candidate in _names(name, digest):
-        row = db.execute("SELECT * FROM methods WHERE name=? COLLATE NOCASE", (candidate,)).fetchone()
-        if not row:
+        if method_name_key(candidate) not in names:
             break
+        row = db.execute("SELECT * FROM methods WHERE name=?", (candidate,)).fetchone()
+        if not row:
+            continue
         if (row["current_version"] is None and row["name"] == candidate
                 and all(row[k] == entry[k] for k in ("status", "description", "work_type"))):
             saved = db.execute("SELECT version,payload_json FROM method_versions WHERE method_id=? ORDER BY version",
@@ -225,6 +251,7 @@ def _restore(db, service, entry, actor, now):
         "INSERT INTO methods(name,description,work_type,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
         (validate_method_name(candidate), entry["description"], entry["work_type"], entry["status"], now, now),
     ).lastrowid
+    names.add(method_name_key(candidate))
     db.executemany(
         "INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at,created_by) "
         "VALUES (?,?,'draft',?,?,?,?)", [(method_id, i, data, errors, now, actor) for i, data, errors in drafts])
@@ -240,7 +267,8 @@ def open_method_file(database: Database, path: Path, actor: int | None, *,
             db.execute("BEGIN IMMEDIATE")
             user = existing_actor_id(db, actor)
             now = utc_now()
-            restored = [_restore(db, service, entry, user, now) for entry in methods]
+            names = {method_name_key(row[0]) for row in db.execute("SELECT name FROM methods")}
+            restored = [_restore(db, service, entry, user, now, names) for entry in methods]
             ids = [method_id for method_id, _ in restored]
             created = sum(new for _, new in restored)
             if len(set(ids)) != len(ids):

@@ -14,6 +14,7 @@ from typing import Any
 from ..errors import DomainError
 from ..db import Database, utc_now
 from .legacy_migration import DAT_HEAD, PDT_HEAD, EXP_SEG_PDT_HEAD, LegacyMigrationService, file_family
+from .result_matrix import ResultMatrixError, matrix_metadata, verified_matrix
 from ..serialization import stable_json as _json
 
 
@@ -31,7 +32,7 @@ class ResultMigrationError(DomainError):
         super().__init__(code, message, details=details, status_code=status_code)
 
 
-def _snapshot(path: Path) -> dict[str, Any]:
+def _read_source(path: Path) -> tuple[dict[str, Any], bytes]:
     try:
         stat = path.stat()
         if file_family(path) == "work":
@@ -50,7 +51,7 @@ def _snapshot(path: Path) -> dict[str, Any]:
         "mtime_ns": stat.st_mtime_ns,
         "mtime_utc": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(timespec="milliseconds"),
         "sha256": hashlib.sha256(raw).hexdigest(),
-    }
+    }, raw
 
 
 class ResultSources:
@@ -68,18 +69,13 @@ class ResultSources:
     @staticmethod
     def verified_pairs(row, payload: dict) -> list[tuple[float, float]]:
         """Validate the committed PDT before either presentation or quantitation."""
-        blob = bytes(row['matrix_blob'] or b'')
-        bands, lines = int(payload['band_count']), int(payload['line_count'])
-        segments = payload.get('exposure_segments') or []
-        if (bands <= 0 or lines <= 0 or len(blob) != bands * lines * 8
-                or len(payload.get('lines') or []) != lines or len(payload.get('sample_rows') or []) != bands
-                or (segments and len(segments) != lines)
-                or hashlib.sha256(blob).hexdigest() != row['matrix_sha256']):
-            raise ResultMigrationError('intensity_pdt_integrity', 'PDT 强度矩阵形状或哈希错误')
-        pairs = list(struct.iter_unpack('<ff', blob))
-        if not all(math.isfinite(value) for pair in pairs for value in pair):
-            raise ResultMigrationError('intensity_pdt_nonfinite', 'PDT 含无效强度值')
-        return pairs
+        try:
+            blob = verified_matrix(row, payload, fmt="pdt")
+        except ResultMatrixError as exc:
+            if exc.code == "result_matrix_nonfinite":
+                raise ResultMigrationError('intensity_pdt_nonfinite', 'PDT 含无效强度值') from exc
+            raise ResultMigrationError('intensity_pdt_integrity', 'PDT 强度矩阵形状或哈希错误') from exc
+        return list(struct.iter_unpack('<ff', blob))
 
     def latest(self, limit: int) -> list[sqlite3.Row]:
         return self._db.execute(f"SELECT * FROM {self.INDEX_SQL} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
@@ -133,13 +129,14 @@ class ResultMigrationService:
             row = connection.execute('SELECT * FROM result_matrices WHERE id=?', (identifier,)).fetchone()
             if row is None or row['format'] != 'dat':
                 raise ResultMigrationError('report_dat_required', '报告来源必须是已导入的 DAT 结果')
-            payload, blob = json.loads(row['payload_json']), bytes(row['matrix_blob'])
-            expected = int(payload['line_count']) * int(payload['band_count']) * 4
-            if len(blob) != expected or hashlib.sha256(blob).hexdigest() != row['matrix_sha256']:
-                raise ResultMigrationError('report_dat_integrity_failed', 'DAT 矩阵形状或 SHA-256 校验失败')
+            try:
+                payload = matrix_metadata(row)
+                blob = verified_matrix(row, payload, fmt="dat")
+            except ResultMatrixError as exc:
+                if exc.code == "result_matrix_nonfinite":
+                    raise ResultMigrationError('report_dat_nonfinite', 'DAT 结果含无效数值') from exc
+                raise ResultMigrationError('report_dat_integrity_failed', 'DAT 矩阵形状或 SHA-256 校验失败') from exc
             values = [pair[0] for pair in struct.iter_unpack('<f', blob)]
-            if not all(math.isfinite(value) for value in values):
-                raise ResultMigrationError('report_dat_nonfinite', 'DAT 结果含无效数值')
             result.append({'id': identifier, 'source_sha256': row['source_sha256'],
                            'matrix_sha256': row['matrix_sha256'], 'payload': payload, 'values': values})
         return result
@@ -151,7 +148,10 @@ class ResultMigrationService:
             row=connection.execute('SELECT * FROM result_matrices WHERE id=?',(identifier,)).fetchone()
             if row is None or row['format']!='pdt':
                 raise ResultMigrationError('intensity_pdt_required','旧强度表只接受已导入 PDT')
-            payload = json.loads(row['payload_json'])
+            try:
+                payload = matrix_metadata(row)
+            except ResultMatrixError as exc:
+                raise ResultMigrationError("intensity_pdt_integrity", "PDT 强度矩阵元数据错误") from exc
             pairs = ResultSources.verified_pairs(row, payload)
             header=['强度编号']
             segments = payload.get('exposure_segments') or []
@@ -187,7 +187,10 @@ class ResultMigrationService:
     def _time(raw_value: float) -> str:
         if not math.isfinite(raw_value):
             raise ResultMigrationError("result_datetime_invalid", "MeasureTime is not finite")
-        value = datetime(1899, 12, 30, tzinfo=timezone.utc) + timedelta(days=raw_value)
+        try:
+            value = datetime(1899, 12, 30, tzinfo=timezone.utc) + timedelta(days=raw_value)
+        except OverflowError as exc:
+            raise ResultMigrationError("result_datetime_invalid", "MeasureTime is out of range") from exc
         return value.isoformat(timespec="milliseconds")
 
     @staticmethod
@@ -345,6 +348,8 @@ class ResultMigrationService:
             if position + metadata_size > len(raw):
                 raise ResultMigrationError("result_file_truncated", "Truncated .pdt line metadata")
             waves = list(struct.unpack_from(f"<{line_count}f", raw, position))
+            if not all(math.isfinite(wave) for wave in waves):
+                raise ResultMigrationError("result_wavelength_invalid", "PDT 谱线波长含无效数值")
             position += line_count * 4
             backs = list(struct.unpack_from(f"<{line_count}h", raw, position))
             position += line_count * 2
@@ -357,6 +362,8 @@ class ResultMigrationService:
                 for index in range(line_count):
                     left, right = struct.unpack_from("<BB", raw, position)
                     position += 2
+                    if left > right:
+                        raise ResultMigrationError("result_exposure_invalid", "PDT 分段曝光起止帧顺序错误")
                     exp_segments.append({"left": left, "right": right})
             matrix_size = line_count * band_count * 8
             expected = position + matrix_size
@@ -494,20 +501,21 @@ class ResultMigrationService:
 
     @staticmethod
     def _source_snapshot(path: Path) -> dict[str, Any]:
-        return _snapshot(path)
+        return _read_source(path)[0]
 
     def stage(self, path_value: str, actor_user_id: int) -> dict[str, Any]:
         path = Path(path_value).expanduser()
         fmt = path.suffix.lower().lstrip(".")
         if fmt not in SUPPORTED_FORMATS:
             raise ResultMigrationError("result_source_extension_invalid", "Only .dat and .pdt files are accepted")
-        source = self._source_snapshot(path)
+        source, raw = _read_source(path)
         fingerprint = source["sha256"]
         with self.database.read() as db:
             existing = db.execute("SELECT * FROM result_migration_runs WHERE fingerprint=?", (fingerprint,)).fetchone()
             if existing is not None and existing["status"] == "committed":
+                if existing["format"] != fmt:
+                    raise ResultMigrationError("result_header_unknown", "文件扩展名与已导入的结果格式不符")
                 return self._run_dict(existing, already_committed=True)
-        raw = path.read_bytes()
         parsed = self._parse(raw, fmt, {**source, "database": self.database})
         if self._source_snapshot(path) != source:
             raise ResultMigrationError("result_source_changed", "Source changed while it was being parsed")
@@ -543,15 +551,21 @@ class ResultMigrationService:
             "already_committed": False,
         }
         now = utc_now()
-        run_id = existing["id"] if existing is not None else str(uuid.uuid4())
         try:
             with self.database.write() as db:
+                # Parsing runs outside the lock. A second reader may have staged or
+                # committed the same content while this request was parsing.
+                db.execute("BEGIN IMMEDIATE")
+                existing = db.execute("SELECT * FROM result_migration_runs WHERE fingerprint=?", (fingerprint,)).fetchone()
+                if existing is not None and existing["status"] == "committed":
+                    return self._run_dict(existing, already_committed=True)
+                run_id = existing["id"] if existing is not None else str(uuid.uuid4())
                 db.execute(
                     (
                         "INSERT INTO result_migration_runs(id, fingerprint, format, status, source_json, "
                         "parser_json, staging_json, report_json, created_by, created_at, updated_at) "
                         "VALUES (?, ?, ?, 'staged', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(fingerprint) DO "
-                        "UPDATE SET id=excluded.id, format=excluded.format, status='staged', "
+                        "UPDATE SET format=excluded.format, status='staged', "
                         "source_json=excluded.source_json, parser_json=excluded.parser_json, "
                         "staging_json=excluded.staging_json, report_json=excluded.report_json, "
                         "error_code=NULL, error_message=NULL, created_by=excluded.created_by, "
@@ -602,6 +616,36 @@ class ResultMigrationService:
                 "result_stage_failed", "Failed to stage result file", details={"reason": str(exc)}
             ) from exc
 
+    @staticmethod
+    def _checked_staging(db: sqlite3.Connection, run: sqlite3.Row, original: dict[str, Any]) -> sqlite3.Row:
+        # S09 has exactly one matrix per file, always at index zero.
+        records = db.execute(
+            "SELECT * FROM result_migration_staging_records WHERE run_id=? ORDER BY record_index", (run["id"],)
+        ).fetchall()
+        try:
+            snapshot = json.loads(run["staging_json"])
+            if len(records) != 1 or records[0]["record_index"] != 0:
+                raise ValueError("unexpected staging record count or index")
+            record = records[0]
+            payload = json.loads(record["payload_json"])
+            if (not isinstance(snapshot, dict) or not isinstance(payload, dict)
+                    or snapshot.get("record_count") != 1 or snapshot.get("records") != [payload]
+                    or payload.get("matrix_sha256") != record["matrix_sha256"]):
+                raise ValueError("staging metadata changed")
+            verified_matrix(record, payload, fmt=run["format"])
+            # The two staged JSON copies could both belong to the wrong file.
+            # Only method resolution depends on the database at staging time.
+            frozen = {key: value for key, value in original["payload"].items()
+                      if key not in {"method_target_id", "method_match_status"}}
+            if (record["matrix_blob"] != original["matrix_blob"]
+                    or any(payload.get(key) != value for key, value in frozen.items())):
+                raise ValueError("staged data differs from the source file")
+            return record
+        except (TypeError, ValueError) as exc:
+            raise ResultMigrationError(
+                "result_staging_invalid", "暂存的结果记录不完整或校验失败，请重新导入", status_code=409
+            ) from exc
+
     def commit(self, run_id: str, actor_user_id: int) -> dict[str, Any]:
         with self.database.read() as db:
             row = db.execute("SELECT * FROM result_migration_runs WHERE id=?", (run_id,)).fetchone()
@@ -611,50 +655,51 @@ class ResultMigrationService:
                 return self._run_dict(row, already_committed=True)
             source = json.loads(row["source_json"])
             fingerprint = row["fingerprint"]
-        current = self._source_snapshot(Path(source["path"]))
-        if current != source:
+        source_path = Path(source["path"])
+        current, raw = _read_source(source_path)
+        if current != source or current["sha256"] != fingerprint:
             raise ResultMigrationError(
                 "result_source_changed_since_stage",
                 "Source changed after staging",
                 details={"before": source, "current": current},
             )
+        original = self._parse(raw, row["format"], source)
         now = utc_now()
         try:
             with self.database.write() as db:
+                db.execute("BEGIN IMMEDIATE")
+                latest = db.execute("SELECT * FROM result_migration_runs WHERE id=?", (run_id,)).fetchone()
+                if latest is not None and latest["status"] == "committed":
+                    return self._run_dict(latest, already_committed=True)
+                if latest is None or any(latest[key] != row[key] for key in (
+                    "fingerprint", "source_json", "format", "staging_json", "updated_at"
+                )):
+                    raise ResultMigrationError("result_stage_changed", "暂存任务已变更，请刷新后重试", status_code=409)
                 if db.execute("SELECT 1 FROM result_matrices WHERE source_sha256=? LIMIT 1", (fingerprint,)).fetchone():
                     raise ResultMigrationError(
                         "result_source_already_imported", "Source SHA-256 is already committed", status_code=409
                     )
-                staging = db.execute(
-                    "SELECT * FROM result_migration_staging_records WHERE run_id=? ORDER BY record_index", (run_id,)
-                ).fetchall()
-                for item in staging:
-                    db.execute(
-                        (
-                            "INSERT INTO result_matrices(import_run_id, source_sha256, record_index, format, "
-                            "payload_json, matrix_blob, matrix_sha256) VALUES (?, ?, ?, ?, ?, ?, ?)"
-                        ),
-                        (
-                            run_id,
-                            fingerprint,
-                            item["record_index"],
-                            row["format"],
-                            item["payload_json"],
-                            item["matrix_blob"],
-                            item["matrix_sha256"],
-                        ),
-                    )
+                if self._source_snapshot(source_path) != source:
+                    raise ResultMigrationError("result_source_changed_since_stage", "等待提交时源文件已变化")
+                item = self._checked_staging(db, latest, original)
+                db.execute(
+                    "INSERT INTO result_matrices(import_run_id, source_sha256, record_index, format, "
+                    "payload_json, matrix_blob, matrix_sha256) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (run_id, fingerprint, item["record_index"], row["format"],
+                     item["payload_json"], item["matrix_blob"], item["matrix_sha256"]),
+                )
                 report = json.loads(row["report_json"])
                 report.update(
                     {
                         "phase": "committed",
                         "checks": {**report["checks"], "atomic_commit": True},
                         "already_committed": False,
-                        "imported": {"result_matrices": len(staging)},
+                        "imported": {"result_matrices": 1},
                     }
                 )
                 db.execute(
-                    "UPDATE result_migration_runs SET status='committed', report_json=?, updated_at=?, committed_at=? WHERE id=?",
+                    "UPDATE result_migration_runs SET status='committed', error_code=NULL, error_message=NULL, "
+                    "report_json=?, updated_at=?, committed_at=? WHERE id=?",
                     (_json(report), now, now, run_id),
                 )
                 db.execute(
@@ -665,29 +710,25 @@ class ResultMigrationService:
                     ),
                     (
                         actor_user_id,
-                        _json({"run_id": run_id, "source_sha256": fingerprint, "record_count": len(staging)}),
+                        _json({"run_id": run_id, "source_sha256": fingerprint, "record_count": 1}),
                         now,
                     ),
                 )
-        except ResultMigrationError as exc:
-            with self.database.write() as db:
-                db.execute(
-                    "UPDATE result_migration_runs SET status='failed', error_code=?, error_message=?, updated_at=? WHERE id=?",
-                    (exc.code, exc.message[:1000], utc_now(), run_id),
-                )
-            raise
         except Exception as exc:
+            # Failure recording is a separate transaction. Never demote a
+            # concurrent success or attach this failure to a newer staging run.
+            error = exc if isinstance(exc, ResultMigrationError) else ResultMigrationError(
+                "result_commit_failed", "Result commit failed and was rolled back", details={"reason": str(exc)}
+            )
             with self.database.write() as db:
                 db.execute(
-                    (
-                        "UPDATE result_migration_runs SET status='failed', "
-                        "error_code='result_commit_failed', error_message=?, updated_at=? WHERE id=?"
-                    ),
-                    (str(exc)[:1000], utc_now(), run_id),
+                    "UPDATE result_migration_runs SET status='failed', error_code=?, error_message=?, updated_at=? "
+                    "WHERE id=? AND status!='committed' AND updated_at=? AND source_json=? AND staging_json=?",
+                    (error.code, str(exc)[:1000], utc_now(), run_id, row["updated_at"], row["source_json"], row["staging_json"]),
                 )
-            raise ResultMigrationError(
-                "result_commit_failed", "Result commit failed and was rolled back", details={"reason": str(exc)}
-            ) from exc
+            if error is exc:
+                raise
+            raise error from exc
         return self.get(run_id)
 
     def get(self, run_id: str, *, already_committed: bool = False) -> dict[str, Any]:

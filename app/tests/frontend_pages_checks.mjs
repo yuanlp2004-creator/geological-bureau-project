@@ -31,18 +31,19 @@ export async function checkPages(page, checks) {
       const button = page.getByRole('menuitem', { name: entry.label }).first()
       if ((await button.getAttribute('aria-disabled')) === 'true') return false
       const taskKind = { 'sample-acquisition': 'sample', 'evaporation-acquisition': 'evaporation' }[entry.page]
-      if (taskKind) {
+      if (taskKind || entry.page === 'dispersion') {
         // The page shell mounts before the first task read takes the switching
         // lock. Wait for actual data and the release before choosing another page.
         const [tasks] = await Promise.all([
           page.waitForResponse(response => {
             const url = new URL(response.url())
+            if (entry.page === 'dispersion') return url.pathname === '/api/v1/dispersion/tasks'
             return url.pathname === '/api/v1/acquisitions/tasks' && url.searchParams.get('task_kind') === taskKind
           }),
           button.click()
         ])
         assert.equal(tasks.status(), 200, entry.key)
-        await page.getByTestId(`${taskKind}-acquisition-page`).waitFor()
+        if (taskKind) await page.getByTestId(`${taskKind}-acquisition-page`).waitFor()
         await page.locator(`[data-testid="spectroscopy-workbench"][data-mode="${entry.page}"][data-switch-locked="false"]`).waitFor()
       } else await button.click()
       await page.keyboard.press('Escape')

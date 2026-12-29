@@ -6,6 +6,8 @@ import pytest
 
 from backend.db import Database, utc_now
 from backend.modules.methods import MethodDomainError, MethodService, OpticalCatalog, open_method_file
+from backend.modules.methods.importing import MethodImport
+from backend.modules.methods.work_files import _digest
 from backend.schemas.methods import MethodCreate
 from tests.test_methods import _create, _publish, method_client
 from tests.test_spectral_lines import _create_line, _line
@@ -13,6 +15,84 @@ from tests.test_spectral_lines import _create_line, _line
 
 EXPORT = "/api/v1/methods/work-file/export"
 OPEN = "/api/v1/settings/open-work-file"
+
+
+def test_unicode_names_are_consistent_in_editor_legacy_import_and_library(method_client, tmp_path):
+    client, runtime, headers = method_client
+    first = _create(client, headers, "αCu")
+    second = _create(client, headers, "铜")
+    service = runtime.methods_service()
+    assert client.post("/api/v1/methods", headers=headers, json={"name": "ΑCU"}).status_code == 409
+    url = f"/api/v1/methods/{second['id']}"
+    assert client.patch(url, headers=headers, json={"name": "ΑCu"}).status_code == 409
+    with pytest.raises(MethodDomainError, match="名称已存在"):
+        service.copy(second["id"], "ΑCu", 1)
+    with runtime.database.write() as db:
+        # Reproduce a library saved before the Unicode name check.
+        db.execute("UPDATE methods SET name='ΑCu' WHERE id=?", (second["id"],))
+    failed = client.get(EXPORT, headers=headers)
+    assert failed.status_code == 409
+    assert failed.json()["detail"]["details"]["names"] == ["αCu", "ΑCu"]
+    assert client.patch(url, headers=headers, json={"name": "铜"}).is_success
+    with runtime.database.write() as db:
+        imported = MethodImport(db, service, "abcdef123", utc_now()).publish(
+            "ΑCu", "", {"conditions": first["version"]["conditions"]}, 1)
+        assert imported.name == "ΑCu · 旧版 abcdef"
+    path = tmp_path / "整库.mtd"
+    response = client.get(EXPORT, headers=headers).raise_for_status()
+    path.write_bytes(response.content)
+    target = Database(tmp_path / "empty.sqlite3")
+    target.initialize()
+    restored = open_method_file(target, path, None)
+    assert restored["created_count"] == 3
+    assert open_method_file(target, path, None)["reused"]
+    archive = response.json()
+    archive["methods"][1]["name"] = "ΑCu"
+    archive.pop("sha256")
+    archive["sha256"] = _digest(archive)
+    path.write_text(json.dumps(archive), encoding="utf-8")
+    with pytest.raises(MethodDomainError, match="αCu.*ΑCu"):
+        open_method_file(target, path, None)
+    assert len(MethodService(target).list()) == 3
+
+
+def test_method_archive_copy_disambiguates_unicode_names_in_target(method_client, tmp_path):
+    client, runtime, headers = method_client
+    _create(client, headers, "αCu")
+    path = tmp_path / "method.mtd"
+    path.write_bytes(client.get(EXPORT, headers=headers).raise_for_status().content)
+    target = Database(tmp_path / "second.sqlite3")
+    target.initialize()
+    service = MethodService(target)
+    original = service.create(MethodCreate(name="ΑCu"), 1)
+    restored = open_method_file(target, path, None)
+    copy = service.get(restored["method_ids"][0])
+    assert copy["name"].startswith("αCu~") and copy["id"] != original["id"]
+    assert open_method_file(target, path, None)["reused"]
+    assert len(service.list()) == 2
+
+
+def test_export_reports_unresolved_history_even_after_current_version_is_fixed(method_client):
+    client, runtime, headers = method_client
+    valid = _create(client, headers)
+    service = runtime.methods_service()
+    draft = service.create(MethodCreate(name="历史标定", conditions={"dispersion_calibration_id": 999}), 1)
+    assert draft["version"]["validation_errors"]
+    change = client.patch(f"/api/v1/methods/{draft['id']}", headers=headers,
+                          json={"conditions": {"dispersion_calibration_id": "default"}}).raise_for_status()
+    assert not change.json()["version"]["validation_errors"]
+    _publish(client, headers, draft["id"])
+    for params in ({}, {"method_id": draft["id"]}):
+        response = client.get(EXPORT, params=params, headers=headers)
+        assert response.status_code == 409
+        detail = response.json()["detail"]
+        assert detail["code"] == "method_file_optics"
+        assert detail["details"] == {"method_id": draft["id"], "version": 1,
+                                     "field": "dispersion_calibration_id", "reference": 999}
+        assert all(text in detail["message"] for text in ("历史标定", "版本 1", "999"))
+    with runtime.database.read() as db:
+        assert db.execute("SELECT COUNT(*) FROM audit_events WHERE action='method.work_file.export'").fetchone()[0] == 0
+    assert client.get(EXPORT, params={"method_id": valid["id"]}, headers=headers).is_success
 
 
 def test_single_method_reopen_and_preserve_changed_source(method_client, tmp_path):

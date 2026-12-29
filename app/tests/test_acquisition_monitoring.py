@@ -8,6 +8,8 @@ import pytest
 from backend.db import Database, utc_now
 from backend.modules.acquisition import AcquisitionError, AcquisitionService
 from backend.modules.acquisition import service as acquisition_service
+from backend.modules.acquisition.frame_store import store_event
+from backend.modules.acquisition.monitoring_repository import get_monitoring_state, save_monitoring_state
 from backend.modules.acquisition.observations import CaptureObservation
 from backend.modules.acquisition.monitoring import evaluate_event_monitoring, format_anomaly_summary, normalize_thresholds
 from backend.modules.devices import AcqSimulatorAdapter
@@ -162,15 +164,21 @@ def advance(service, result):
     pytest.fail('采集未完成')
 
 
-def deterministic_capture(monkeypatch, *, persistent=False, incomplete=False):
+def deterministic_capture(monkeypatch, *, missing_dark=(), incomplete=False):
+    """Keep the first attempt dim. Only an actual missing CCD should trigger retry."""
+    dark_number = 0
+
     def signals(event, *, phase, **_):
+        nonlocal dark_number
         if event.event_type == 'fault':
             return event
         seed_no = event.details.get('seed', 0)
-        burn = 3 if persistent or seed_no < 65537 else 180
+        burn = 3 if seed_no < 65537 else 180
         curves = [spectrum(ccd['ccd_index'], background=burn if phase == 'burn' else 20)
                   for ccd in event.ccds]
-        if incomplete:
+        if phase == 'dark':
+            dark_number += 1
+        if incomplete or (phase == 'dark' and dark_number in missing_dark):
             curves = [ccd for ccd in curves if ccd['ccd_index'] != 0]
         return replace(event, ccds=curves)
     monkeypatch.setattr(acquisition_service, '_seeded_acquisition_event', signals)
@@ -180,7 +188,35 @@ def task_for(service, method, **options):
     return service.create_task({'method_id': method, 'method_version': 2, 'repeat_count': 1, **options})
 
 
-def test_sample_monitoring_uses_frozen_method_widths_without_retrying_or_rewriting_frames(tmp_path, monkeypatch):
+def legacy_manual_attempt(service, task_id, *, short_dark=False):
+    """Recreate a saved pre-upgrade attempt marked as ready for operator confirmation."""
+    task = service.start(task_id)
+    for _ in range(5):
+        if task['status'] == 'dark':
+            break
+        task = service.step(task_id)
+    assert task['status'] == 'dark' and task['dark_frame_count'] == 1
+    # Stage the original final frame without invoking today's automatic completion.
+    dark = service._adapters[task_id].step_debug(correlation_id=f'acquisition-{task_id}')
+    if short_dark:
+        dark = replace(dark, ccds=[{**ccd, 'points': ccd['points'][:-1]} for ccd in dark.ccds])
+    service._close_adapter(task_id, strict=True, retain=True)
+    with service.database.write() as db:
+        row = db.execute('SELECT * FROM acquisition_tasks WHERE id=?', (task_id,)).fetchone()
+        sample = db.execute('SELECT * FROM acquisition_samples WHERE task_id=?', (task_id,)).fetchone()
+        store_event(db, row, sample, 'dark', 0, dark, 30, isolate_attempts=True)
+        state = get_monitoring_state(db, task_id)
+        state.update(status='manual', awaiting_intervention=True, can_accept=True,
+                     last_summary='基线强度过低。等待人工接管', last_anomalies=['baseline_low'],
+                     attempt_anomalies=['baseline_low'], observation={'detected': ['baseline_low']})
+        save_monitoring_state(db, task_id, state)
+        service._progress.monitor_decision(db, row, 0, state, 'manual', state['last_summary'], None)
+        db.execute("UPDATE acquisition_tasks SET status='paused', adapter_session_id=NULL, dark_frames_captured=1 "
+                   "WHERE id=?", (task_id,))
+    return service.get_task(task_id)
+
+
+def test_capture_preserves_method_widths_and_raw_frames_for_later_review(tmp_path, monkeypatch):
     database, method = seed(tmp_path, multiple=False)
     with database.write() as db:
         payload = json.loads(db.execute('SELECT payload_json FROM method_versions WHERE method_id=? AND version=2',
@@ -205,16 +241,20 @@ def test_sample_monitoring_uses_frozen_method_widths_without_retrying_or_rewriti
     assert (decision['decision'], decision['attempt'], decision['anomaly_kinds']) == ('accept', 0, [])
     binding = result['turns']['plan'][0]['monitoring']
     assert (binding['baseline']['scan_width_points'], binding['positioning']['scan_width_points']) == (11, 13)
-    observed = result['monitoring']['state']['observation']['observations'][0]
-    assert (observed['baseline_position'], observed['peak_position']) == (502, 606)
+    assert not result['monitoring']['state']['observation'] and not decision['observed']
     frames = service.frames(task['id'], ccd_index=0, phase='burn', evidence=True, include_points=True)
     assert len(frames) == 2 and all(f['accepted'] and f['attempt'] == 0 and f['points'][540] == 9000 for f in frames)
+    for frame in frames:
+        assert not frame['monitoring']
+        review = evaluate_event_monitoring([frame], binding, normalize_thresholds(None))
+        observed = review['observations'][0]
+        assert (observed['baseline_position'], observed['peak_position']) == (502, 606)
 
 
 @pytest.mark.parametrize('multiple', [False, True], ids=['fixed', 'multiple'])
 def test_completed_mean_exposure_uses_only_the_accepted_attempt(tmp_path, monkeypatch, multiple):
     database, method = seed(tmp_path, multiple=multiple)
-    deterministic_capture(monkeypatch)
+    deterministic_capture(monkeypatch, missing_dark=(2 if multiple else 1,))
     service = AcquisitionService(database)
     task = task_for(service, method, anomaly_policy='stop', retry_limit=1)
     done = advance(service, service.start(task['id']))
@@ -242,7 +282,7 @@ def test_retry_keeps_rejected_evidence_out_of_results(tmp_path, monkeypatch, mul
             turn['storage_mode'] = 'full_interval'
         db.execute("INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at)"
                    " VALUES (?,3,'published',?,'[]',?)", (method, json.dumps(payload), utc_now()))
-    deterministic_capture(monkeypatch)
+    deterministic_capture(monkeypatch, missing_dark=(2 if multiple else 1,))
     service = AcquisitionService(database)
     task = task_for(service, method, method_version=3, anomaly_policy='stop', retry_limit=1)
     state = service.start(task['id'])
@@ -293,13 +333,15 @@ def test_retry_keeps_rejected_evidence_out_of_results(tmp_path, monkeypatch, mul
         assert struct.unpack('<4096H', row['burn_frames_blob']) == (180,) * 4096
         assert struct.unpack('<2048H', row['dark_frames_blob']) == (20,) * 2048
         assert not db.execute('PRAGMA foreign_key_check').fetchall()
-    assert any(item['decision'] == 'retry' and item['anomaly_kinds'] == ['baseline_low']
+    assert any(item['decision'] == 'retry' and item['anomaly_kinds'] == ['frame_fault']
                for item in result['monitoring']['decisions'])
+    damaged, = [frame for frame in frames if frame['damaged']]
+    assert (damaged['attempt'], damaged['accepted'], damaged['phase']) == (0, 0, 'dark')
 
 
 def test_exhausted_retries_publish_zero_even_after_another_turn(tmp_path, monkeypatch):
     database, method = seed(tmp_path)
-    deterministic_capture(monkeypatch, persistent=True)
+    deterministic_capture(monkeypatch, missing_dark=(2, 3))
     service = AcquisitionService(database)
     task = task_for(service, method, anomaly_policy='stop', retry_limit=1)
     result = advance(service, service.start(task['id']))
@@ -310,11 +352,13 @@ def test_exhausted_retries_publish_zero_even_after_another_turn(tmp_path, monkey
     frames = service.frames(task['id'], evidence=True)
     assert {frame['attempt'] for frame in frames} == {0, 1}
     assert not any(frame['accepted'] for frame in frames)
+    assert [row['decision'] for row in result['monitoring']['decisions']] == ['accept', 'retry', 'stop']
+    assert all(row['anomaly_kinds'] == ['frame_fault'] for row in result['monitoring']['decisions'][1:])
     assert task['id'] not in service._adapters
 
 
 @pytest.mark.parametrize('action', ['accept', 'retry', 'stop'])
-def test_manual_takeover_for_complete_anomalous_capture(tmp_path, monkeypatch, action):
+def test_manual_takeover_for_previously_paused_complete_capture(tmp_path, monkeypatch, action):
     database, method = seed(tmp_path, multiple=False)
     deterministic_capture(monkeypatch)
     service = AcquisitionService(database)
@@ -322,7 +366,7 @@ def test_manual_takeover_for_complete_anomalous_capture(tmp_path, monkeypatch, a
     task_id = task['id']
     with pytest.raises(AcquisitionError, match='未等待人工接管'):
         service.intervene(task_id, action, '复核')
-    waiting = advance(service, service.start(task_id))
+    waiting = legacy_manual_attempt(service, task_id)
     assert waiting['status'] == 'paused'
     assert waiting['monitoring']['state']['can_accept']
     assert service.frames(task_id) == []
@@ -333,10 +377,55 @@ def test_manual_takeover_for_complete_anomalous_capture(tmp_path, monkeypatch, a
         service.resume(task_id)
     resolved = advance(service, service.intervene(task_id, action, '操作员复核'))
     assert resolved['status'] == ('stopped' if action == 'stop' else 'completed')
+    assert resolved['monitoring']['decisions'][0] == waiting['monitoring']['decisions'][0]
     assert any(item['decision'] == action and '操作员复核' in item['reason']
                for item in resolved['monitoring']['decisions'])
-    if action == 'retry':
-        assert {frame['attempt'] for frame in service.frames(task_id, evidence=True) if frame['accepted']} == {1}
+    accepted = [frame for frame in service.frames(task_id, evidence=True) if frame['accepted']]
+    assert len(accepted) == (0 if action == 'stop' else 3)
+    assert {frame['attempt'] for frame in accepted} == {'stop': set(), 'retry': {1}, 'accept': {0}}[action]
+
+
+def test_previously_paused_attempt_rechecks_actual_points_before_manual_acceptance(tmp_path, monkeypatch):
+    database, method = seed(tmp_path, multiple=False)
+    deterministic_capture(monkeypatch)
+    service = AcquisitionService(database)
+    task_id = task_for(service, method, anomaly_policy='manual')['id']
+    waiting = legacy_manual_attempt(service, task_id, short_dark=True)
+    assert waiting['monitoring']['state']['can_accept']
+    dark, = service.frames(task_id, phase='dark', evidence=True)
+    assert dark['points_count'] == 2047 and not dark['accepted']
+    with pytest.raises(AcquisitionError) as error:
+        service.intervene(task_id, 'accept', '核对旧任务')
+    assert error.value.code == 'acquisition_intervention_frame_incomplete'
+    assert service.get_task(task_id)['monitoring'] == waiting['monitoring']
+    assert not service.frames(task_id)
+    assert service.intervene(task_id, 'stop', '空白不完整')['status'] == 'stopped'
+
+
+def test_old_peak_warning_cannot_mask_a_missing_ccd_on_resume(tmp_path, monkeypatch):
+    database, method = seed(tmp_path, multiple=False)
+    deterministic_capture(monkeypatch, missing_dark=(1,))
+    service = AcquisitionService(database)
+    task_id = task_for(service, method, anomaly_policy='manual')['id']
+    try:
+        service.start(task_id)
+        assert service.step(task_id)['burn_frames_captured'] == 1
+        service.pause(task_id)
+        with database.write() as db:
+            state = get_monitoring_state(db, task_id)
+            state.update(status='alert', attempt_anomalies=['peak_shift'], last_anomalies=['peak_shift'],
+                         last_summary='历史定位峰偏移', observation={'detected': ['peak_shift'], 'correction_offset': 44})
+            save_monitoring_state(db, task_id, state)
+        result = advance(service, service.resume(task_id))
+        state = result['monitoring']['state']
+        assert result['status'] == 'paused' and state['awaiting_intervention'] and not state['can_accept']
+        assert state['last_anomalies'] == ['frame_fault']
+        decision = result['monitoring']['decisions'][-1]
+        assert decision['decision'] == 'manual' and decision['anomaly_kinds'] == ['frame_fault']
+        assert decision['correction_offset'] is None
+        assert service.intervene(task_id, 'stop', '缺失空白帧，停止检查')['status'] == 'stopped'
+    finally:
+        service.shutdown()
 
 
 @pytest.mark.parametrize('failure', ['frame_fault', 'turn_timeout', 'missing_ccd'])
@@ -375,7 +464,8 @@ def test_intervene_route_rejects_a_damaged_frame(method_client):
     assert stopped.status_code == 200 and stopped.json()['status'] == 'stopped'
 
 
-def test_default_sample_session_warns_on_field_baseline_shift_and_saves_once(tmp_path, wire_factory):
+@pytest.mark.parametrize('policy,limit', [('warn', 0), ('stop', 1), ('manual', 0), ('manual', 2)])
+def test_field_shifts_are_saved_once_and_reviewed_after_capture(tmp_path, wire_factory, policy, limit):
     database, method = seed(tmp_path, multiple=False)
     with database.write() as db:
         payload = json.loads(db.execute('SELECT payload_json FROM method_versions WHERE method_id=? AND version=2',
@@ -388,44 +478,68 @@ def test_default_sample_session_warns_on_field_baseline_shift_and_saves_once(tmp
                           actual_reference_wavelength_nm=wavelength)
         baseline = next(line for line in payload['lines'] if line['line_type'] == 'baseline')
         baseline.update(wavelength_nm=wavelength, actual_wavelength_nm=wavelength)
+        peak_wave = MethodService(database)._step_to_wave(1043, coefficients)
+        positioning = next(line for line in payload['lines'] if line['line_type'] == 'positioning')
+        positioning.update(wavelength_nm=peak_wave, actual_wavelength_nm=peak_wave)
         db.execute("INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at)"
                    " VALUES (?,3,'published',?,'[]',?)", (method, json.dumps(payload), utc_now()))
 
     # CCD 0 in a non-mirrored transfer is the second interleaved channel in group 3.
     burn = bytearray(transfer(180))
     struct.pack_into('<H', burn, 2 * 8193 + 1 + 4 * 1192 + 2, 1368)
+    struct.pack_into('<H', burn, 2 * 8193 + 1 + 4 * 999 + 2, 1900)
     wire = Wire([burn, burn, transfer(65000), transfer(20)])
     wire_factory[0].append(wire)
     profile = serial_profile(database)
     service = AcquisitionService(database)
     try:
-        session = SampleSessionCreate(name='现场基线偏移', naming_mode='post')
+        options = {} if policy == 'warn' else {'anomaly_policy': policy, 'retry_limit': limit}
+        session = SampleSessionCreate(name='现场基线偏移', naming_mode='post', **options)
         task = task_for(service, method, method_version=3, device_profile_id=profile['id'], **session.model_dump())
-        assert (task['monitoring']['anomaly_policy'], task['monitoring']['retry_limit']) == ('warn', 0)
+        assert (task['monitoring']['anomaly_policy'], task['monitoring']['retry_limit']) == (policy, limit)
         service.start(task['id'])
-        wait_for(lambda: service.get_task(task['id'])['status'] in {'completed', 'failed', 'stopped'})
+        wait_for(lambda: service.get_task(task['id'])['status'] in {'completed', 'failed', 'stopped', 'paused'})
         result = service.get_task(task['id'])
         assert result['status'] == 'completed' and result['completed_repeats'] == 1
         assert wire.closed and wire_factory[1] == [wire] and service._hardware.current() is None
         assert wire.writes == [bytes.fromhex('f0000404f0'), b'\x04', b'\x00']
         assert result['monitoring']['state']['retry_count'] == 0
         decision, = result['monitoring']['decisions']
-        assert decision['decision'] == 'warn' and decision['anomaly_kinds'] == ['baseline_shift']
-        observed = next(item for item in decision['observed']['observations'] if item['baseline_monitored'])
-        assert observed['expected_baseline_position'] == pytest.approx(1152.9, abs=.01)
-        assert observed['baseline_position'] == 1192 and observed['baseline_intensity'] == 1368
-        assert observed['baseline_position'] - observed['expected_baseline_position'] == pytest.approx(39.1, abs=.01)
+        assert decision['decision'] == 'accept' and not decision['anomaly_kinds'] and not decision['observed']
+        assert not result['monitoring']['state']['awaiting_intervention']
         frames = service.frames(task['id'], evidence=True, ccd_index=0)
         assert len(frames) == 3 and all(frame['accepted'] and frame['attempt'] == 0 for frame in frames)
         assert result['result_sha256'] and result['samples'][0]['bands']
-        band = service.band(result['samples'][0]['id'], include_points=True)[0]
+        sample_id = result['samples'][0]['id']
+        band = service.band(sample_id, include_points=True)[0]
         assert band['mean_points'][1192] == 1368 - 20
+        assert band['mean_points'][999] == 1900 - 20
+        binding = result['turns']['plan'][0]['monitoring']
+        with database.read() as db:
+            assert not db.execute("SELECT 1 FROM acquisition_messages WHERE task_id=? AND code='monitoring.anomaly'",
+                                  (task['id'],)).fetchone()
+
+            def review(kind):
+                return service.spectral_quality(db, sample_id, values=band['mean_points'], ccd_index=0,
+                    line_type=kind, expected_position=binding[kind]['point_index'],
+                    scan_width_points=binding[kind]['scan_width_points'])
+
+            observed = review('baseline')
+            peak = review('positioning')
+        assert observed['detected'] == ['baseline_shift']
+        assert observed['expected_baseline_position'] == pytest.approx(1152.9, abs=.01)
+        assert observed['baseline_position'] == 1192 and observed['baseline_intensity'] == 1368
+        assert observed['baseline_position'] - observed['expected_baseline_position'] == pytest.approx(39.1, abs=.01)
+        assert peak['detected'] == ['peak_shift'] and peak['expected_peak_position'] == pytest.approx(1043)
+        assert peak['peak_position'] == 999 and peak['correction_offset'] == pytest.approx(44)
+        assert service.get_task(task['id'])['monitoring'] == result['monitoring']
     finally:
         service.shutdown()
 
 
 @pytest.mark.parametrize('multiple', [False, True], ids=['fixed', 'multiple'])
-def test_serial_retry_closes_first_port_and_only_commits_second_capture(tmp_path, wire_factory, motor_server, multiple):
+@pytest.mark.parametrize('corrupt', [False, True], ids=['dim', 'bad-transition-header'])
+def test_serial_retries_only_on_transfer_fault(tmp_path, wire_factory, motor_server, multiple, corrupt):
     database, method = seed(tmp_path, multiple=multiple)
     with database.write() as db:
         row = db.execute('SELECT payload_json FROM method_versions WHERE method_id=? AND version=2', (method,)).fetchone()
@@ -441,10 +555,13 @@ def test_serial_retry_closes_first_port_and_only_commits_second_capture(tmp_path
     task = task_for(service, method, method_version=3, device_profile_id=profile['id'], anomaly_policy='stop', retry_limit=1)
     plan = task['turns']['plan']
     target = next(turn['turn_index'] for turn in plan if turn['monitoring']['baseline'])
-    bad = [transfer(3), transfer(3), transfer(65000), transfer(20)]
+    transition = bytearray(transfer(65000))
+    if corrupt:
+        transition[8193] = 5  # Invalid second group header. The next transfer confirms STOP.
+    dim = [transfer(3), transfer(3), bytes(transition), transfer(0 if corrupt else 20)]
     good = [transfer(180), transfer(180), transfer(65000), transfer(20)]
     wire = (lambda payload: CheckedWire(motor, payload)) if motor else Wire
-    first = wire(good * target + bad)
+    first = wire(good * target + dim + ([] if corrupt else good * (len(plan) - target - 1)))
     second = wire(good * (len(plan) - target))
     wire_factory[0].extend((first, second))
     try:
@@ -454,26 +571,40 @@ def test_serial_retry_closes_first_port_and_only_commits_second_capture(tmp_path
             return task_state if task_state['status'] in {'stopped', 'completed', 'failed'} else None
         result = wait_for(settled)
         assert result['status'] == 'completed', result['monitoring']
-        wait_for(lambda: first.closed and second.closed)
-        assert wire_factory[1] == [first, second]
-        assert first.writes[-1] == second.writes[-1] == b'\x00'
+        wait_for(lambda: first.closed and (not corrupt or second.closed))
+        assert wire_factory[1] == ([first, second] if corrupt else [first])
+        assert not first.payload and first.writes[-1] == b'\x00'
+        decisions = result['monitoring']['decisions']
+        repeated = [row for row in decisions if row['decision'] != 'accept']
         frames = service.frames(task['id'], phase='burn', ccd_index=0, turn_index=target, include_points=True, evidence=True)
-        assert {(frame['attempt'], frame['accepted'], frame['points'][0]) for frame in frames} == {(0, 0, 3), (1, 1, 180)}
+        if corrupt:
+            assert second.writes[-1] == b'\x00' and not second.payload
+            assert [(row['decision'], row['anomaly_kinds']) for row in repeated] == [('retry', ['frame_fault'])]
+            assert {(f['attempt'], f['accepted'], f['points'][0]) for f in frames} == {(0, 0, 3), (1, 1, 180)}
+        else:
+            assert not second.writes and not repeated
+            assert first.writes == [bytes.fromhex('f0000404f0'), b'\x04', b'\x00'] * len(plan)
+            assert len(frames) == 2 and all(f['attempt'] == 0 and f['accepted'] and f['points'][0] == 3 for f in frames)
+        assert sum(row['decision'] == 'accept' for row in decisions) == len(plan)
         if motor:
             expected = [{17: 21, 4: -11}[turn['angle_deg']] for turn in plan]
-            assert motor.moves == expected[:target] + [expected[target]] + expected[target:]
+            if corrupt:
+                expected.insert(target, expected[target])
+            assert motor.moves == expected
     finally:
         service.shutdown()
 
 
 def test_v33_replay_preserves_evidence_and_constraints(tmp_path, monkeypatch):
     database, method = seed(tmp_path, multiple=False)
-    deterministic_capture(monkeypatch, persistent=True)
+    deterministic_capture(monkeypatch, missing_dark=(1,))
     service = AcquisitionService(database)
     task = task_for(service, method, anomaly_policy='stop')
     result = advance(service, service.start(task['id']))
     assert result['status'] == 'stopped'
     evidence = service.frames(task['id'], evidence=True, include_points=True)
+    assert len(evidence) == 3 and sum(frame['damaged'] for frame in evidence) == 1
+    assert not any(frame['accepted'] for frame in evidence)
     with database.write() as db:
         db.execute('DELETE FROM schema_migrations WHERE version>=33')
     Database(database.path).initialize()

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from threading import Event
@@ -11,6 +12,123 @@ import pytest
 
 from backend.db import Database
 from backend.modules.maintenance import MaintenanceError, MaintenanceService
+
+
+@pytest.mark.parametrize("failure", ["registration", "commit", "after_commit"])
+def test_backup_publication_matches_both_records_after_errors(tmp_path, monkeypatch, failure):
+    database = Database(tmp_path / "db.sqlite3")
+    database.initialize()
+    service = MaintenanceService(database)
+    target = tmp_path / "backups" / "copy.sqlite3"
+    write = database.write
+
+    @contextmanager
+    def interrupt():
+        with write() as db:
+            yield db
+            assert target.is_file()
+            if failure == "commit":
+                raise sqlite3.IntegrityError("commit failed")
+        raise sqlite3.OperationalError("after commit")
+
+    def fail_registration(*args, **kwargs):
+        raise sqlite3.IntegrityError("registration failed")
+
+    with monkeypatch.context() as patch:
+        if failure == "registration":
+            patch.setattr(service, "_record_operation", fail_registration)
+        else:
+            patch.setattr(database, "write", interrupt)
+        if failure == "after_commit":
+            result = service.backup("backups", target.name)
+        else:
+            with pytest.raises(MaintenanceError, match="在线备份失败"):
+                service.backup("backups", target.name)
+    if failure != "after_commit":
+        assert not list(target.parent.iterdir())
+        assert not service.status()["operations"] and not service.list_backups()
+        result = service.backup("backups", target.name)
+    assert [row["id"] for row in service.list_backups()] == [result["id"]]
+    assert [op["operation"] for op in service.status()["operations"]] == ["backup"]
+    assert service.restore_rehearsal(result["id"])["status"] == "verified"
+
+
+@pytest.mark.parametrize("directory", ["tmp", "logs"])
+def test_cleanup_cannot_delete_a_registered_backup(tmp_path, monkeypatch, directory):
+    database = Database(tmp_path / "db.sqlite3")
+    database.initialize()
+    service = MaintenanceService(database, tmp_path / "logs" / "runtime.jsonl")
+    now = service._now()
+    monkeypatch.setattr(service, "_now", lambda: now)
+    backup = service.backup(directory, "runtime.jsonl.1", retention_days=30)
+    stale = tmp_path / directory / "runtime.jsonl.2"
+    stale.write_bytes(b"stale")
+    now += timedelta(days=8)
+    cleanup = service.cleanup_logs if directory == "logs" else service.cleanup_temp
+    assert cleanup(7)["removed"] == [str(stale)]
+    assert service.restore_rehearsal(backup["id"])["status"] == "verified"
+    assert not service.retention()["removed"]
+    now += timedelta(days=23)
+    assert not cleanup(7)["removed"]
+    assert service.retention()["removed"] == [backup["backup_path"]]
+
+
+def test_wal_checkpoint_reports_incomplete_until_reader_releases_snapshot(tmp_path, monkeypatch):
+    database = Database(tmp_path / "db.sqlite3")
+    database.initialize()
+    service = MaintenanceService(database)
+    connect = database.connect
+
+    def short_timeout():
+        db = connect()
+        db.execute("PRAGMA busy_timeout=10")
+        return db
+
+    monkeypatch.setattr(database, "connect", short_timeout)
+    with database.read() as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM app_settings").fetchone()
+        with database.write() as db:
+            db.execute("INSERT INTO app_settings VALUES ('probe', '1', 'now')")
+        for mode in ("PASSIVE", "TRUNCATE"):
+            result = service.checkpoint(mode)
+            assert result["status"] == "blocked"
+            busy, pages, written = result["result"]
+            assert result["busy"] == bool(busy) == (mode == "TRUNCATE")
+            assert result["remaining_pages"] == pages - written > 0
+            operation = next(op for op in service.status()["operations"] if op["id"] == result["operation_id"])
+            assert operation["status"] == "blocked" and operation["details"]["remaining_pages"] == pages - written
+    result = service.checkpoint("TRUNCATE")
+    assert result["status"] == "completed" and not result["busy"] and result["remaining_pages"] == 0
+
+
+@pytest.mark.parametrize("action", ["checkpoint", "optimize"])
+@pytest.mark.parametrize("deny", [False, True])
+def test_maintenance_closes_handles_even_on_error(tmp_path, monkeypatch, action, deny):
+    database = Database(tmp_path / "db.sqlite3")
+    database.initialize()
+    service = MaintenanceService(database)
+    connect = database.connect
+    handles = []
+
+    def retain_connection():
+        db = connect()
+        handles.append(db)
+        if deny:
+            db.set_authorizer(lambda *args: sqlite3.SQLITE_DENY)
+        return db
+
+    monkeypatch.setattr(database, "connect", retain_connection)
+    if deny:
+        with pytest.raises(sqlite3.DatabaseError):
+            getattr(service, action)()
+    else:
+        getattr(service, action)()
+    assert handles
+    for connection in handles:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+    database.path.rename(tmp_path / "released.sqlite3")
 
 
 def test_retention_removes_only_the_expired_backup_that_owns_the_file(tmp_path, monkeypatch):

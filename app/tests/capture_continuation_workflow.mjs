@@ -227,7 +227,7 @@ export async function checkCaptureContinuation(page, checks, output) {
     await page.getByTestId(`${mode}-page`).locator(`[data-task-id="${task.id}"] .task-open`).click()
     await desk.waitFor()
   }
-  await page.setViewportSize({ width: 1240, height: 720 })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await prepareContinuousCaptureMethod(page)
   const base = '/api/v1/acquisitions/tasks'
   const queue = await call(page, '/api/v1/sample-queues', { name: '连续换样', items: [
@@ -239,14 +239,19 @@ export async function checkCaptureContinuation(page, checks, output) {
   await navigate(page, 'analysis-tests', '样品摄谱', '[data-testid="sample-acquisition-page"]')
   await button('新建任务').click()
   const setup = page.getByRole('dialog', { name: '样品摄谱', exact: true })
-  await setup.locator('.sample-number-form input').fill('换样与重测')
-  const policy = setup.locator('select[name=anomaly_policy]')
-  const retries = setup.locator('select[name=retry_limit]')
+  await setup.locator('.sample-number-form input').fill('铜样 01')
+  const policy = setup.getByRole('combobox', { name: '采集故障处置', exact: true })
+  const retries = setup.getByRole('combobox', { name: '故障自动重采次数', exact: true })
+  assert.match(await setup.locator('.field-hint').innerText(), /基线和峰位异常在样品分析时提示，不会触发重采或停机/)
   assert.equal(await policy.inputValue(), 'warn')
+  assert.equal(await policy.locator('option:checked').innerText(), '报告故障，不自动重采')
   assert.equal(await retries.inputValue(), '0')
   assert.equal(await retries.isDisabled(), true)
   await setup.screenshot({ path: path.join(output, 'sample-setup.png'), animations: 'disabled', caret: 'hide' })
+  await page.setViewportSize({ width: 1240, height: 720 })
+  await setup.locator('.sample-number-form input').fill('换样与重测')
   await policy.selectOption('stop')
+  assert.match(await setup.locator('.field-hint').innerText(), /重采会再次激发/)
   assert.equal(await retries.inputValue(), '0')
   await retries.selectOption('1')
   await setup.getByRole('button', { name: '取消', exact: true }).click()
@@ -276,7 +281,7 @@ export async function checkCaptureContinuation(page, checks, output) {
   assert.equal(first.status, 'draft')
   assert.equal(first.monitoring.retry_limit, 0)
   assert.equal(first.monitoring.anomaly_policy, 'manual')
-  checks.push('缺少样号表时原地预录，摄谱编号和异常处置保留，返回后由操作员确认新建')
+  checks.push('缺少样号表时原地预录，摄谱编号和采集故障处置保留，返回后由操作员确认新建')
   const writes = []
   const observe = request => {
     const pathname = new URL(request.url()).pathname
@@ -292,7 +297,7 @@ export async function checkCaptureContinuation(page, checks, output) {
     await status('between_repeats')
     const firstRepeat = await call(page, `${base}/${first.id}`)
     assert.equal(await desk.locator('.legacy-running-state').count(), 0)
-    checks.push('新任务默认仅告警、重采零次，等待下一次重复时无倒计时')
+    checks.push('基线和峰位异常移至样品分析提示，故障重采默认零次，等待下一次重复时无倒计时')
     assert.equal(await sample.inputValue(), `task:${first.id}`)
     assert.equal(await repeats.inputValue(), '2')
     assert.equal(writes.filter(url => url.endsWith('/start')).length, 1)
@@ -435,7 +440,7 @@ export async function checkCaptureContinuation(page, checks, output) {
     const timed = await call(page, base, { name: '燃弧时间与旧任务重采提示', burn_frame_count: 20,
       dark_frame_count: 3, sampling_period_seconds: 2, burn_cycle_seconds: 2, anomaly_policy: 'stop', retry_limit: 1 })
     await open('sample-acquisition', '样品摄谱', timed)
-    await desk.getByText('自动重采最多 1 次', { exact: true }).waitFor()
+    await desk.getByText('故障自动重采上限 1 次', { exact: true }).waitFor()
     await button('试样摄谱').click()
     const progress = desk.locator('.legacy-running-state')
     await progress.filter({ hasText: /激发燃弧 .*% · 剩余约 [1-9]\d* 秒/ }).waitFor({ timeout: 10000 })
@@ -446,7 +451,7 @@ export async function checkCaptureContinuation(page, checks, output) {
     await status('stopped')
     assert.equal(await progress.count(), 0)
     await button('结束').click()
-    checks.push('旧任务显示自动重采上限，燃弧阶段显示剩余秒数并在停机后清除')
+    checks.push('旧任务显示故障自动重采上限，燃弧阶段显示剩余秒数并在停机后清除')
 
     for (const [mode, label, endpoint, options] of [
       ['sample-acquisition', '样品摄谱', base, { countdown_seconds: 15 }],
@@ -524,7 +529,7 @@ export async function checkCaptureContinuation(page, checks, output) {
     // Replay a saved repeat, then a live warning and a terminal failure. No extra excitation.
     const notice = '燃烧第 2 帧短收，已用第 1、3 帧逐点平均补偿'
     const saved = { ...firstRepeat, samples: [{ ...firstRepeat.samples[0], compensation_notice: notice }] }
-    const warning = '基线异常，继续采集'
+    const warning = '燃烧第 2 帧短收，等待收尾确认'
     const error = '本轮多次缺帧，无法补偿，未生成正式谱带'
     const routePattern = '**/api/v1/acquisitions/tasks**'
     let current = saved
@@ -534,7 +539,8 @@ export async function checkCaptureContinuation(page, checks, output) {
       if (request.method() === 'GET') return route.fulfill({ json: path === base ? [current] : current })
       if (path.endsWith('/start')) {
         current = { ...saved, status: 'burn', sampling_period_seconds: 1,
-          monitoring: { ...saved.monitoring, state: { ...saved.monitoring.state, status: 'alert', last_summary: warning } } }
+          monitoring: { ...saved.monitoring, state: { ...saved.monitoring.state, status: 'alert',
+            last_anomalies: ['frame_fault'], last_summary: warning } } }
       } else if (path.endsWith('/step')) {
         current = { ...current, status: 'failed', failure_code: 'sample_frame_gap', failure_message: error }
       } else return route.abort()
@@ -555,7 +561,7 @@ export async function checkCaptureContinuation(page, checks, output) {
       await desk.getByRole('alert').filter({ hasText: error }).waitFor({ timeout: 5000 })
       await open('sample-acquisition', '样品摄谱', current)
       assert.equal(await dialog.count(), 0)
-      checks.push('已补偿样号显示来源，基线告警不打断，采集失败弹一次，重看历史不再弹窗')
+      checks.push('已补偿样号显示来源，短收告警不打断，采集失败弹一次，重看历史不再弹窗')
     } finally {
       await page.unroute(routePattern, replay)
       await page.reload()

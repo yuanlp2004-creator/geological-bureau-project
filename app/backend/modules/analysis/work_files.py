@@ -12,6 +12,7 @@ from ..methods import MethodService
 from .errors import AnalysisError
 from .intensity_output import MAX_ANALYSIS_BYTES, check_analysis_size, intensity_snapshot, snapshot_bytes
 from .report_inputs import AnalysisReportReader
+from .measurement_evidence import measurement_details
 from .repository import AnalysisRepository
 from .serialization import _sha
 
@@ -93,7 +94,8 @@ def frozen_intensity(db, repository, run_id, method_version_id, profile, sources
     if (run["method_version_id"], run["calculation_profile"]) != (method_version_id, profile):
         raise AnalysisError("analysis_file_version", "强度文件只能按原方法版本和计算档案重算")
     _check_samples(db, run, data["sample_sources"])
-    qc = repository._latest_qc(db, run_id, required=False)
+    measurements = measurement_details(db, run_id, data["line_results"])
+    qc = repository._latest_qc(db, run_id, required=False, measurements=measurements)
     if qc and not qc["publishable"]:
         raise AnalysisError("analysis_file_qc", "强度批次存在待复核质控，请先完成复核")
     included = {member["line_result_id"] for group in json.loads(qc["groups_json"]) for member in group["members"]
@@ -116,7 +118,7 @@ def frozen_intensity(db, repository, run_id, method_version_id, profile, sources
         target = by_position.get(item["sample_position"])
         if target is not None and item["line_type"] == "analysis":
             target["line_results"].append({
-                **item, "intermediates": json.loads(item["intermediates_json"]),
+                **item, "intermediates": measurements[item["id"]],
                 "excluded": qc is not None and item["id"] not in included,
             })
     digest = hashlib.sha256(snapshot_bytes(data)).hexdigest()

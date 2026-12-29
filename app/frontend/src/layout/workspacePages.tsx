@@ -70,6 +70,7 @@ type PageContext = {
   reportSource: ReportSource | null
   onReportSourceChange: (source: ReportSource) => void
   onToast: (message: string) => void
+  onOwnPasswordReset: () => void
 }
 
 type PageRegistration = {
@@ -190,5 +191,7 @@ export const workspacePages: Record<Page, PageRegistration> = {
   },
   help: { render: ({ token, onToast }) => <HelpPage token={token} onToast={onToast} /> },
   about: { render: ({ about, updates, token, user }) => <AboutPage about={about} updates={updates} token={token} permissions={user.permissions} /> },
-  users: { render: ({ token, user, onToast }) => <UsersPage token={token} currentUser={user} onToast={onToast} /> }
+  users: { render: ({ token, user, onToast, onOwnPasswordReset, switchBlockedReason }) =>
+    <UsersPage token={token} currentUser={user} onToast={onToast}
+      onOwnPasswordReset={onOwnPasswordReset} switchBlockedReason={switchBlockedReason} /> }
 }

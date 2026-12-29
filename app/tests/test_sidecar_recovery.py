@@ -148,7 +148,7 @@ def test_guarded_launch_migrates_legacy_directory_and_owns_normal_exit(tmp_path)
             assert worker.stdin is not None
             worker.stdin.write(f"{KEY}\n".encode("ascii"))
             worker.stdin.flush()
-            creds = {"username": "operator", "password": "correct-horse"}
+            creds = {"username": "spectrum", "password": "spectrum"}
             deadline = time.monotonic() + 30
             with httpx.Client(
                 base_url=f"http://127.0.0.1:{port}", timeout=httpx.Timeout(10, connect=2),
@@ -167,8 +167,9 @@ def test_guarded_launch_migrates_legacy_directory_and_owns_normal_exit(tmp_path)
                 assert state(state_dir) == "idle"
                 assert json.loads((data_dir / "legacy-data-migration.json").read_text(encoding="utf-8"))["legacy_preserved"]
                 assert hashlib.sha256(database.path.read_bytes()).hexdigest() == source_digest
-                client.post("/api/v1/auth/bootstrap", json=creds).raise_for_status()
+                assert client.get("/api/v1/auth/status").raise_for_status().json()["bootstrapped"]
                 auth = client.post("/api/v1/auth/login", json=creds).raise_for_status().json()
+                assert auth["user"]["roles"] == ["system_administrator"]
                 client.headers["Authorization"] = f"Bearer {auth['access_token']}"
                 root = "/api/v1/acquisitions/tasks"
                 task = client.post(root, json={"sample_name": "A001", "ccd_indices": [0]}).raise_for_status().json()

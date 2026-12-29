@@ -122,6 +122,8 @@
       "audit_actions": [
         "bootstrap",
         "login",
+        "user.admin.reset",
+        "user.password.reset",
         "user.create",
         "user.permission.change",
         "role.permission.change",
@@ -792,7 +794,7 @@
         "sample-list-management",
         "sample-discard",
         "method-owned-sample-turns",
-        "arc-peak-monitoring",
+        "capture-fault-recovery",
         "confirmed-turn-analysis-sample"
       ],
       "navigation_entries": [
@@ -913,6 +915,7 @@
       ],
       "capabilities": [
         "reference-correction",
+        "arc-peak-monitoring",
         "line-location",
         "maximum-and-gaussian",
         "three-internal-standard-modes",
@@ -1066,7 +1069,10 @@
         "report.create",
         "report.preview",
         "report.confirm",
-        "report.export"
+        "report.export.prepare",
+        "report.export",
+        "report.print.prepare",
+        "report.print"
       ],
       "dependencies": [
         "core",

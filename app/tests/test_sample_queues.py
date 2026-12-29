@@ -121,9 +121,11 @@ def test_reimport_of_workbook_after_edits_does_not_return_unrelated_queue_values
 
 
 def test_post_acquisition_rename_preserves_spectrum_hash_and_audits(tmp_path: Path) -> None:
+    from backend.modules.acquisition import AcquisitionService
+
     database = Database(tmp_path / "samples.sqlite3")
     database.initialize()
-    service = SampleQueueService(database)
+    service = SampleQueueService(database, name_locked=AcquisitionService.queue_name_locked)
     queue = service.create("rename", [{"pre_name": "A", "repeats": 1, "spectrum_hash": "a" * 64}], None)
     item_id = queue["items"][0]["id"]
     renamed = service.rename(queue["id"], item_id, "B", None)

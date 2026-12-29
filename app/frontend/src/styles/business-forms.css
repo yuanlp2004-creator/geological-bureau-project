@@ -1,14 +1,10 @@
-/* Short parameters share rows; paths, permissions and result lists retain their width. */
-:root .app-shell .auth-page .inline-form:not(.role-create-form) {
+:root .app-shell .auth-page .user-create-form {
   grid-template-columns: repeat(3, minmax(160px, 1fr)) auto;
   align-items: end;
   gap: 16px;
 }
-:root .app-shell .auth-page .role-create-form > .field:first-child {
-  max-width: 360px;
-}
 @media (max-width: 900px) {
-  :root .app-shell .auth-page .inline-form:not(.role-create-form) {
+  :root .app-shell .auth-page .user-create-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

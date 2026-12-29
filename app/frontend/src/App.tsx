@@ -8,6 +8,12 @@ import { retryBackendStart, desktopRuntimeStatus, subscribeDesktopRuntime, type 
 import { themeStore } from './stores/themeStore'
 import { workbenchStore } from './stores/workbenchStore'
 
+const desktopTicketKey = 'geospectrum.desktop-ticket'
+
+function forgetDesktopTicket() {
+  if (window.__TAURI__) window.localStorage.removeItem(desktopTicketKey)
+}
+
 const methodIdentity = (method: CurrentMethodState) => JSON.stringify([
   method.method_id, method.version, method.action_state, method.referenced_version?.content_sha256,
 ])
@@ -20,6 +26,7 @@ function sameRecoveryAccount(before: AuthUser, after: AuthUser) {
 
 function App() {
   const [mode, setMode] = useState<'loading' | 'waiting-data' | 'startup-error' | 'bootstrap' | 'login' | 'authenticated'>('loading')
+  const [resetUsername, setResetUsername] = useState('')
   const [token, setToken] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [authError, setAuthError] = useState<Error | string | null>(null)
@@ -43,7 +50,33 @@ function App() {
 
   const showAuthScreen = useCallback((nextMode: 'loading' | 'bootstrap' | 'login') => {
     themeStore.deactivate()
+    setAuthError(null)
+    setResetUsername('')
     setMode(nextMode)
+  }, [])
+
+  const activateSession = useCallback(async (accessToken: string, account: AuthUser, signal: AbortSignal) => {
+    if (signal.aborted) return
+    const previous = retainedWorkspace.current
+    if (previous) {
+      let restore = sameRecoveryAccount(previous.user, account)
+      if (restore && account.permissions.includes('methods.read')) {
+        restore = previous.method !== null && await api.currentMethod(accessToken)
+          .then(method => methodIdentity(method) === previous.method, () => false)
+      }
+      if (signal.aborted) return
+      if (!restore) {
+        workbenchStore.clearAll()
+        setWorkspaceRevision(value => value + 1)
+      }
+      retainedWorkspace.current = null
+      setRetainWorkspace(false)
+    }
+    window.sessionStorage.setItem('geospectrum.token', accessToken)
+    themeStore.activateUser(account.id)
+    setToken(accessToken)
+    setUser(account)
+    setMode('authenticated')
   }, [])
 
   const startAuth = useCallback(async (recovering = false) => {
@@ -54,13 +87,14 @@ function App() {
     const { signal } = controller
     showAuthScreen('loading')
     setCheckingRecovery(recovering)
-    setAuthError(null)
     try {
       await ensureBackendReady(signal)
       if (signal.aborted) return
       const status = await retryInitialRead(() => api.authStatus(signal), signal)
       if (signal.aborted) return
       if (!status.bootstrapped) {
+        forgetDesktopTicket()
+        window.sessionStorage.removeItem('geospectrum.token')
         showAuthScreen('bootstrap')
         return
       }
@@ -68,16 +102,25 @@ function App() {
       if (savedToken) {
         try {
           const savedUser = await retryInitialRead(() => api.me(savedToken, signal), signal)
-          if (signal.aborted) return
-          themeStore.activateUser(savedUser.id)
-          setToken(savedToken)
-          setUser(savedUser)
-          setMode('authenticated')
+          await activateSession(savedToken, savedUser, signal)
           return
         } catch (error) {
           if (signal.aborted) return
           if (!(error instanceof ApiError) || error.status !== 401) throw error
           window.sessionStorage.removeItem('geospectrum.token')
+        }
+      }
+      const ticket = window.__TAURI__ && window.localStorage.getItem(desktopTicketKey)
+      if (ticket) {
+        try {
+          // Resume creates a session. Never replay this POST on a transport failure.
+          const result = await api.resumeDesktop(ticket, signal)
+          await activateSession(result.access_token, result.user, signal)
+          return
+        } catch (error) {
+          if (signal.aborted) return
+          if (!(error instanceof ApiError) || ![401, 422].includes(error.status)) throw error
+          forgetDesktopTicket()
         }
       }
       showAuthScreen('login')
@@ -92,7 +135,7 @@ function App() {
         setCheckingRecovery(false)
       }
     }
-  }, [showAuthScreen])
+  }, [activateSession, showAuthScreen])
 
   useEffect(() => {
     void startAuth()
@@ -171,54 +214,62 @@ function App() {
   }
 
   const handleLogin = async (username: string, password: string) => {
+    setResetUsername('')
+    authAttempt.current?.abort()
+    const controller = new AbortController()
+    authAttempt.current = controller
+    const { signal } = controller
     setAuthError(null)
     try {
-      const result = await api.login(username, password)
-      const previous = retainedWorkspace.current
-      if (previous) {
-        let restore = sameRecoveryAccount(previous.user, result.user)
-        if (restore && result.user.permissions.includes('methods.read')) {
-          restore = previous.method !== null && await api.currentMethod(result.access_token)
-            .then(method => methodIdentity(method) === previous.method, () => false)
-        }
-        if (!restore) {
-          workbenchStore.clearAll()
-          setWorkspaceRevision(value => value + 1)
-        }
-        retainedWorkspace.current = null
-        setRetainWorkspace(false)
+      forgetDesktopTicket()
+      const result = await api.login(username, password, signal)
+      if (signal.aborted) return
+      if (window.__TAURI__ && result.desktop_ticket) {
+        window.localStorage.setItem(desktopTicketKey, result.desktop_ticket)
       }
-      window.sessionStorage.setItem('geospectrum.token', result.access_token)
-      themeStore.activateUser(result.user.id)
-      setToken(result.access_token)
-      setUser(result.user)
-      setMode('authenticated')
+      await activateSession(result.access_token, result.user, signal)
     } catch (error) {
+      if (signal.aborted) return
       setAuthError(
         error instanceof ApiError && error.code === 'auth_invalid_credentials'
           ? '用户名或密码错误'
           : error instanceof Error ? error : '登录失败，请稍后重试'
       )
+    } finally {
+      if (authAttempt.current === controller) authAttempt.current = null
     }
   }
 
-  const handleBootstrap = async (username: string, password: string) => {
+  const handleRegistration = async (username: string, password: string) => {
+    authAttempt.current?.abort()
+    const controller = new AbortController()
+    authAttempt.current = controller
     setAuthError(null)
     try {
       await api.bootstrap(username, password)
+      if (controller.signal.aborted) return
       showAuthScreen('login')
     } catch (error) {
-      setAuthError(error instanceof Error ? error : '初始化失败')
+      if (!controller.signal.aborted) setAuthError(error instanceof Error ? error : '注册管理员失败')
+    } finally {
+      if (authAttempt.current === controller) authAttempt.current = null
     }
   }
 
-  const handleLogout = async () => {
+  const handleLogout = async (passwordResetFor?: string) => {
+    authAttempt.current?.abort()
+    forgetDesktopTicket()
     window.sessionStorage.removeItem('geospectrum.token')
+    currentAccount.current = null
+    retainedWorkspace.current = null
+    setRetainWorkspace(false)
+    setRecoveryNotice(false)
     workbenchStore.clearAll()
     setToken(null)
     setUser(null)
     showAuthScreen('login')
-    if (token) await api.logout(token).catch(() => undefined)
+    if (passwordResetFor) setResetUsername(passwordResetFor)
+    else if (token) await api.logout(token).catch(() => undefined)
   }
 
   if (backendStatus === 'blocked')
@@ -235,9 +286,10 @@ function App() {
     {(mode === 'loading' || mode === 'waiting-data' || recovering) &&
       <StartupScreen recovering={recovering && connectedGeneration.current !== null} waitingData={mode === 'waiting-data'} />}
     {!recovering && mode === 'startup-error' && <ErrorPage title="本机服务启动失败" onRetry={retryConnection} />}
-    {!recovering && mode === 'bootstrap' && <AuthForm mode="bootstrap" error={authError} onSubmit={handleBootstrap} />}
-    {!recovering && mode === 'login' && <AuthForm mode="login" error={authError} onSubmit={handleLogin}
-      notice={recoveryNotice ? '本地服务已恢复，请重新登录。' : undefined} />}
+    {!recovering && (mode === 'bootstrap' || mode === 'login') &&
+      <AuthForm key={mode} mode={mode} error={authError} onSubmit={mode === 'login' ? handleLogin : handleRegistration}
+        initialUsername={resetUsername}
+        notice={mode === 'login' && recoveryNotice ? '本地服务已恢复，请重新登录。' : undefined} />}
     {recoveryNotice && showWorkspace && <div className="backend-recovery-notice" role="status">
       <span>本地服务已恢复</span>
       <button className="secondary-button" type="button" onClick={() => setRecoveryNotice(false)}>关闭</button>

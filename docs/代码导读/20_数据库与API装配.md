@@ -1,6 +1,6 @@
 # 20 数据库与 API 装配
 
-> 本文梳理 GeoSpectrum 后端的组合根、每应用运行容器 `Runtime`、FastAPI 生命周期与中间件、静态路由装配、错误转换协议以及 SQLite 连接/事务/v11–v38 迁移体系。本文只说明跨层装配与持久化机制，具体业务规则请按对应模块导读（01–18）查看。
+> 本文梳理 GeoSpectrum 后端的组合根、每应用运行容器 `Runtime`、FastAPI 生命周期与中间件、静态路由装配、错误转换协议以及 SQLite 连接/事务/v11–v39 迁移体系。本文只说明跨层装配与持久化机制，具体业务规则请按对应模块导读（01–18）查看。
 
 ## 速查卡片
 
@@ -12,7 +12,7 @@
 | 认证与门禁 | 桌面进程密钥 `X-GeoSpectrum-Process-Key` + 用户会话 `Authorization: Bearer <token>` |
 | 实时事件通道 | [`api/events.py`](../../app/backend/api/events.py)（WebSocket `/ws/events`，每连接队列上限 100） |
 | 数据库网关 | [`db.py`](../../app/backend/db.py)（WAL、`foreign_keys=ON`、`busy_timeout=5000`、进程级写锁） |
-| Schema 版本 | 基线 `SCHEMA_BASELINE_VERSION = 10`；显式迁移 **`v11–v38`**，`SCHEMA_VERSION = 38` |
+| Schema 版本 | 基线 `SCHEMA_BASELINE_VERSION = 10`；显式迁移 **`v11–v39`**，`SCHEMA_VERSION = 39` |
 | 契约生成工具 | [`generate_manifest.py`](../../app/tools/generate_manifest.py) / [`generate_api_contract.py`](../../app/tools/generate_api_contract.py) |
 | 核心验证测试 | [`test_api.py`](../../app/tests/test_api.py)、[`test_schema_migrations.py`](../../app/tests/test_schema_migrations.py)、[`test_auth.py`](../../app/tests/test_auth.py)、[`test_architecture.py`](../../app/tests/test_architecture.py)、[`test_module_boundaries.py`](../../app/tests/test_module_boundaries.py) |
 
@@ -62,7 +62,7 @@ SQLite (geospectrum.sqlite3, WAL)
 | 事件推送 | [`api/events.py`](../../app/backend/api/events.py) | `/ws/events` 握手鉴权、bounded `asyncio.Queue(maxsize=100)` 注册与断开清理 |
 | 模型导出 | [`schemas/__init__.py`](../../app/backend/schemas/__init__.py) | 显式兼容重导出各业务模块请求/响应模型（定义位于同目录业务文件） |
 | 数据库网关 | [`db.py`](../../app/backend/db.py) | `connect()` pragma 设置、`initialize()` 迁移调度、`read()` / `write(background_checkpoint=...)` |
-| 迁移清单 | [`migrations/__init__.py`](../../app/backend/migrations/__init__.py) | `SCHEMA_BASELINE_VERSION = 10`、`SCHEMA_VERSION = 38`、`MIGRATIONS`（v11–v38 显式顺序） |
+| 迁移清单 | [`migrations/__init__.py`](../../app/backend/migrations/__init__.py) | `SCHEMA_BASELINE_VERSION = 10`、`SCHEMA_VERSION = 39`、`MIGRATIONS`（v11–v39 显式顺序） |
 | 基线与默认 | [`migrations/baseline.py`](../../app/backend/migrations/baseline.py) / [`migrations/defaults.py`](../../app/backend/migrations/defaults.py) | S10 及以前基线建表与索引；默认记录、`DEFAULTS_SHA256` 指纹、不可变触发器与帮助主题刷新 |
 | 迁移辅助 | [`migrations/sql.py`](../../app/backend/migrations/sql.py) | `_execute_sql_script()`（避免 `executescript()` 隐式提交）、`_columns()`、`_require_tables()` |
 
@@ -75,7 +75,7 @@ SQLite (geospectrum.sqlite3, WAL)
 ```text
 启动阶段:
   1. runtime.config.ensure_directories()             # 创建数据目录与日志目录
-  2. runtime.database.initialize()                   # 建表、校验连续历史、执行 v11–v38、刷默认数据与触发器
+  2. runtime.database.initialize()                   # 建表、校验连续历史、执行 v11–v39、刷默认数据与触发器
   3. runtime.auth_service.synchronize_builtin_permissions()
   4. runtime.start_sidecar_recovery()                # 若挂有 SidecarRecovery：对账中断采集或确认空闲后置 ready
      └─ 若 recovery 非空，启动 refresh_recovery_state 后台任务（每 0.4s 刷新 idle/busy 状态）
@@ -155,31 +155,31 @@ Authorization: Bearer <tok> → 证明当前用户身份与具体权限（AuthSe
 - `write(*, background_checkpoint: bool = False)`：持有进程级 `self._write_lock`，正常返回 `commit()`、异常 `rollback()`。业务表、审计记录和运行消息应尽量在同一短事务内提交。
 - 当 `background_checkpoint=True`（如大批量导入）时，仅在连接级设置 `PRAGMA wal_autocheckpoint = 0`，事务**提交边界不变**；提交后把连接交给全局单线程执行器 `_checkpoints` 执行 `PRAGMA wal_checkpoint(PASSIVE)` 并关闭。关机阶段若线程池拒绝提交，则在当前线程直接关闭连接。
 
-## 5. Schema 初始化与 v11–v38 迁移清单
+## 5. Schema 初始化与 v11–v39 迁移清单
 
 `Database.initialize()` 在持有 `_write_lock` 时执行以下流程：
 
 ```text
 initialize()
   ├─ _initialization_versions():
-  │    ├─ current > SCHEMA_VERSION (38)           → 拒绝启动 (OperationalError)
+  │    ├─ current > SCHEMA_VERSION (39)           → 拒绝启动 (OperationalError)
   │    ├─ not contiguous_schema_history(versions) → 拒绝启动（须先经 upgrade.py 修复开发标记）
   │    └─ 12 in versions 且存在旧 points_json 列  → 拒绝启动（须经 upgrade.py 副本升级）
-  ├─ 若 SCHEMA_VERSION (38) 已存在 → 仅执行 initialize_defaults()（按 DEFAULTS_SHA256 决定是否重写种子，但总是调用 _refresh_help()）
+  ├─ 若 SCHEMA_VERSION (39) 已存在 → 仅执行 initialize_defaults()（按 DEFAULTS_SHA256 决定是否重写种子，但总是调用 _refresh_help()）
   ├─ 若任一待执行迁移标记了 requires_foreign_keys_off=True（当前为 v25）→ 先执行 PRAGMA foreign_keys = OFF
   ├─ BEGIN IMMEDIATE（单一原子事务）
   │    ├─ 二次检查 _initialization_versions()（防止并发初始化竞争）
   │    ├─ create_baseline()，若未记录则写入 schema_migrations(version=10)
-  │    ├─ 按 migrations/__init__.py 顺序执行未应用的 v11–v38，每步写入 schema_migrations
+  │    ├─ 按 migrations/__init__.py 顺序执行未应用的 v11–v39，每步写入 schema_migrations
   │    ├─ initialize_defaults(connection, now, force=True) + install_triggers()
-  │    ├─ 更新 app_metadata(schema_version='38', app_name='GeoSpectrum') 并删除 builtin_roles_sha256
+  │    ├─ 更新 app_metadata(schema_version='39', app_name='GeoSpectrum') 并删除 builtin_roles_sha256
   │    └─ 若曾关闭外键：执行 PRAGMA foreign_key_check，有错则抛 IntegrityError 回滚
   └─ 退出上下文自动提交（异常回滚）
 ```
 
 > 关键区别：`upgrade.py`（桌面 sidecar 启动前调用）处理旧版快照备份、早期开发库单一标记修复（v12–v16）及旧 JSON 帧迁移；`db.py` 只接受连续、干净的历史记录。详见 [21 Tauri 与发布链](21_Tauri与发布链.md)。
 
-### v11–v38 显式迁移总表
+### v11–v39 显式迁移总表
 
 所有迁移文件位于 `app/backend/migrations/`，登记顺序以 [`migrations/__init__.py`](../../app/backend/migrations/__init__.py) 为准：
 
@@ -214,6 +214,7 @@ initialize()
 | v36 | `spectrum-viewer` | [`v36_spectrum_sample_numbers.py`](../../app/backend/migrations/v36_spectrum_sample_numbers.py) | 新增 `spectrum_viewer_sample_numbers` 可编辑样号标签表 |
 | v37 | `acquisition` | [`v37_saved_capture_positions.py`](../../app/backend/migrations/v37_saved_capture_positions.py) | 新增 `acquisition_saved_line_positions`（按 `(sample_id, turn_index)` 存保存的谱线位置 JSON，与不可变原始光谱分离） |
 | v38 | `acquisition` | [`v38_capture_sample_numbers.py`](../../app/backend/migrations/v38_capture_sample_numbers.py) | 新增 `acquisition_sample_numbers`（采集边界确认样号），并将 `v36` 中 `record_key LIKE 'sample:%'` 的记录迁入，分组标记为 `'legacy:task:' \|\| s.task_id` |
+| v39 | `acquisition` | [`v39_sample_list.py`](../../app/backend/migrations/v39_sample_list.py) | 新增 `acquisition_sample_list` 保存样品顺序和隐藏状态，`acquisition_saved_line_positions` 增加 `inherited_from_sample_id` 记录继承线位的来源样品 |
 
 ## 6. 不可变触发器与现实边界
 
@@ -235,7 +236,7 @@ initialize()
 ### 6.2 集中 Schema 的逻辑所有权与避坑点
 
 - **集中物理定义 vs 逻辑所有权**：当前由 `db.py` 调度、`migrations/` 集中定义物理结构，并未拆成各模块独立迁移文件。但跨模块读取仍应通过所属模块的公开服务或只读查询完成。[`test_module_boundaries.py`](../../app/tests/test_module_boundaries.py) 会检查运行时导入、公共入口、循环依赖与字面量 SQL 的表归属（无法覆盖动态拼接 SQL）。
-- **禁止原地改义已发布迁移**：新增表/字段必须新增 `v39_*.py` 并在 `migrations/__init__.py` 更新 `SCHEMA_VERSION` 与 `MIGRATIONS`；禁止在迁移里调用 `connection.executescript()`（会隐式提交破坏原子性），应使用 `migrations/sql.py` 的 `_execute_sql_script()`。
+- **禁止原地改义已发布迁移**：新增表或字段时须按下一版本号新增迁移文件 并在 `migrations/__init__.py` 更新 `SCHEMA_VERSION` 与 `MIGRATIONS`；禁止在迁移里调用 `connection.executescript()`（会隐式提交破坏原子性），应使用 `migrations/sql.py` 的 `_execute_sql_script()`。
 - **禁止绕过触发器**：遇到 `ABORT` 报错时应走版本化/新快照写入入口，绝不要删除或跳过触发器。
 - **默认数据指纹**：修改 `defaults.py` 中的 `REPORT_TEMPLATE`、`CCD_LAYOUT`、`DEFAULT_CALIBRATION`、`SIMULATOR_PROFILE`、`MERCURY_LINES` 等会改变 `DEFAULTS_SHA256`，触发下次启动重刷；修改帮助文案则始终由 `_refresh_help()` 同步并自动停用 `HELP_TOPIC_ALIASES` 中的旧别名。
 
@@ -246,7 +247,7 @@ initialize()
 - [ ] 新增/修改 API 路由后：确认模块键已在 `_MODULE_ROUTERS` 对齐，`diagnostic_path` 对应 GET 存在，且没有业务规则只留在 `api/*.py`。
 - [ ] 修改带 `x-geospectrum-contract` 的核心响应后：运行 `python tools/generate_api_contract.py --write` 并检查无破坏性变更。
 - [ ] 修改模块清单或导航入口后：运行 `python tools/generate_manifest.py` 更新 `manifest.generated.json` 与 `manifestPages.generated.ts`。
-- [ ] 新增数据库迁移后：同时覆盖“全新数据库初始化”与“旧版本（如 v36/v37）升级到最新 v38+”；若重建表涉及外键，显式设置 `requires_foreign_keys_off = True`。
+- [ ] 新增数据库迁移后：同时验证全新数据库初始化和旧版本（如 v37/v38）升级至当前版本；若重建表涉及外键，显式设置 `requires_foreign_keys_off = True`。
 
 ### 验证命令
 

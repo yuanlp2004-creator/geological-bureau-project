@@ -42,7 +42,7 @@ def _finite(value: Any, field: str) -> float:
 class _TaskContext:
     task: sqlite3.Row
     layout: sqlite3.Row
-    profile: sqlite3.Row
+    profile: sqlite3.Row | dict
 
 
 @contextmanager

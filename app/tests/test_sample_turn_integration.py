@@ -61,6 +61,43 @@ def finish_repeat(service, task_id):
     raise AssertionError('repeat did not finish')
 
 
+@pytest.mark.parametrize('policy,retries', [('stop', 1), ('manual', 0), ('warn', 3)])
+def test_resume_preserves_old_spectral_evidence_but_never_repeats_the_exposure(tmp_path, monkeypatch, policy, retries):
+    from backend.modules.acquisition import monitoring
+    from backend.modules.acquisition.monitoring_repository import get_monitoring_state, save_monitoring_state
+
+    database, method = seed(tmp_path, multiple=False)
+    service = AcquisitionService(database)
+    task = service.create_task(dict(method_id=method, method_version=2, repeat_count=1,
+                                    anomaly_policy=policy, retry_limit=retries))
+    task_id = task['id']
+    monkeypatch.setattr(monitoring, '_window_peak', lambda *_: pytest.fail('摄谱不应执行光谱质量寻峰'))
+    service.start(task_id)
+    first = service.step(task_id)
+    assert first['burn_frames_captured'] == 1
+    service.pause(task_id)
+    # Simulate a task paused after an earlier version had observed a valid frame.
+    kinds = ['peak_shift', 'baseline_shift', 'baseline_high', 'baseline_low']
+    with database.write() as db:
+        state = get_monitoring_state(db, task_id)
+        state.update(status='alert', attempt_anomalies=kinds, last_anomalies=kinds, last_summary='历史峰位异常',
+                     observation={'detected': kinds, 'correction_offset': 44})
+        save_monitoring_state(db, task_id, state)
+        db.execute("INSERT INTO acquisition_messages(task_id,level,code,message,details_json,created_at) "
+                   "VALUES (?, 'warning','monitoring.anomaly','历史峰位异常','{}',?)", (task_id, utc_now()))
+    assert service.get_task(task_id)['monitoring']['state']['last_anomalies'] == kinds
+    service.resume(task_id)
+    assert service.step(task_id)['status'] == 'dark'
+    result = service.step(task_id)
+    assert result['status'] == 'completed' and result['completed_repeats'] == 1
+    assert [m['message'] for m in result['messages'] if m['level'] == 'warning'] == ['采集已暂停', '历史峰位异常']
+    decision, = result['monitoring']['decisions']
+    assert decision['decision'] == 'accept' and decision['attempt'] == 0
+    assert not decision['anomaly_kinds'] and decision['correction_offset'] is None
+    assert result['monitoring']['state']['last_summary'] is None
+    assert len(service.frames(task_id, evidence=True)) == 3
+
+
 def test_intensity_csv_exports_complete_samples_and_distinguishes_turns(tmp_path):
     from backend.main import create_app
 

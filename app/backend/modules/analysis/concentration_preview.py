@@ -14,7 +14,7 @@ from .curve_range import curve_range_status
 from .curves import fit_standard_points, published_line_curves
 from .errors import AnalysisError
 from .inputs import AnalysisInputs, calculation_profile
-from .rules import _base_curve_points, _operational_lines, internal_standard_diagnostic
+from .rules import SATURATION_ERROR, _base_curve_points, _operational_lines, internal_standard_diagnostic
 
 
 def acquired_source(db, methods, version, sample_id):
@@ -102,11 +102,6 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
             measured = measure({**line, 'peak_mode': 'max_single_point', 'internal_standard_mode': 'none'})
             measured['calculation_error'] = exc
         measured['raw_intensity'] = values[measured['peak_position']]
-        # A clipped detector reading cannot be extrapolated, whichever page opened the spectrum.
-        if not observe_frame:
-            search = measured["intermediates"]["search"]
-            if any(v >= 65535 for v in values[search["window_start"]:search["window_end"] + 1]):
-                measured["calculation_error"] = AnalysisError("analysis_capture_saturated", "扫描窗口内信号饱和，无法计算含量")
         return measured
 
     rows = []
@@ -145,9 +140,10 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
                 row.update(ccd_index=measured['ccd_index'], point_index=measured['peak_position'],
                            expected_point_index=measured['corrected_expected_position'],
                            raw_intensity=measured['raw_intensity'], peak_found=found)
-                if observe_frame and any(point['value'] >= 65535 and search['window_start'] <= point['point_index'] <= search['window_end']
-                                         for point in measured['spectrum_window']):
-                    raise AnalysisError('analysis_frame_saturated', '峰位达到 ADC 上限，信号可能饱和')
+                if measured["intermediates"].get("saturated"):
+                    if observe_frame:
+                        raise AnalysisError('analysis_frame_saturated', '峰位达到 ADC 上限，信号可能饱和')
+                    raise AnalysisError(*SATURATION_ERROR)
                 if not found:
                     raise AnalysisError('analysis_frame_peak_missing', '扫描窗口内未找到满足方法阈值的峰')
                 if observe_frame and internal_id in previous:

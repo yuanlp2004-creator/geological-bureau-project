@@ -26,23 +26,33 @@ try {
   const method = methods.find((item) => item.name === 'Spec gap closure')
   const before = method.published_version.content_sha256
 
+  const conditions = method.published_version.conditions
+  const shifted = await call(page, '/api/v1/methods', {
+    name: 'Reference preview',
+    conditions: { ...conditions, actual_reference_wavelength_nm: conditions.reference_wavelength_nm + .0108 },
+  })
   await navigate(page, 'methods', '方法管理与参数', '.methods-page')
-  const actual = page.getByLabel('实际基线波长 (nm)', { exact: true })
-  await actual.fill(String(method.published_version.conditions.reference_wavelength_nm + .0108))
-  await actual.press('Tab')
+  const selector = page.getByLabel('选择编辑方法')
+  await selector.selectOption(String(shifted.id))
+  assert.equal(await page.getByLabel('实际基线波长 (nm)', { exact: true }).count(), 0)
   await page.locator('output').filter({ hasText: /nm \(2 点\)/ }).waitFor()
   await page.getByRole('button', { name: '偏移清零', exact: true }).click()
   await page.locator('output').filter({ hasText: '0.0000 nm (0 点)' }).waitFor()
-  const nextReference = method.published_version.conditions.reference_wavelength_nm + .005
+  const nextReference = conditions.reference_wavelength_nm + .005
+  const preview = page.waitForRequest(request => request.url().endsWith('/api/v1/methods/reference-offset')
+    && request.method() === 'POST' && request.postDataJSON().reference_wavelength_nm === nextReference)
   await page.getByLabel('基线波长 (nm)', { exact: true }).fill(String(nextReference))
   await page.getByLabel('基线波长 (nm)', { exact: true }).press('Tab')
-  assert.equal(Number(await actual.inputValue()), nextReference)
+  assert.equal((await preview).postDataJSON().actual_reference_wavelength_nm, nextReference)
   const methodPeriod = page.getByLabel('采样周期 (s)', { exact: true })
   assert.equal(await methodPeriod.inputValue(), '1.5')
   await methodPeriod.focus()
   await methodPeriod.press('Tab')
   assert.equal(await methodPeriod.evaluate((input) => input.validationMessage), '')
   await page.locator('.method-editor').screenshot({ path: path.join(output, 'reference-offset.png') })
+  await selector.selectOption(String(method.id))
+  await page.getByRole('alertdialog', { name: '放弃未保存的修改' }).getByRole('button', { name: '放弃修改' }).click()
+  assert.deepEqual((await call(page, `/api/v1/methods/${shifted.id}`)).version, shifted.version)
   result.checks.push('reference delta in nm/pixels; clear and theoretical change update only the draft')
   await navigate(page, 'methods', '分析谱线', '.methods-page')
   await page.locator('.spectral-line-card').filter({ hasText: 'Cu' }).click()

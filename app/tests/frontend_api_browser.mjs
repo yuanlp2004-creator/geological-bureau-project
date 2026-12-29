@@ -19,6 +19,7 @@ const children = [],
   logs = [],
   checks = []
 let browser, activePage
+let closingServers = false
 
 async function freePort() {
   const server = createServer()
@@ -41,6 +42,11 @@ function start(command, args, cwd, env, name) {
   child.stderr.pipe(log, { end: false })
   child.on('error', (error) => {
     child.launchError = error
+  })
+  child.once('exit', (code, signal) => {
+    if (closingServers) return
+    const reason = signal || (code === null ? 'unknown' : `${code} (0x${(code >>> 0).toString(16)})`)
+    console.error(`Test server ${name} exited unexpectedly: ${reason}`)
   })
   children.push(child)
   return child
@@ -73,6 +79,11 @@ try {
   const seededOperator = testAnalysisOptions || testWorkbenches
   const adminName = seededOperator ? 'spec-gap-operator' : 'r4-admin'
   const adminPassword = seededOperator ? 'correct-horse' : 'r4-test-password'
+  if (process.argv.includes('--analysis-notices')) {
+    const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python',
+      ['-m', 'tests.test_analysis_spectral_quality', data], { cwd: app, windowsHide: true, encoding: 'utf8' })
+    assert.equal(seeded.status, 0, seeded.stderr)
+  }
   if (process.argv.includes('--sample-feedback')) {
     const seeded = spawnSync(process.env.GEOSPECTRUM_PYTHON || 'python',
       ['-m', 'tests.test_completed_sample_concentrations', data], { cwd: app, windowsHide: true, encoding: 'utf8' })
@@ -294,6 +305,10 @@ try {
   if (process.argv.includes('--analysis-units')) {
     const { checkAnalysisUnits } = await import('./analysis_units_workflow.mjs')
     await checkAnalysisUnits(page, checks, output)
+  }
+  if (process.argv.includes('--analysis-notices')) {
+    const { checkAnalysisNotices } = await import('./analysis_notices_workflow.mjs')
+    await checkAnalysisNotices(page, checks, output)
   }
   if (process.argv.includes('--method-confirmation')) {
     const { checkMethodConfirmation } = await import('./method_confirmation_workflow.mjs')
@@ -702,6 +717,7 @@ try {
   }
   throw error
 } finally {
+  closingServers = true
   if (browser) await browser.close().catch(() => {})
   for (const child of children.reverse()) {
     if (child.exitCode !== null || !child.pid) continue

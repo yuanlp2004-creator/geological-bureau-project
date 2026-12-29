@@ -1,5 +1,11 @@
 // Generated from FastAPI OpenAPI by app/tools/generate_api_contract.py.
 
+export type AccountUpdateResponse = {
+  "id": number
+  "updated": boolean
+  [key: string]: unknown
+}
+
 export type AcquisitionBandSummary = {
   "angle_deg"?: number
   "burn_frame_count": number
@@ -357,6 +363,7 @@ export type AnalysisCalibrationPreview = {
   "sample_position": number
   "save_allowed": boolean
   "source_key": string
+  "spectral_notices"?: Array<string>
   [key: string]: unknown
 }
 
@@ -846,6 +853,7 @@ export type AnalysisQcMember = {
   "line_result_id": number
   "repeat_index": number
   "sample_position": number
+  "saturated"?: boolean
   "source_sha256": string
   "value": number
   [key: string]: unknown
@@ -913,6 +921,26 @@ export type AnalysisRepeatDefaults = {
   "control_repeats": number
   "sample_repeats": number
   "standard_repeats": number
+  [key: string]: unknown
+}
+
+export type AnalysisReportRow = {
+  "analysis_run_id": number
+  "calculated_value": number
+  "calculation_profile": string
+  "curve_snapshot_id": number
+  "display_value"?: string
+  "element": string
+  "line_id": string
+  "merge_snapshot_id": number
+  "qc_snapshot_id"?: number
+  "qc_status": string
+  "report_number": string
+  "sample_display_name"?: string
+  "sample_name": string
+  "sample_number_history"?: Array<ReportSampleHistory>
+  "unit": string
+  "wavelength_nm": number
   [key: string]: unknown
 }
 
@@ -1100,6 +1128,34 @@ export type AnalysisWindowPoint = {
   [key: string]: unknown
 }
 
+export type AuthIdentity = {
+  "id": number
+  "permissions": Array<string>
+  "roles": Array<string>
+  "username": string
+  [key: string]: unknown
+}
+
+export type AuthSessionResponse = {
+  "access_token": string
+  "desktop_ticket"?: string
+  "expires_at": string | null
+  "token_type": "bearer"
+  "user": AuthIdentity
+  [key: string]: unknown
+}
+
+export type AuthStatusResponse = {
+  "bootstrapped": boolean
+  [key: string]: unknown
+}
+
+export type BootstrapResponse = {
+  "created": boolean
+  "username": string
+  [key: string]: unknown
+}
+
 export type CaptureTurnPageResponse = {
   "angle_deg": number
   "id": number
@@ -1135,6 +1191,30 @@ export type CompletedSampleConcentrations = {
 export type CoordinateTypeOption = {
   "label": string
   "value": "normal" | "logarithmic"
+  [key: string]: unknown
+}
+
+export type CreatedRoleResponse = {
+  "id": number
+  "name": string
+  "permission_keys": Array<string>
+  [key: string]: unknown
+}
+
+export type CreatedUserResponse = {
+  "enabled": boolean
+  "id": number
+  "role_ids": Array<number>
+  "username": string
+  [key: string]: unknown
+}
+
+export type CurrentUserResponse = {
+  "expires_at": string | null
+  "id": number
+  "permissions": Array<string>
+  "roles": Array<string>
+  "username": string
   [key: string]: unknown
 }
 
@@ -1483,6 +1563,13 @@ export type FitModeOption = {
   [key: string]: unknown
 }
 
+export type FrozenDatSource = {
+  "id": number
+  "matrix_sha256": string
+  "source_sha256": string
+  [key: string]: unknown
+}
+
 export type FullTimeIgnition = {
   "burn_count"?: number
   "burn_cyc"?: number | null
@@ -1528,6 +1615,24 @@ export type IntervalMean = {
   [key: string]: unknown
 }
 
+export type LegacyDatReportRow = {
+  "calculated_value": number
+  "calculation_profile": string
+  "curve_snapshot_id": null
+  "display_value"?: string
+  "element": string
+  "legacy_result_id": number
+  "qc_status": string
+  "report_number": string
+  "sample_display_name"?: string
+  "sample_index": number
+  "sample_name": string
+  "source_sha256": string
+  "unit": string
+  "wavelength_nm": null
+  [key: string]: unknown
+}
+
 export type LegacyMethodTimestamp = {
   "value"?: string
   [key: string]: unknown
@@ -1543,6 +1648,27 @@ export type LineDetectabilityResponse = {
   "message": string
   "point_index"?: number
   "reason_code": string
+  [key: string]: unknown
+}
+
+export type ListedRoleResponse = {
+  "built_in": boolean
+  "description": string
+  "id": number
+  "name": string
+  "permission_keys": Array<string>
+  [key: string]: unknown
+}
+
+export type ListedUserResponse = {
+  "built_in"?: boolean
+  "created_at": string
+  "enabled": 0 | 1
+  "id": number
+  "role_ids": Array<number>
+  "roles": Array<string>
+  "updated_at": string
+  "username": string
   [key: string]: unknown
 }
 
@@ -1650,6 +1776,7 @@ export type MethodLineCollectionResponse = {
 export type MethodOffsetResponse = {
   "ccd_index": number
   "point_delta": number
+  "reference_point_index"?: number | null
   "wavelength_delta_nm": number
   [key: string]: unknown
 }
@@ -1938,6 +2065,86 @@ export type RecalculationSource = {
   "repeat_index"?: number
   "source_sha256": string | null
   "task_id"?: number
+  [key: string]: unknown
+}
+
+export type ReportExportResponse = {
+  "byte_length": number
+  "content_base64"?: string
+  "content_sha256": string
+  "dispatch_status"?: "queued"
+  "filename"?: string
+  "format": string
+  "id": string
+  "media_type": string
+  "page_count": number
+  "path": string | null
+  "report_id": number
+  "status": "completed" | "prepared"
+  [key: string]: unknown
+}
+
+export type ReportModelResponse = {
+  "arrangement": "standard" | "exchange"
+  "columns": Array<string>
+  "filters": Record<string, unknown>
+  "legacy_sources"?: Array<FrozenDatSource>
+  "provenance_note"?: string
+  "rows": Array<LegacyDatReportRow | AnalysisReportRow>
+  "runs": Array<Record<string, unknown>>
+  "source_kind"?: "legacy_dat"
+  "table_layout"?: "legacy_matrix" | "detail"
+  [key: string]: unknown
+}
+
+export type ReportResponse = {
+  "arrangement": "standard" | "exchange"
+  "created_at": string
+  "filter": Record<string, unknown>
+  "first_legacy_result_id"?: number | null
+  "id": number
+  "model": ReportModelResponse
+  "model_sha256": string
+  "report_number": string
+  "source_run_ids": Array<number>
+  "status": string
+  "template_id": number
+  "template_key": string
+  "template_name": string
+  "template_version": number
+  "updated_at": string
+  "version": number
+  [key: string]: unknown
+}
+
+export type ReportSampleHistory = {
+  "capture_name"?: string | null
+  "id": number
+  "sample_name_original": string | null
+  [key: string]: unknown
+}
+
+export type ReportSourceResponse = {
+  "id": number
+  "measure_time": string | null
+  "sample_names": Array<string>
+  "source_sha256": string
+  [key: string]: unknown
+}
+
+export type ReportSummaryResponse = {
+  "arrangement": "standard" | "exchange"
+  "created_at": string
+  "filter": Record<string, unknown>
+  "first_legacy_result_id"?: number | null
+  "id": number
+  "model_sha256": string
+  "report_number": string
+  "source_run_ids": Array<number>
+  "status": string
+  "template_id": number
+  "updated_at": string
+  "version": number
   [key: string]: unknown
 }
 
@@ -2329,6 +2536,8 @@ export type CoreResponses = {
   "GET /api/v1/analyses/runs/{run_id}/spectra/{sample_position}": AnalysisSpectrumResponse
   "GET /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/calibration": AnalysisCalibrationPreview
   "GET /api/v1/analyses/runs/{run_id}/spectra/{sample_position}/point-details": SpectrumPointDetails | SpectrumPointFrames
+  "GET /api/v1/auth/me": CurrentUserResponse
+  "GET /api/v1/auth/status": AuthStatusResponse
   "GET /api/v1/dispersion/bindings": Array<DispersionBindingSummary>
   "GET /api/v1/dispersion/calibrations/{calibration_version_id}": DispersionCalibrationResponse
   "GET /api/v1/dispersion/options": DispersionOptionsResponse
@@ -2351,6 +2560,10 @@ export type CoreResponses = {
   "GET /api/v1/postprocessing/recalculation-curves/{snapshot_id}": RecalculationCurveDetail
   "GET /api/v1/postprocessing/recalculation-options": PostProcessingRecalculationOptions
   "GET /api/v1/postprocessing/recalculations": PostProcessingRecalculations
+  "GET /api/v1/reports": Array<ReportSummaryResponse>
+  "GET /api/v1/reports/legacy-sources": Array<ReportSourceResponse>
+  "GET /api/v1/reports/{report_id}": ReportResponse
+  "GET /api/v1/roles": Array<ListedRoleResponse>
   "GET /api/v1/sample-queues": Array<SampleQueueResponse>
   "GET /api/v1/sample-queues/current": SampleQueueResponse | null
   "GET /api/v1/sample-queues/{queue_id}": SampleQueueResponse
@@ -2364,12 +2577,15 @@ export type CoreResponses = {
   "GET /api/v1/spectra/{record_id}/concentrations": SpectrumConcentrationPreview
   "GET /api/v1/spectra/{record_id}/point-details": SpectrumPointDetails | SpectrumPointFrames
   "GET /api/v1/spectral-lines/options": SpectralLineOptionsResponse
+  "GET /api/v1/users": Array<ListedUserResponse>
   "GET /api/v1/workspace/state": MethodCurrentResponse
   "PATCH /api/v1/dispersion/tasks/{task_id}/gaps/{gap_index}": DispersionTaskResponse
   "PATCH /api/v1/dispersion/tasks/{task_id}/lines/{line_id}/wavelength": DispersionLineResponse
   "PATCH /api/v1/methods/{method_id}": MethodResponse
   "PATCH /api/v1/methods/{method_id}/lines/{line_id}": MethodResponse
+  "PATCH /api/v1/roles/{role_id}": AccountUpdateResponse
   "PATCH /api/v1/sample-queues/{queue_id}": SampleQueueResponse
+  "PATCH /api/v1/users/{user_id}": AccountUpdateResponse
   "POST /api/v1/acquisitions/evaporation-sessions": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/sample-sessions": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks": AcquisitionTaskResponse
@@ -2402,6 +2618,10 @@ export type CoreResponses = {
   "POST /api/v1/analyses/runs/{run_id}/start": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/step": AnalysisRunResponse
   "POST /api/v1/analyses/sample-numbers/read": AnalysisNumberFileResponse
+  "POST /api/v1/auth/bootstrap": BootstrapResponse
+  "POST /api/v1/auth/login": AuthSessionResponse
+  "POST /api/v1/auth/reset-admin": AccountUpdateResponse
+  "POST /api/v1/auth/resume": AuthSessionResponse
   "POST /api/v1/dispersion/calibrations/{calibration_id}/manage": DispersionManagementResponse
   "POST /api/v1/dispersion/calibrations/{calibration_version_id}/bind": DispersionBindingResponse
   "POST /api/v1/dispersion/calibrations/{calibration_version_id}/publish": DispersionCalibrationResponse
@@ -2444,6 +2664,10 @@ export type CoreResponses = {
   "POST /api/v1/postprocessing/exports": PostProcessingExport
   "POST /api/v1/postprocessing/recalculation-curves/{snapshot_id}/fit": RecalculationCurveDetail
   "POST /api/v1/postprocessing/recalculations": PostProcessingRecalculation
+  "POST /api/v1/reports": ReportResponse
+  "POST /api/v1/reports/{report_id}/confirm": ReportResponse
+  "POST /api/v1/reports/{report_id}/exports": ReportExportResponse
+  "POST /api/v1/roles": CreatedRoleResponse
   "POST /api/v1/sample-queues": SampleQueueResponse
   "POST /api/v1/sample-queues/import": ImportedSampleQueueResponse
   "POST /api/v1/sample-queues/{queue_id}/clear": SampleQueueResponse
@@ -2451,6 +2675,8 @@ export type CoreResponses = {
   "POST /api/v1/spectra/{record_id}/calibration": SpectrumWorkbenchCalibrationResponse
   "POST /api/v1/spectra/{record_id}/point-details/copy": SpectrumPointCopy
   "POST /api/v1/spectra/{record_id}/print": SpectrumPrintResponse
+  "POST /api/v1/users": CreatedUserResponse
+  "POST /api/v1/users/{user_id}/reset-password": AccountUpdateResponse
   "PUT /api/v1/analyses/intensity-output/defaults": AnalysisIntensityDefaultsResponse
   "PUT /api/v1/dispersion/defaults": DispersionDefaultsResponse
   "PUT /api/v1/sample-queues/current": SampleQueueResponse | null

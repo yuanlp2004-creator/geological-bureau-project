@@ -13,7 +13,7 @@ from tests.test_sample_turn_integration import finish_repeat, seed
 
 
 def test_manual_accept_exports_only_once_and_failed_save_does_not_restart(tmp_path, monkeypatch):
-    from tests.test_acquisition_monitoring import advance, deterministic_capture, task_for
+    from tests.test_acquisition_monitoring import deterministic_capture, legacy_manual_attempt, task_for
 
     database, method = seed(tmp_path, multiple=False)
     deterministic_capture(monkeypatch)
@@ -25,7 +25,7 @@ def test_manual_accept_exports_only_once_and_failed_save_does_not_restart(tmp_pa
 
     service = AcquisitionService(database, on_work_file=fail)
     task = task_for(service, method, anomaly_policy='manual')
-    paused = advance(service, service.start(task['id']))
+    paused = legacy_manual_attempt(service, task['id'])
     assert paused['status'] == 'paused' and not attempts
     done = service.intervene(task['id'], 'accept', '复核')
     assert done['status'] == 'completed'

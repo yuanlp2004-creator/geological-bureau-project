@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import struct
 import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
@@ -196,6 +198,38 @@ def test_cancel_before_countdown_has_no_excitation_command(wire_factory, monkeyp
     adapter.begin_capture()
     adapter.disconnect(correlation_id="done")
     assert wire.writes == [] and wire.closed
+
+
+@pytest.mark.parametrize("boundary", ["_prepare_receiver", "_reset_buffers", "_write", "started"])
+def test_stop_orders_first_write_and_full_shutdown(wire_factory, monkeypatch, boundary):
+    wire = Wire([], stop_replies=[transfer(0)])
+    adapter = connected(wire_factory, wire)
+    adapter.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=2, dark_seconds=1,
+                            dark_count=1, correlation_id="start-boundary")
+    reached, proceed = threading.Event(), threading.Event()
+    method = "_write" if boundary == "started" else boundary
+    original = getattr(adapter, method)
+
+    def block(*args, **kwargs):
+        if reached.is_set():
+            return original(*args, **kwargs)
+        if boundary == "started":
+            original(*args, **kwargs)
+        reached.set()
+        assert proceed.wait(5)
+        if boundary != "started":
+            return original(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, method, block)
+    adapter.begin_capture()
+    assert reached.wait(3)
+    adapter.request_stop()
+    proceed.set()
+    stopped = adapter.stop_debug(correlation_id="stop")
+    adapter.disconnect(correlation_id="done")
+    assert wire.closed and not adapter.pending_frames and not adapter.capture_error
+    assert stopped.details["command_sent"] == stopped.details["stop_confirmed"] == (boundary == "started")
+    assert wire.writes == ([bytes.fromhex("f0000404f0"), b"\x00"] if boundary == "started" else [])
 
 
 @pytest.fixture
@@ -1099,6 +1133,103 @@ def test_continuous_alignment_corrects_receive_clock_from_last_complete_transfer
     assert wire.closed and wire.writes == [bytes.fromhex("f0000400f0"), b"\x00"]
 
 
+@pytest.mark.parametrize("operation", ["stop_debug", "disconnect"])
+def test_debug_stop_precedes_first_command_while_start_audit_waits(database, wire_factory, monkeypatch, operation):
+    device = DeviceService(database)
+    profile = serial_profile(database)
+    wire = Wire([], stop_replies=[transfer(0)])
+    wire_factory[0].append(wire)
+    device.connect(profile["id"])
+    adapter = device.adapter
+    receiver, audit = threading.Event(), threading.Event()
+    release_receiver, release_audit = threading.Event(), threading.Event()
+    original = device._audit
+
+    def blocked_receive():
+        receiver.set()
+        assert release_receiver.wait(5)
+
+    def blocked_audit(actor, action, *args):
+        if action == "device.debug.start":
+            audit.set()
+            assert release_audit.wait(5)
+        return original(actor, action, *args)
+
+    monkeypatch.setattr(adapter, "_prepare_receiver", blocked_receive)
+    monkeypatch.setattr(device, "_audit", blocked_audit)
+    with ThreadPoolExecutor(2) as pool:
+        starting = pool.submit(device.start_debug, {})
+        try:
+            assert receiver.wait(3) and audit.wait(3)
+            first = adapter._cancel
+            stopping = pool.submit(getattr(device, operation))
+            assert first.wait(2)
+            release_receiver.set()
+            adapter._worker.join(2)
+            assert not adapter._worker.is_alive() and not wire.writes
+        finally:
+            release_receiver.set()
+            release_audit.set()
+        starting.result(timeout=3)
+        stopping.result(timeout=3)
+    assert wire.closed == (operation == "disconnect")
+    if operation == "stop_debug":
+        receiver.clear()
+        release_receiver.clear()
+        device.start_debug({})
+        try:
+            assert receiver.wait(3)
+            adapter.request_stop(debug_stop=first)
+            assert not adapter.stop_requested
+            adapter.request_stop()
+        finally:
+            release_receiver.set()
+        device.disconnect()
+    assert wire.closed and wire.writes == []
+
+
+@pytest.mark.parametrize("full_stop", [True, False])
+def test_debug_start_audit_failure_stops_the_reader_and_requires_a_valid_receipt(
+    database, wire_factory, monkeypatch, full_stop,
+):
+    device = DeviceService(database)
+    profile = serial_profile(database)
+    wire = Wire([], stop_replies=[transfer(0) if full_stop else b"short"])
+    wire_factory[0].append(wire)
+    device.connect(profile["id"])
+    adapter = device.adapter
+    started = threading.Event()
+
+    def pause_after_write(deadline):
+        if wire.writes:
+            started.set()
+            adapter._cancel.wait(5)
+        return not adapter.stop_requested
+
+    def reject_start(*args):
+        assert started.wait(3)
+        raise sqlite3.OperationalError("cannot register start")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(adapter, "_wait_until", pause_after_write)
+        patch.setattr(device, "_audit", reject_start)
+        with pytest.raises(sqlite3.OperationalError if full_stop else DeviceError) as failure:
+            device.start_debug({})
+    assert not adapter._worker.is_alive() and adapter.stop_requested
+    assert wire.writes == [bytes.fromhex("f0000400f0"), b"\x00"]
+    if full_stop:
+        assert device.diagnostics()["stop_confirmed"]
+        assert device._ownership.snapshot()["state"] == "connected"
+    else:
+        assert failure.value.code == "serial_stop_unconfirmed"
+        assert device._ownership.snapshot()["state"] == "stop_unconfirmed"
+        wire.stop_replies.append(transfer(0))
+    device.disconnect()
+    assert wire.closed and not device._ownership.snapshot()
+    if not full_stop:
+        assert wire.writes == [bytes.fromhex("f0000400f0"), b"\x00", b"\x00"]
+
+
 def test_debug_service_serial_is_separate_from_simulator_and_still_creates_no_samples(database, wire_factory, monkeypatch):
     device = DeviceService(database)
     original_profiles = device.profiles()
@@ -1170,32 +1301,129 @@ def test_alignment_retries_stop_after_a_short_frame(database, wire_factory, acti
     assert wire.closed and not wire.stop_replies and len(wire.writes) == 4
 
 
-@pytest.mark.parametrize("kind", ["sample", "dispersion"])
-def test_stop_preserves_complete_frames_waiting_for_database_save(database, wire_factory, monkeypatch, kind):
+@pytest.mark.parametrize("kind", ["sample", "evaporation", "dispersion"])
+@pytest.mark.parametrize("stop_after", ["burn", "dark", "scheduled_end"])
+def test_stop_during_dark_preserves_only_received_frames(database, wire_factory, monkeypatch, kind, stop_after):
     import backend.modules.acquisition.service as acquisition_module
     import backend.modules.dispersion.service as dispersion_module
     monkeypatch.setattr(acquisition_module, "monitor_capture", lambda *args: None)
     monkeypatch.setattr(dispersion_module, "monitor_capture", lambda *args: None)
     profile = serial_profile(database)
-    wire = Wire([transfer(100), transfer(200)])
+    settings = dict(name="abort", device_profile_id=profile["id"], ccd_indices=[0],
+                    dark_frame_count=4, pre_excitation_seconds=0, sampling_period_seconds=1)
+    if kind == "dispersion":
+        service = DispersionService(database)
+        task_id = service.create_task(dict(settings, frame_count=2))["id"]
+        start, stop = service.start_task, service.stop_task
+    else:
+        service = AcquisitionService(database)
+        task_id = service.create_task(dict(settings, task_kind=kind, burn_frame_count=2))["id"]
+        start, stop = service.start, service.stop
+
+    burns, darks = [100, 200], [11, 12, 13, 14]
+    received = {"burn": 0, "dark": 1, "scheduled_end": 3}[stop_after]
+    sent = burns + ([65000] + darks[:received] if received else [])
+    wire = Wire([transfer(value) for value in sent], stop_replies=[transfer(0)] if received < 3 else None)
     wire_factory[0].append(wire)
-    if kind == "sample":
+    reached = threading.Event()
+    enqueue, write = SerialAcqAdapter._enqueue, SerialAcqAdapter._write
+
+    def block(adapter, remaining):
+        assert not wire.payload
+        reached.set()
+        assert adapter._cancel.wait(5)
+        # No bytes from the next measurement were available until after cancellation.
+        wire.payload.extend(b"".join(transfer(v) for v in remaining))
+
+    def push(adapter, event):
+        enqueue(adapter, event)
+        phase, index = event.details["phase"], event.details["phase_index"]
+        if stop_after == "burn" and (phase, index) == ("burn", 1):
+            block(adapter, [65000, *darks])
+        if stop_after == "dark" and (phase, index) == ("dark", 0):
+            block(adapter, darks[1:])
+
+    def send(adapter, payload):
+        write(adapter, payload)
+        if stop_after == "scheduled_end" and payload == b"\x00":
+            block(adapter, darks[-1:])
+
+    monkeypatch.setattr(SerialAcqAdapter, "_enqueue", push)
+    monkeypatch.setattr(SerialAcqAdapter, "_write", send)
+    monkeypatch.setattr(wire, "reset_input_buffer", lambda: wire.payload.clear() if reached.is_set() else None)
+    start(task_id)
+    assert reached.wait(3)
+    adapter = service._adapters[task_id]
+    result = stop(task_id)
+    assert result["status"] == "stopped"
+    assert not result.get("finalized") and not result.get("spectrum_hash")
+    if kind != "dispersion":
+        assert all(not sample["bands"] and not sample.get("spectrum_hash") for sample in result["samples"])
+    frames = service.frames(task_id) if kind == "dispersion" else service.frames(task_id, include_points=True)
+    assert [(frame["phase"], frame["points"][0]) for frame in frames] == (
+        [("burn", v) for v in burns] + [("dark", v) for v in darks[:received]])
+    assert adapter.diagnostics()["stop_confirmed"] and wire.closed and not wire.payload
+    assert wire.writes == [bytes.fromhex("f0000407f0"), b"\x04", b"\x00"]
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_stop_during_last_dark_read_checks_receipt_without_queuing_dark(wire_factory, monkeypatch, complete):
+    wire = Wire([transfer(100), transfer(65000)])
+    adapter = connected(wire_factory, wire)
+    reached = threading.Event()
+    read = wire.read
+
+    def delayed(count):
+        if not wire.payload and not reached.is_set():
+            reached.set()
+            assert adapter._cancel.wait(5)
+            reply = transfer(4)
+            wire.payload.extend(reply if complete else reply[:-10])
+        return read(count)
+
+    monkeypatch.setattr(wire, "read", delayed)
+    adapter.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=1, dark_seconds=1,
+                            dark_count=1, correlation_id="dark-receipt")
+    adapter.begin_capture()
+    assert reached.wait(3)
+    if complete:
+        assert adapter.disconnect(correlation_id="stop").details["stop_confirmed"]
+    else:
+        with pytest.raises(DeviceError) as failed:
+            adapter.disconnect(correlation_id="stop")
+        assert failed.value.code == "serial_stop_unconfirmed"
+    assert adapter.next_capture_event().details["phase"] == "burn"
+    assert not adapter.pending_frames and adapter.diagnostics()["stop_confirmed"] is complete
+    assert wire.closed and wire.writes.count(b"\x00") == 1
+
+
+@pytest.mark.parametrize("kind", ["sample", "evaporation", "dispersion"])
+@pytest.mark.parametrize("dark_count", [0, 4])
+def test_stop_preserves_complete_frames_waiting_for_database_save(database, wire_factory, monkeypatch, kind, dark_count):
+    import backend.modules.acquisition.service as acquisition_module
+    import backend.modules.dispersion.service as dispersion_module
+    monkeypatch.setattr(acquisition_module, "monitor_capture", lambda *args: None)
+    monkeypatch.setattr(dispersion_module, "monitor_capture", lambda *args: None)
+    profile = serial_profile(database)
+    wire = Wire([transfer(100), transfer(200)] + ([transfer(65000)] + [transfer(10)] * dark_count if dark_count else []))
+    wire_factory[0].append(wire)
+    if kind != "dispersion":
         service = AcquisitionService(database)
         task = service.create_task(dict(name="stop queue", device_profile_id=profile["id"], ccd_indices=[0],
-            burn_frame_count=2, dark_frame_count=0, pre_excitation_seconds=0))
+            burn_frame_count=2, dark_frame_count=dark_count, pre_excitation_seconds=0, task_kind=kind))
         service.start(task["id"])
     else:
         service = DispersionService(database)
         task = service.create_task(dict(name="stop queue", device_profile_id=profile["id"], ccd_indices=[0],
-            frame_count=2, dark_frame_count=0, pre_excitation_seconds=0, sampling_period_seconds=1))
+            frame_count=2, dark_frame_count=dark_count, pre_excitation_seconds=0, sampling_period_seconds=1))
         service.start_task(task["id"])
     adapter = service._adapters[task["id"]]
     adapter._worker.join(2)
     assert adapter.pending_frames
     assert service.frames(task["id"]) == []
-    result = service.stop(task["id"]) if kind == "sample" else service.stop_task(task["id"])
+    result = service.stop_task(task["id"]) if kind == "dispersion" else service.stop(task["id"])
     assert result["status"] == "completed"
-    assert len(service.frames(task["id"])) == 2
+    assert len(service.frames(task["id"])) == 2 + dark_count
     assert wire.closed
 
 

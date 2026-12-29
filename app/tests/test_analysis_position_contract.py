@@ -131,17 +131,56 @@ def _spectrum(tmp_path, setup):
             'SELECT mean_blob FROM acquisition_sample_bands LIMIT 1').fetchone()[0])]
         payload['conditions'].update(frame_count=2, angle_exposures=[
             dict(angle_deg=0, start_frame=1, end_frame=2, storage_mode='full_interval')])
-        setup(payload, geometry, values)
+        frames = setup(payload, geometry, values) or [values, values]
         method_version = _copy_row(db, 'method_versions', version=2, payload_json=json.dumps(payload))
         task = _copy_row(db, 'acquisition_tasks', method_version=2, method_version_id=method_version,
-                         storage_mode='full_interval', burn_frame_count=2)
-        mean = struct.pack('<2048f', *values)
-        raw = struct.pack('<2048H', *values) * 2
+                         storage_mode='full_interval', burn_frame_count=len(frames))
+        mean = struct.pack('<2048f', *(sum(points) / len(frames) for points in zip(*frames)))
+        raw = b''.join(struct.pack('<2048H', *frame) for frame in frames)
         digest = hashlib.sha256(mean).hexdigest()
         sample = _copy_row(db, 'acquisition_samples', task_id=task, storage_mode='full_interval', result_sha256=digest)
-        _copy_row(db, 'acquisition_sample_bands', sample_id=sample, storage_mode='full_interval', burn_frame_count=2,
+        _copy_row(db, 'acquisition_sample_bands', sample_id=sample, storage_mode='full_interval', burn_frame_count=len(frames),
                   burn_frames_blob=raw, burn_sha256=hashlib.sha256(raw).hexdigest(), mean_blob=mean, mean_sha256=digest)
     return runtime, sample
+
+
+@pytest.mark.parametrize('profile', ['modern_v1', 'legacy_2_0_2'])
+@pytest.mark.parametrize('first_clipped', [True, False])
+def test_historical_internal_saturation_uses_only_the_referenced_exposure(tmp_path, monkeypatch, profile, first_clipped):
+    from tests.test_s16_analysis import _finish, _simulate_pre_marker_measurements
+
+    def setup(payload, geometry, values):
+        conditions = payload['conditions']
+        conditions.update(frame_count=4, exposure_mode='line_interval', calculation_profile=profile)
+        conditions['angle_exposures'][0]['end_frame'] = 4
+        if profile == 'legacy_2_0_2':
+            conditions.update(storage_profile='legacy_specdirect_202', legacy_exposure_mode=True)
+        for line in payload['lines']:
+            line.update(exposure_start_frame=1, exposure_end_frame=2)
+            if line['id'] == CU:
+                line.update(internal_standard_mode='line', internal_standard_line_id='IS',
+                            exposure_start_frame=3, exposure_end_frame=4)
+        clipped = values.copy()
+        clipped[698] = 65535
+        return [clipped, clipped, values, values] if first_clipped else [values, values, clipped, clipped]
+
+    runtime, sample = _spectrum(tmp_path, setup)
+    analysis = runtime.analysis_service()
+    with monkeypatch.context() as old:
+        _simulate_pre_marker_measurements(old)
+        run = _finish(analysis, analysis.create_run({'acquisition_sample_ids': [sample], 'calculation_profile': profile}))
+        assert analysis.build_quality(run['id'])['quality']['latest_snapshot']['publishable']
+    current = analysis.run(run['id'])
+    if profile == 'legacy_2_0_2':
+        assert 'IS@3-4' in [row['line_id'] for row in current['line_results']]
+    else:
+        copper = next(row for row in current['line_results'] if row['line_id'] == CU)
+        assert copper['intermediates']['interval_internal_standard']['interval_source'] == 'different_exposure'
+    for checked in (current, analysis.build_quality(run['id'])):
+        groups = {g['line_id']: g for g in checked['quality']['latest_snapshot']['groups']}
+        assert groups[CU]['statistics']['effective_count'] == int(first_clipped)
+        assert groups['A-gaussian']['statistics']['effective_count'] == int(not first_clipped)
+        assert groups['A-background']['statistics']['effective_count'] == 1
 
 
 @pytest.mark.parametrize('profile', ['modern_v1', 'legacy_2_0_2'])

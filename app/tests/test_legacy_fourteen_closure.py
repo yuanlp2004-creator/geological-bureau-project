@@ -9,7 +9,7 @@ import struct
 import zlib
 from pathlib import Path
 
-import fitz
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from backend.db import Database,utc_now
@@ -114,7 +114,7 @@ def test_report_settings_are_consumed_and_confirmed_model_stays_immutable(tmp_pa
     before=service.get(report['id'])['model_sha256']
     AppService(db).update_settings(SettingsPatch.model_validate({'printing':{'paper':'A3','orientation':'portrait','font_size_pt':13,'elements_per_line':1,'samples_per_page':3,'time_mode':'system'}}))
     exported=service.export(report['id'],{'format':'pdf','output_directory':str(tmp_path/'exports')})
-    document=fitz.open(exported['path'])
+    document=pymupdf.open(exported['path'])
     assert len(document)==9
     assert [v*25.4/72 for v in document[0].rect[2:]]==pytest.approx([297,420],abs=.01)
     assert 13 in {span['size'] for block in document[0].get_text('dict')['blocks'] if 'lines' in block for line in block['lines'] for span in line['spans']}
@@ -146,7 +146,7 @@ def test_wide_exchange_pdf_paginates_all_sample_columns_without_tiny_cells():
     from backend.table_output import table_pdf
     content=table_pdf([['样号',*[f'E{index}' for index in range(50)]],['N1',*range(50)]],
                       '宽强度表',{'paper':'A4','orientation':'portrait','font_size_pt':13,'elements_per_line':50})
-    doc=fitz.open(stream=content,filetype='pdf')
+    doc=pymupdf.open(stream=content,filetype='pdf')
     assert len(doc)>1 and 'E49' in ''.join(page.get_text() for page in doc)
 
 

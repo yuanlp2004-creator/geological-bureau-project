@@ -10,6 +10,7 @@ import { reportSourceLabel, reportStatusLabel } from './reportPreviewActions'
 export function ReportSampleNumbers({ report }: { report: Report }) {
   const records = new Map<string, string>()
   for (const row of report.model.rows) {
+    if ('legacy_result_id' in row) continue
     for (const source of row.sample_number_history ?? []) {
       const key = `批次 #${row.analysis_run_id} · 记录 #${source.id}`
       records.set(key, sampleNumberLabel(row.sample_display_name ?? row.sample_name, source))

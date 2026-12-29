@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from itertools import zip_longest
 from functools import wraps
 from pathlib import Path
@@ -46,8 +47,9 @@ class SampleQueueService:
                        (actor_user_id, queue_id, utc_now()))
         return queue
 
-    def __init__(self, database: Database):
+    def __init__(self, database: Database, *, name_locked: Callable[[sqlite3.Connection, int], bool] | None = None):
         self.database = database
+        self._name_locked = name_locked
 
     def _items(self, db, queue_id: int) -> list[dict[str, Any]]:
         rows = db.execute("SELECT * FROM sample_queue_items WHERE queue_id=? ORDER BY position", (queue_id,)).fetchall()
@@ -87,17 +89,18 @@ class SampleQueueService:
             result["expanded_bands"] = sum(item["expanded_bands"] for item in result["items"])
             return result
 
-    def get_item(self, queue_id: int, item_id: int) -> dict[str, Any]:
+    def get_item(self, queue_id: int, item_id: int, *, connection: sqlite3.Connection | None = None) -> dict[str, Any]:
         """Public application-service lookup used by acquisition workflows."""
 
-        with self.database.read() as db:
-            row = db.execute(
-                "SELECT * FROM sample_queue_items WHERE id=? AND queue_id=?",
-                (item_id, queue_id),
-            ).fetchone()
-            if row is None:
-                raise SampleQueueError("queue_item_not_found", "队列项不存在", status_code=404)
-            return dict(row)
+        if connection is None:
+            with self.database.read() as db:
+                return self.get_item(queue_id, item_id, connection=db)
+        row = connection.execute(
+            "SELECT * FROM sample_queue_items WHERE id=? AND queue_id=?", (item_id, queue_id)
+        ).fetchone()
+        if row is None:
+            raise SampleQueueError("queue_item_not_found", "队列项不存在", status_code=404)
+        return dict(row)
 
     def list(self) -> list[dict[str, Any]]:
         with self.database.read() as db:
@@ -154,11 +157,13 @@ class SampleQueueService:
             raise SampleQueueError("sample_name_invalid", "采集后名称不能为空")
         now = utc_now()
         with self.database.write() as db:
-            row = db.execute(
-                "SELECT * FROM sample_queue_items WHERE id=? AND queue_id=?", (item_id, queue_id)
-            ).fetchone()
-            if not row:
-                raise SampleQueueError("queue_item_not_found", "队列项不存在", status_code=404)
+            db.execute("BEGIN IMMEDIATE")
+            row = self.get_item(queue_id, item_id, connection=db)
+            if self._name_locked is None:
+                raise SampleQueueError("queue_usage_unavailable", "未配置摄谱任务占用检查，不能修改队列样号", status_code=409)
+            if self._name_locked(db, item_id):
+                raise SampleQueueError("queue_item_in_use", "样号已关联摄谱任务，请在采集完成后从样品摄谱中改名",
+                                       status_code=409)
             db.execute("UPDATE sample_queue_items SET post_name=?, updated_at=? WHERE id=?", (name, now, item_id))
             db.execute("UPDATE sample_queues SET updated_at=? WHERE id=?", (now, queue_id))
             self._audit(

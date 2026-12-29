@@ -73,6 +73,12 @@ def _snapshot(database, task_id):
             'endianness': 'little', 'frame_dtype': 'uint16'}, files
 
 
+def dispersion_file_discarded(db, task_id: int) -> bool:
+    return db.execute(
+        "SELECT 1 FROM dispersion_tasks WHERE id=? AND discarded_at IS NOT NULL", (task_id,)
+    ).fetchone() is not None
+
+
 def write_dispersion(database, task_id: int, path: Path) -> None:
     write_archive(path, *_snapshot(database, task_id), error=DispersionError, label='色散', kind='dispersion')
 

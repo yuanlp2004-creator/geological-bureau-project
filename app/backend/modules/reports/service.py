@@ -1,19 +1,19 @@
 from __future__ import annotations
-from .rendering import render_html
+from contextlib import ExitStack, contextmanager
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import base64
 import json
 import shutil
 import uuid
-from ...file_exports import publish_export
+from ...file_exports import export_transaction, publish_export
 from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
 from ...services import AppService
 from ...printing import SystemPrinters, VIRTUAL_PDF_PRINTER, PrintCancelled
 from ..analysis import AnalysisService
-from .rendering import _encode_table, _pdf, _table, sample_key
+from .rendering import _encode_table, _pdf, _table, render_html, sample_key, validate_layout
 from .values import ReportError, _json, _sha
 
 
@@ -312,6 +312,7 @@ class ReportService:
                 raise ReportError('report_source_invalid', '请选择分析运行或旧 DAT 其中一种来源')
             model = self._legacy_model(db, legacy_ids, arrangement, filters, payload.get('legacy_unit')) if legacy_ids else self._build_model(db, run_ids, arrangement, filters)
             _arrange_model(model, payload.get('table_layout', 'legacy_matrix'))
+            validate_layout(model)
             requested = str(payload.get("report_number") or "").strip()
             if not requested:
                 requested = f"RPT-{utc_now()[:10].replace('-', '')}-{int(db.execute('SELECT COUNT(*) FROM reports').fetchone()[0]) + 1:03d}"
@@ -418,6 +419,7 @@ class ReportService:
         # Reuse creation's eligibility checks, then compare the exact frozen sources.
         # A new merge can be publishable and still differ from what was reviewed.
         model = report["model"]
+        validate_layout(model)
         message = "报告草稿已过期，来源、质控或合并结果已变化。请核对最新结果后重新建立报告。"
         try:
             if model.get("source_kind") == "legacy_dat":
@@ -457,17 +459,34 @@ class ReportService:
         return self.get(report_id)
 
     @staticmethod
-    def _atomic(directory: Path, name: str, content: bytes, extension: str, strategy: str) -> Path:
+    def _atomic(directory: Path, name: str, content: bytes, extension: str, strategy: str,
+                *, transaction: ExitStack | None = None) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         safe = Path(name).name or "report"
         if not safe.lower().endswith(extension):
             safe += extension
         try:
-            return publish_export(directory, safe, content, extension, strategy)
+            return publish_export(directory, safe, content, extension, strategy, transaction=transaction)
         except FileExistsError as exc:
             raise ReportError(
                 "report_export_exists", "目标文件已存在", status_code=409, details={"path": str(directory / safe)}
             ) from exc
+
+    @contextmanager
+    def _register_output(self, export_id: str, *, queued: bool):
+        def registered(db):
+            return db.execute("SELECT 1 FROM report_exports WHERE id=? AND status='completed'", (export_id,)).fetchone() is not None
+
+        try:
+            with export_transaction(self.database, registered) as transaction:
+                yield transaction
+        except Exception as exc:
+            if queued:
+                raise ReportError(
+                    "report_print_record_failed", "打印已提交，但未能登记。请先核对系统打印队列，勿重复打印。",
+                    500, {"export_id": export_id},
+                ) from exc
+            raise
 
     def export(self, report_id: int, payload: dict[str, Any], actor_user_id: int | None = None) -> dict[str, Any]:
         report = self.get(report_id)
@@ -494,7 +513,7 @@ class ReportService:
         else:
             model = report["model"]
             content, media, extension = _encode_table(
-                _table(model), fmt, wrap_results=any(row.get("range_label") for row in model["rows"])
+                _table(model), fmt, wrap_results=any(row.get("range_label") for row in model["rows"]), report=report
             )
             pages = 0
         path = None
@@ -508,21 +527,20 @@ class ReportService:
                     'content_sha256': digest, 'byte_length': len(content), 'page_count': pages, 'media_type': media,
                     'filename': f"{report['report_number']}-v{report['version']}{extension}", 'content_base64': base64.b64encode(content).decode()}
         print_metadata: dict[str, Any] = {}
-        if fmt != "print" and not download:
-            path = self._atomic(
-                directory,
-                str(payload.get("filename") or f"{report['report_number']}-v{report['version']}"),
-                content,
-                extension,
-                strategy,
-            )
-        elif fmt == 'print':
+        if fmt == 'print':
             printer = str(payload.get("printer_name") or report["printing"].get("default_printer") or "system")
             if printer in {"system", VIRTUAL_PDF_PRINTER}:
                 printer = self.printer_backend.default_printer()
             available = {item["name"]: item for item in self.printer_backend.printers()}
             if printer not in available:
                 raise ReportError("printer_not_found", "选择的打印机不存在", 422, {"printer_name": printer})
+            # A spooler cannot be rolled back. Persist the intent before dispatch.
+            with self.database.write() as db:
+                db.execute(
+                    "INSERT INTO audit_events(actor_user_id,action,target_type,target_id,details_json,created_at) "
+                    "VALUES (?, 'report.print.prepare', 'report', ?, ?, ?)",
+                    (actor_user_id, report_id, _json({"export_id": export_id, "printer_name": printer}), utc_now()),
+                )
             job_dir = self.database.path.parent / "print-jobs" / export_id
             job_dir.mkdir(parents=True, exist_ok=False)
             rendered = job_dir / "analysis-report.pdf"
@@ -593,7 +611,12 @@ class ReportService:
             }
         digest = hashlib.sha256(content).hexdigest()
         now = utc_now()
-        with self.database.write() as db:
+        with self._register_output(export_id, queued=fmt == "print") as (files, db):
+            if fmt != "print":
+                path = self._atomic(
+                    directory, str(payload.get("filename") or f"{report['report_number']}-v{report['version']}"),
+                    content, extension, strategy, transaction=files,
+                )
             db.execute(
                 (
                     "INSERT INTO report_exports(id,report_id,format,status,output_directory,requested"

@@ -64,7 +64,7 @@ export function AnalysisIntensityOutput({ actionsTarget, token, hidden, canPrint
           : <div role="status" className="empty-state">正在读取强度表…</div>}
       </section>}
     </div>
-    {id && <IntensityExportPanel token={token} runId={runId} legacyIds={legacyIds} disabled={!table || catalog.busy} canPrint={canPrint} onBusyChange={setBusy} onToast={onToast}/>}
+    {id && <IntensityExportPanel token={token} runId={runId} legacyIds={legacyIds} hidden={hidden} disabled={!table || catalog.busy} canPrint={canPrint} onBusyChange={setBusy} onToast={onToast}/>}
     <ReportPreview previewLoading={null} previewState={hidden ? null : previewState} closePreview={() => setPreviewState(null)}/>
   </div>
 }

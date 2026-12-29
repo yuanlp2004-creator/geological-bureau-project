@@ -3,6 +3,7 @@ import json
 import math
 from typing import Any
 from .errors import AnalysisError
+from .rules import ADC_LIMIT, INTERNAL_SATURATION, measurement_saturated
 from .algorithms import _float32, _legacy_floor, legacy_gaussian, _bounded_range, _search_peak, meets_peak_threshold, MIN_SIGNAL
 
 
@@ -27,6 +28,8 @@ def validate_internal_standard(line: dict, internal: dict | None, profile: str) 
     if not internal:
         raise AnalysisError("analysis_internal_standard_missing", "普通内标线尚未产生有效结果")
     details = internal.get("intermediates") or json.loads(internal.get("intermediates_json") or "{}")
+    if measurement_saturated(details):
+        raise AnalysisError("analysis_internal_standard_missing", INTERNAL_SATURATION)
     accepted = (internal.get('intervention_id') and internal.get('intervention_action') == 'accept'
                 and details.get('position_source') == 'manual_review')
     search = details.get("search", {})
@@ -86,6 +89,8 @@ def calculate_candidate(
         lower_peak=lower_peak,
         minimum_ratio=minimum_ratio,
     )
+    # Include both boundaries and plateaus, even if a different point wins the peak search.
+    saturated = any(v >= ADC_LIMIT for v in values[search["window_start"]:search["window_end"] + 1])
     peak_position = int(forced_position if forced_position is not None
                         else fixed_position if fixed_position is not None else search["position"])
     if not 0 <= peak_position < count:
@@ -112,7 +117,7 @@ def calculate_candidate(
     if line.get("peak_mode") == "gaussian":
         left, right, gaussian_adjusted = _bounded_range(peak_position, int(line.get("peak_width_points", 3)), count)
         gaussian = legacy_gaussian(values[left : right + 1])
-        if not gaussian["ok"] and calculation_profile != "legacy_2_0_2":
+        if not gaussian["ok"] and calculation_profile != "legacy_2_0_2" and not saturated:
             raise AnalysisError(
                 "analysis_gaussian_fit_failed",
                 "高斯峰拟合失败",
@@ -167,7 +172,7 @@ def calculate_candidate(
                 denominator -= float(internal.get("background", 0))
             denominator = _legacy_floor(denominator)
         quantitative = _legacy_floor(net / denominator) if legacy_profile else max(MIN_SIGNAL, net / denominator)
-    if calculation_profile == "modern_v1" and gaussian is not None:
+    if calculation_profile == "modern_v1" and gaussian is not None and gaussian["ok"]:
         quantitative = float(gaussian["area"])
         if line.get("internal_standard_mode") == "background":
             quantitative = max(MIN_SIGNAL, quantitative / background) if background > 0 else MIN_SIGNAL
@@ -205,6 +210,7 @@ def calculate_candidate(
         "calculation_profile": calculation_profile,
         "intermediates": {
             "search": search,
+            "saturated": saturated,
             **({"internal_standard_denominator": denominator} if denominator is not None else {}),
             "reference_correction_points": correction,
             "corrected_expected_position": expected,

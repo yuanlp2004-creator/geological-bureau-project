@@ -3,9 +3,8 @@ from pathlib import Path
 from typing import Literal
 
 
-DAT_HEAD = 0x0A64
-PDT_HEAD = 0x0A70
-EXP_SEG_PDT_HEAD = 0x0A73
+from ..result_matrix import DAT_HEAD, EXP_SEG_PDT_HEAD, PDT_HEAD
+
 _JET = b"\x00\x01\x00\x00Standard Jet DB\x00"
 _LEGACY = {
     ".mtd": (_JET,),

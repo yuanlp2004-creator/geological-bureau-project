@@ -9,6 +9,8 @@ from ..calculation_profile import calculation_profile
 class CurveSources:
     def __init__(self, db, run, payload):
         self.db = db
+        # Bound to this read transaction, shared across lines of the same previous run.
+        self.previous_quality = {}
         self.version = run["method_version_id"]
         self.profile = run["calculation_profile"]
         conditions = payload.get("conditions", {})

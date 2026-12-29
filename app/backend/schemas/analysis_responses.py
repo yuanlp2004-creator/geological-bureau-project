@@ -68,6 +68,7 @@ class AnalysisCalibrationPreview(OpenResponse):
     positions: list[AnalysisCalibrationPosition]
     save_allowed: bool
     measurement_ready: bool
+    spectral_notices: list[str] = None
 
 
 class AnalysisLegacyReference(OpenResponse):
@@ -273,6 +274,7 @@ class AnalysisMessage(OpenResponse):
 class AnalysisQcMember(OpenResponse):
     invalid_internal_standard: bool = None
     invalid_peak: bool = None
+    saturated: bool = None
     line_result_id: int
     sample_position: int
     repeat_index: int

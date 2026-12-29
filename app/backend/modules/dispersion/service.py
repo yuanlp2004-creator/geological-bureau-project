@@ -8,7 +8,7 @@ import threading
 from typing import Any
 from ...db import Database, utc_now
 from ..devices import (
-    AcqSimulatorAdapter, AcquisitionState, CaptureDevice, CaptureSequence, DeviceError,
+    AcqSimulatorAdapter, AcquisitionState, CaptureDevice, CaptureSequence, DeviceError, DeviceProfiles,
     ReplayRequest, SerialAcqAdapter, create_device_adapter, monitor_capture, prepare_motor_turn,
     requires_motor, simulate_signal,
 )
@@ -147,16 +147,9 @@ class DispersionService:
             raise DispersionError('capture_sequence_busy', '当前任务正在执行连续摄谱', status_code=409)
         if _sequence and self._sequence.cancelled(task_id):
             raise DispersionError('capture_sequence_cancelled', '连续摄谱已停止', status_code=409)
-        acquired = False
-        if not _sequence:
-            profile = self.repository._context(task_id).profile
-            _, acquired = self._hardware.reserve('dispersion', profile, task_id, actor_user_id)
-        try:
+        profile = self.repository._context(task_id).profile
+        with self._hardware.startup('dispersion', profile, task_id, actor_user_id, sequence=_sequence):
             return self._start_task(task_id, actor_user_id, band_name=band_name)
-        except Exception:
-            if acquired or _sequence:
-                self._close_adapter(task_id)
-            raise
 
     def start_sequence(self, task_id: int, actor_user_id: int, *, band_name: str | None = None):
         task = self.get_task(task_id)
@@ -197,7 +190,7 @@ class DispersionService:
         if band_name is not None:
             condition['band_name'] = band_name
         turn = condition.get('capture_turn')
-        self._hardware.starting(task_id)
+        self._hardware.starting(task_id, context.profile)
         position = None
         if turn:
             with self.database.read() as db:
@@ -241,6 +234,8 @@ class DispersionService:
             ) from exc
         now = utc_now()
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            condition['_capture_profile'] = DeviceProfiles(db).snapshot_for_start(context.profile)
             db.execute(
                 (
                     "UPDATE dispersion_tasks SET status='pre_excitation', paused_from=NULL, "
@@ -485,6 +480,13 @@ class DispersionService:
 
     def capture_is_active(self) -> bool:
         return self._sequence.current() is not None or bool(self._pending_capture_ids(only_one=True))
+
+    @staticmethod
+    def uses_device_profile(connection: sqlite3.Connection, profile_id: int) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM dispersion_tasks WHERE device_profile_id=? AND discarded_at IS NULL "
+            "AND status NOT IN ('draft', 'stopped', 'failed', 'completed') LIMIT 1", (profile_id,)
+        ).fetchone() is not None
 
     def fail_interrupted_captures(self) -> None:
         for task_id in self._pending_capture_ids():

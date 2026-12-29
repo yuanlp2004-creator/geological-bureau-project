@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import math
 from typing import Any
 
 from ...serialization import stable_json as _json
@@ -11,6 +12,35 @@ from .errors import MethodDomainError
 
 
 NAME_MAX_GB18030_BYTES = 20
+
+
+def finite_number(value: Any) -> float | None:
+    """Read method JSON without accepting booleans or overflowing on large integers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def checked_number(
+    errors: list[dict[str, str]], path: str, value: Any, minimum: float | None,
+    maximum: float | None, *, integer: bool = False,
+) -> float | None:
+    """Keep the same diagnostics for method conditions and individual spectral lines."""
+    result = finite_number(value)
+    if result is None:
+        errors.append({"field": path, "code": "number_required", "message": "必须是有限数字"})
+        return None
+    if integer and not result.is_integer():
+        errors.append({"field": path, "code": "integer_required", "message": "必须是整数"})
+    if minimum is not None and result < minimum:
+        errors.append({"field": path, "code": "below_minimum", "message": f"不能小于 {minimum:g}"})
+    if maximum is not None and result > maximum:
+        errors.append({"field": path, "code": "above_maximum", "message": f"不能大于 {maximum:g}"})
+    return result
 
 
 METHOD_NAME_INVALID = set(r"\/:*?<>|")
@@ -80,6 +110,11 @@ def _normalize_conditions(base: dict[str, Any], value: MethodCondition | dict[st
     merged.update(patch)
     merged["storage_profile"] = "modern_v1"
     return merged
+
+
+def method_name_key(name: str) -> str:
+    """Match Unicode names consistently in SQLite-backed editors and method archives."""
+    return name.casefold()
 
 
 def validate_method_name(name: str) -> str:

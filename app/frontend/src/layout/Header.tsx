@@ -97,7 +97,7 @@ export function Header({
         </button>
         <button
           className="avatar"
-          title={`${user.username} · ${user.roles.join(' / ') || '无角色'}`}
+          title={`${user.username} · ${user.roles.join(' / ') || '未分配角色'}`}
           onClick={() => onNavigate('about')}
         >
           {user.username.slice(0, 2).toUpperCase()}

@@ -70,11 +70,11 @@ sidecar_entry.py
 - 仅当处于 `ExitState::Idle`、进程已终止、`worker_has_exited` 为真、`marker.generation == current` 且尚未自动重启过（`!state.restarted`）时，允许自动以 `Phase::Recovering` 拉起一次（此时 `reconcile=1`，由 `Runtime.start_sidecar_recovery()` 对账中断采集）。
 - 否则切到 `Phase::Blocked`，等待用户或前端调用 `retry_backend_start`。
 
-### 安全退出与分层停机
+### 普通关窗与后端清理
 
-1. 主窗口 `CloseRequested` 或 `RunEvent::ExitRequested` 会先阻止直接退出，进入 `request_safe_exit()`（状态 `Idle → Checking`）。
-2. 后台线程向 `POST /api/v1/devices/prepare-exit` 发送带 `X-GeoSpectrum-Process-Key` 的回环请求（读超时 180s），校验 HTTP 200 及 `{"safe_to_exit": true, "errors": []}`。
-3. 标记 `ExitState::Authorized` 后执行 `handle.exit(0)`，触发 `RunEvent::Exit` → `stop_sidecar()`。
+1. 主窗口 `CloseRequested` 或未授权的 `RunEvent::ExitRequested` 会先阻止直接退出，进入 `request_safe_exit()`。只有首次请求能把 `Idle` 切为 `Checking`，其间重复关窗不会再次发起清理。
+2. 有配对服务时，后台线程向 `POST /api/v1/devices/prepare-exit` 发送带 `X-GeoSpectrum-Process-Key` 的回环请求（连接超时 2 秒，读取超时 180 秒）。`stop_response()` 校验 HTTP 200、`safe_to_exit=true` 且无错误。
+3. 请求失败、超时或响应未确认停机时，`finish_desktop_exit()` 将错误写入标准错误流。无论是否确认，包括没有配对服务时，都会标记 `ExitState::Authorized` 并调用 `handle.exit(0)`，由 `RunEvent::Exit` 触发 `stop_sidecar()`。此状态只表示允许桌面进程退出，无法证明仪器已停。
 4. `Sidecar::stop()` 分三层清理：
    - 向 stdin 写入 `"\n"` 触发优雅退出，最多等待 2s 让 `desktop-sidecar.lease` 释放。
    - 若 worker 仍在，核对 `marker.generation`、`worker_pid` 与 `worker_birth`（防 PID 复用误杀），调用 `TerminateProcess` 并等待 2s。
@@ -99,8 +99,8 @@ sidecar_entry.py
 3. _inspect(snapshot): PRAGMA integrity_check == "ok" 且 foreign_key_check == 0
 4. 通过 SQLite backup() 生成备份到 backups/pre-upgrade-v<from>-to-v<to>-<stamp>-<id>.sqlite3，并拷贝至 tmp/upgrade-*.sqlite3
 5. 若存在旧帧或早期开发单一标记 (v12–v16) → _repair_development_schema() 仅在暂存副本上修复
-6. 在暂存副本执行 Database(staged_path).initialize()（跑完 v11–v38 迁移、默认数据与触发器）
-7. 再次 _inspect(staged) 确认完整性与 schema_version == SCHEMA_VERSION (38)
+6. 在暂存副本执行 Database(staged_path).initialize()（跑完 v11–v39 迁移、默认数据与触发器）
+7. 再次 _inspect(staged) 确认完整性与 schema_version == SCHEMA_VERSION (39)
 8. 再次比对正式库 DB+WAL 哈希未变化 → os.replace(staged, live_db)，删除旧 -wal/-shm，写入 last-upgrade.json
    └─ 任一步异常且已完成切换时，尝试从备份经临时文件原子回滚
 ```
@@ -128,7 +128,7 @@ sidecar_entry.py
 
 - 前端不能传入更新 URL、公钥、可执行文件路径。端点与公钥仅来自 `tauri.conf.json` 的 `plugins.updater`。
 - 只有当程序目录存在 `uninstall.exe`（安装版而非便携版）才允许直接安装；否则仅支持 `save_installer()` 保存到下载目录。
-- `finish_update(..., install=true)` 前会调用 `POST /api/v1/devices/prepare-update?version=<app_version>`（带进程密钥与用户 Bearer token），在后端预留更新并确认设备停机后，才执行 `stop_sidecar()`（因为 Windows 更新器直接退出进程，会绕过 `RunEvent::Exit`）。
+- `finish_update(..., install=true)` 和关窗共用 `ExitState`。安装前调用 `POST /api/v1/devices/prepare-update?version=<app_version>`（带进程密钥与用户 Bearer token）。服务不可用、请求失败或停机未确认时，`install_after_confirmation()` 恢复 `Idle` 并返回错误，保留后端运行。只有确认成功才会先执行 `stop_sidecar()` 再调用安装器，因为 Windows 更新器会直接退出进程并绕过 `RunEvent::Exit`。
 
 ## 5. 打包与内部发布链
 
@@ -143,7 +143,7 @@ npm.cmd run release:internal   (app/package.json)
   │
   ├─ 2. python tools/verify_sidecar.py
   │      ├─ 隔离临时目录 + 随机端口 + stdin 下发密钥启动冻结 exe
-  │      ├─ 校验 /health (status=ok, schema_version=38)、bootstrap/login、模拟器连接与 CCD 帧变化、
+  │      ├─ 校验 /health (status=ok, schema_version=39)、bootstrap/login、模拟器连接与 CCD 帧变化、
   │      │  280-288.acq SHA-256、legacy-migration 诊断包含 windows-powershell-x86
   │      └─ 用 taskkill /T /F 清理进程树并确认无残留 PID
   │

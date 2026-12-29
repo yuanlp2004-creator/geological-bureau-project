@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
@@ -12,7 +11,7 @@ from .lines import (
     MIN_STANDARD_POINTS, MAX_STANDARD_POINTS, STANDARD_VALUE_TOLERANCE, standard_point_name,
 )
 from .units import decimal_limit, unit_scale
-from .values import valid_unit
+from .values import checked_number, finite_number, valid_unit
 
 if TYPE_CHECKING:
     from .service import MethodService
@@ -56,17 +55,12 @@ def detect_wavelength(
             return {'detectable': False, 'reason_code': 'sample_line_turn_ambiguous' if candidates else 'sample_line_turn_missing',
                     'message': '谱线对应多个转角，关联不明确' if candidates else '谱线没有有效的转角与标定关联'}
         return candidates[0]
-    if (
-        isinstance(wavelength_nm, bool)
-        or not isinstance(wavelength_nm, (int, float))
-        or not math.isfinite(float(wavelength_nm))
-    ):
+    theoretical = finite_number(wavelength_nm)
+    if theoretical is None:
         return {"detectable": False, "reason_code": "wavelength_required", "message": "波长必须是有限数字"}
-    theoretical = float(wavelength_nm)
-    actual = theoretical if actual_wavelength_nm is None else actual_wavelength_nm
-    if isinstance(actual, bool) or not isinstance(actual, (int, float)) or not math.isfinite(float(actual)):
+    measured = theoretical if actual_wavelength_nm is None else finite_number(actual_wavelength_nm)
+    if measured is None:
         return {"detectable": False, "reason_code": "actual_wavelength_required", "message": "实际波长必须是有限数字"}
-    measured = float(actual)
     if theoretical < MIN_WAVELENGTH_NM or theoretical > MAX_WAVELENGTH_NM:
         return {
             "detectable": False,
@@ -175,19 +169,7 @@ def validate_spectral_lines(
         *,
         integer: bool = False,
     ) -> float | None:
-        value = line.get(field)
-        path = f"{prefix}.{field}"
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            errors.append(_issue(path, "number_required", "必须是有限数字"))
-            return None
-        result = float(value)
-        if integer and not result.is_integer():
-            errors.append(_issue(path, "integer_required", "必须是整数"))
-        if minimum is not None and result < minimum:
-            errors.append(_issue(path, "below_minimum", f"不能小于 {minimum:g}"))
-        if maximum is not None and result > maximum:
-            errors.append(_issue(path, "above_maximum", f"不能大于 {maximum:g}"))
-        return result
+        return checked_number(errors, f"{prefix}.{field}", line.get(field), minimum, maximum, integer=integer)
 
     for index, line in enumerate(lines):
         prefix = f"lines.{index}"
@@ -300,6 +282,8 @@ def validate_spectral_lines(
             else:
                 point_values: list[tuple[int, float]] = []
                 point_names: dict[str, int] = {}
+                scale = unit_scale(line.get("unit", ""))
+                minimum_value = 9.9e-7 / scale
                 for point_index, point in enumerate(points):
                     point_path = f"{prefix}.standard_points.{point_index}.value"
                     if isinstance(point, dict):
@@ -314,20 +298,14 @@ def validate_spectral_lines(
                             })
                         else:
                             point_names[name] = point_index
-                    value = point.get("value") if isinstance(point, dict) else None
-                    if (
-                        isinstance(value, bool)
-                        or not isinstance(value, (int, float))
-                        or not math.isfinite(float(value))
-                        or not 9.9e-7 / unit_scale(line.get("unit", "")) <= float(value) <= 9_999_999
-                    ):
+                    numeric = finite_number(point.get("value")) if isinstance(point, dict) else None
+                    if numeric is None or not minimum_value <= numeric <= 9_999_999:
                         errors.append(
-                            _issue(point_path, "standard_value_invalid", f"标准点必须在 {9.9e-7 / unit_scale(line.get('unit', '')):g}–9999999 范围内")
+                            _issue(point_path, "standard_value_invalid", f"标准点必须在 {minimum_value:g}–9999999 范围内")
                         )
                         continue
-                    numeric = float(value)
                     duplicate = next((index for index, existing in point_values
-                                      if abs(numeric - existing) * unit_scale(line.get("unit", "")) <= STANDARD_VALUE_TOLERANCE), None)
+                                      if abs(numeric - existing) * scale <= STANDARD_VALUE_TOLERANCE), None)
                     if duplicate is not None:
                         errors.append({
                             **_issue(point_path, "standard_value_duplicate", "标准点数值不能重复"),

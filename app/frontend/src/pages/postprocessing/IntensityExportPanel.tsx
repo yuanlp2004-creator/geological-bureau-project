@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react'
 import type { PrinterOption } from '../../api'
 import { request } from '../../api/client'
 import { PrintExportPanel, type OutputFormat } from '../../components/PrintExportPanel'
+import { useIntensityOperation } from '../analysis/IntensityOutput'
 
-export function IntensityExportPanel({ token, runId, legacyIds = [], disabled, canPrint, onBusyChange, onToast }: {
-  token: string; runId?: number; legacyIds?: number[]; disabled: boolean; canPrint: boolean
+export function IntensityExportPanel({ token, runId, legacyIds = [], hidden, disabled, canPrint, onBusyChange, onToast }: {
+  token: string; runId?: number; legacyIds?: number[]; hidden?: boolean; disabled: boolean; canPrint: boolean
   onBusyChange: (busy: boolean) => void; onToast: (message: string) => void
 }) {
   const [printers, setPrinters] = useState<PrinterOption[]>([])
+  const { busy, isCurrent, runOperation } = useIntensityOperation(token, runId ?? legacyIds.join(','), !hidden)
   useEffect(() => {
     let current = true
     void request<{printers: PrinterOption[]}>('/api/v1/analyses/printers', { headers: {Authorization: `Bearer ${token}`} })
@@ -20,5 +22,6 @@ export function IntensityExportPanel({ token, runId, legacyIds = [], disabled, c
     body: JSON.stringify(legacyIds.length ? {record_ids:legacyIds,format,printer_name:format === 'print' ? printer : undefined} : {save_intensity:false,print_intensity:format === 'print',print_to_text:false,save_positions:false,
       export_format: format === 'print' ? null : format, printer_name: format === 'print' ? printer : undefined})
   })
-  return <PrintExportPanel printers={printers} disabled={disabled || (!runId && !legacyIds.length)} canPrint={canPrint} execute={execute} onBusyChange={onBusyChange} onToast={onToast}/>
+  return <PrintExportPanel printers={printers} disabled={disabled || busy || (!runId && !legacyIds.length)} canPrint={canPrint}
+    isCurrent={isCurrent} runOperation={runOperation} execute={execute} onBusyChange={onBusyChange} onToast={onToast}/>
 }

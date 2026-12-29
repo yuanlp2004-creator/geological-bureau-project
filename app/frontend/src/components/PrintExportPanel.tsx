@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, Printer } from 'lucide-react'
 import type { PrinterOption } from '../api'
+import { ApiError } from '../api/client'
 import { saveFile } from '../platform/files'
 import { FormFeedback, useFormFeedback } from './FormFeedback'
 
 export type OutputFormat = 'excel' | 'pdf' | 'print'
 type Output = { files?: Array<{ filename: string; content_base64: string; media_type: string }>; print_job?: { status: string } }
+
+export function printStatusMessage(status?: string, printer?: string) {
+  if (status === 'queued') return printer ? `打印任务已提交到 Windows 队列：${printer}` : '打印已提交到 Windows 队列'
+  if (status === 'cancelled') return '已取消 Windows 打印'
+  if (status === 'failed') return '打印失败'
+  return '打印结果未确认，请先核对打印队列'
+}
 
 export function PrintExportPanel({ printers, disabled, canPrint, execute, onBusyChange, onToast, inPreview = false,
   confirmBeforeOutput = false, isCurrent = () => true, runOperation }: {
@@ -36,7 +44,7 @@ export function PrintExportPanel({ printers, disabled, canPrint, execute, onBusy
       const result = await execute(format, printer)
       if (!isCurrent()) return
       if (format === 'print') {
-        onToast(result.print_job?.status === 'cancelled' ? '已取消 Windows 打印' : `打印任务已提交到 Windows 队列：${printer}`)
+        onToast(printStatusMessage(result.print_job?.status, printer))
       } else {
         const files = result.files ?? []
         if (!files.length) throw new Error('未生成导出文件')
@@ -50,7 +58,12 @@ export function PrintExportPanel({ printers, disabled, canPrint, execute, onBusy
         if (isCurrent()) onToast(saved ? `${format === 'excel' ? 'Excel' : 'PDF'} 文件已保存` : '已取消保存')
       }
     } catch (error) {
-      if (isCurrent()) feedback.report(error, format === 'print' ? '打印失败' : '导出失败', {
+      if (!isCurrent()) return
+      if (format === 'print' && error instanceof ApiError && error.code === 'request_outcome_unknown') {
+        feedback.show(printStatusMessage())
+        return
+      }
+      feedback.report(error, format === 'print' ? '打印失败' : '导出失败', {
         printer_not_found: 'printer_name', report_format_invalid: 'format',
       })
     }

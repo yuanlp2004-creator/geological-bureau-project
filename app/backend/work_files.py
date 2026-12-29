@@ -97,10 +97,30 @@ class WorkFiles:
         self.default = database.path.parent.resolve() / WORK_FOLDER
         self._lock = Lock()
 
-    def _pending(self):
-        with self.database.read() as db:
-            return [json.loads(row[0]) for row in db.execute(
-                "SELECT value_json FROM app_settings WHERE key GLOB ? ORDER BY updated_at DESC", (_FAILED + "*",))]
+    @staticmethod
+    def _discarded(db, kind, source_id):
+        if kind in {"sample", "evaporation"}:
+            from .modules.acquisition import capture_file_discarded
+            return capture_file_discarded(db, kind, source_id)
+        if kind == "dispersion":
+            from .modules.dispersion import dispersion_file_discarded
+            return dispersion_file_discarded(db, source_id)
+        return False
+
+    def _pending(self, *, retry=False):
+        with (self.database.write() if retry else self.database.read()) as db:
+            if retry:
+                db.execute("BEGIN IMMEDIATE")
+            pending = []
+            rows = db.execute("SELECT key, value_json FROM app_settings WHERE key GLOB ? ORDER BY updated_at DESC",
+                              (_FAILED + "*",)).fetchall()
+            for row in rows:
+                item = json.loads(row["value_json"])
+                if not self._discarded(db, item["kind"], item["source_id"]):
+                    pending.append(item)
+                elif retry:
+                    db.execute("DELETE FROM app_settings WHERE key=?", (row["key"],))
+            return pending
 
     def status(self) -> dict:
         pending = self._pending()
@@ -129,7 +149,7 @@ class WorkFiles:
             directory = self.default
             ensure_work_folder(directory)
             if kind == "sample":
-                from .modules.acquisition.work_files import write_sample
+                from .modules.acquisition import write_sample
                 path = _publish(directory, stem, ext, lambda p: write_sample(self.database, source_id, p))
             elif kind == "dispersion":
                 from .modules.dispersion import write_dispersion
@@ -138,7 +158,7 @@ class WorkFiles:
                 from .modules.acquisition import write_evaporation
                 path = _publish(directory, stem, ext, lambda p: write_evaporation(self.database, source_id, p))
             else:
-                from .modules.analysis.work_files import write_analysis
+                from .modules.analysis import write_analysis
                 path = _publish(directory, stem, ext, lambda p: write_analysis(self.database, source_id, kind, p))
         except Exception as exc:
             _log.warning("Cannot save %s #%s", kind, source_id, exc_info=True)
@@ -146,6 +166,10 @@ class WorkFiles:
             message = f"{label} #{source_id} 已入库，文件未保存。{reason}。可在软件设置中重新保存。"
             details = {"kind": kind, "source_id": source_id, "name": name, "message": message}
             with self.database.write() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if self._discarded(db, kind, source_id):
+                    db.execute("DELETE FROM app_settings WHERE key=?", (key,))
+                    return
                 _put(db, key, details)
                 record_event(db, existing_actor_id(db, actor), "work_file.failed", kind, source_id, details)
             severity = "error"
@@ -159,7 +183,7 @@ class WorkFiles:
 
     def retry(self, actor: int) -> dict:
         with self._lock:
-            for item in self._pending():
+            for item in self._pending(retry=True):
                 self._save(item["kind"], item["source_id"], actor, item["name"])
         return self.status()
 
@@ -193,7 +217,7 @@ class WorkFiles:
             return open_method_file(self.database, path, actor,
                                     archived_calibrations=DispersionService.archived_calibration_ids)
         if kind == "sample":
-            from .modules.acquisition.work_files import open_sample
+            from .modules.acquisition import open_sample
             result = open_sample(self.database, path, actor, full_time_only=purpose == "full-time")
             source_id = result["sample_ids"][0]
         elif kind == "dispersion":
@@ -205,7 +229,7 @@ class WorkFiles:
             result = open_evaporation(self.database, path, actor)
             source_id = result["task_id"]
         else:
-            from .modules.analysis.work_files import open_analysis
+            from .modules.analysis import open_analysis
             result = open_analysis(self.database, path, kind, actor)
             source_id = result["run_id"]
         with self.database.write() as db:

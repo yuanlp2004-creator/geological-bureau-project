@@ -45,7 +45,7 @@ class Runtime:
         self.service = AppService(self.database, config.runtime_log_path)
         self.messages = RuntimeMessages(self.service)
         self.work_files = WorkFiles(self.database, self.service)
-        self.auth_service = AuthService(self.database)
+        self.auth_service = AuthService(self.database, desktop_admin=bool(process_key) and config.provision_desktop_admin)
         self.activation = ActivationService(config.startup_dir or config.data_dir, config.activation_public_key)
         self.support_diagnostics = SupportDiagnostics()
         self.process_key = process_key
@@ -72,7 +72,7 @@ class Runtime:
         return LegacyMigrationService(self.database)
 
     def sample_queue_service(self) -> SampleQueueService:
-        return SampleQueueService(self.database)
+        return SampleQueueService(self.database, name_locked=AcquisitionService.queue_name_locked)
 
     def spectrum_migration_service(self) -> SpectrumMigrationService:
         return SpectrumMigrationService(self.database)
@@ -103,6 +103,7 @@ class Runtime:
         return self._stateful_service(
             '_device_service_instance', DeviceService, exit_gate=self.device_exit_gate,
             ownership=self.device_ownership,
+            capture_profile_checks=(AcquisitionService.uses_device_profile, DispersionService.uses_device_profile),
             on_serial_notice=partial(self.messages.serial_notice, source='devices'),
         )
 

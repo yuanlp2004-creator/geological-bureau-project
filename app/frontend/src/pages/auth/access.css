@@ -90,6 +90,7 @@
   justify-content: center;
   margin-top: 4px;
 }
+.auth-form-panel > .auth-reset-status { color: var(--ink); font-weight: 600; }
 .auth-error {
   display: flex;
   align-items: flex-start;
@@ -146,6 +147,23 @@
 .auth-table-wrap {
   overflow-x: auto;
   margin-top: 17px;
+}
+.user-row-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  white-space: nowrap;
+}
+.user-password-dialog > form {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+.user-password-dialog > p {
+  overflow-wrap: anywhere;
+}
+.user-password-dialog > p strong {
+  color: var(--ink);
 }
 .auth-table {
   width: 100%;
@@ -220,7 +238,4 @@
 .inline-form .primary-button,
 .inline-form .secondary-button {
   justify-self: start;
-}
-.role-create-form {
-  margin-top: 23px;
 }

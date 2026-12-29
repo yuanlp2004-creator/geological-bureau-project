@@ -423,6 +423,23 @@ def test_legacy_standard_list_matches_screenshot_and_uses_raw_fit(tmp_path: Path
     assert evaluate_curve(after["fit"], 200, "logarithmic") == pytest.approx(
         after["diagnostics"]["points"][-1]["calculated_value"], rel=1e-6)
 
+    import pymupdf
+    for mode in ("text", "image"):
+        html = service.curve_preview(run_id, after["id"], mode)
+        assert "参与拟合 8" in html and "停用 1" in html
+        pdf, _ = service.print_curve(run_id, after["id"], mode)
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            page = document[0]
+            text = page.get_text()
+            assert "参与拟合 8" in text and "停用 1" in text
+            if mode == "text":
+                assert "未参与" in text and "未参与" in html
+            else:
+                assert html.count("class='inactive'") == 1
+                markers = [path for path in page.get_drawings() if len(path["items"]) == 4
+                           and all(item[0] == "c" for item in path["items"])]
+                assert len(markers) == 9 and sum(marker["fill"] is None for marker in markers) == 1
+
 
 def test_range_diagnostics_follow_legacy_single_precision_and_preserve_values():
     # An unconstrained least-squares line need not pass through its last standard.

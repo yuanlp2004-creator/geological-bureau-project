@@ -3,6 +3,12 @@ import {
   type MethodConditions,
   type SpectralLineInput
 } from '../../api'
+import { roundHalfEven } from '../../components/legacyObservation'
+
+// 旧版 Step2Point 先取最近的整点，ToString 再将物理 CCD 和点位转成从 1 开始的编号。
+export function formatCcdPoint(ccd: number, point: number) {
+  return `(${ccd + 1}, ${roundHalfEven(point) + 1})`
+}
 
 export function methodExposureMode(conditions: MethodConditions, lines: SpectralLine[]) {
   return conditions.exposure_mode ?? (conditions.legacy_exposure_mode || lines.some(

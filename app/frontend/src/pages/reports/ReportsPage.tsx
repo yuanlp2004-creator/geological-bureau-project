@@ -106,7 +106,10 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     setDetailError(null)
     try {
       const next = await api.report(token, report.id)
-      if (requestId === detailRequest.current) setActive(next)
+      if (requestId === detailRequest.current) {
+        setActive(next)
+        setSelected(next)
+      }
     } catch (error) {
       if (requestId === detailRequest.current) {
         const message = error instanceof Error ? error.message : '无法读取报告详情'
@@ -116,6 +119,11 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     } finally {
       if (requestId === detailRequest.current) setDetailLoading(false)
     }
+  }
+  const refreshReports = () => {
+    void load()
+    // A draft can have been confirmed elsewhere, even outside the first page.
+    if (selected) void selectReport(selected)
   }
   const create = async (input: ReportDraft) => {
     if (!currentSource) return onToast('请先打开要建立报告的数据')
@@ -139,6 +147,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
     } catch (error) {
       if (requestId === detailRequest.current) createFeedback.report(error, '报告建立失败', {
         report_template_not_found: 'template_key', report_arrangement_invalid: 'arrangement',
+        report_matrix_ambiguous: 'table_layout',
         report_dat_selection_invalid: 'legacy_result_ids', report_runs_invalid: 'analysis_run_ids',
         report_rows_empty: Object.entries(input.filters).filter(([, value]) => value.trim()).map(([key]) => `filters.${key}`),
       })
@@ -180,7 +189,7 @@ export function ReportsPage({ source, onSourceChange, actionsTarget, actionsActi
   const listed = selected && !reports.some(item => item.id === selected.id) ? [...reports, active ?? selected] : reports
   return <div className="page-content reports-page refined-page remaining-page" data-testid="reports-page">
     <OutputFileActions catalog={catalog} target={actionsTarget} disabled={building || outputBusy}
-      canReadAnalysis={canReadAnalysis} onChoose={choose} onRefresh={load} />
+      canReadAnalysis={canReadAnalysis} onChoose={choose} onRefresh={refreshReports} />
     <div className="reports-grid">
       <ReportBuilder key={currentSource ? `${currentSource.kind}-${currentSource.id}` : 'empty'} source={currentSource}
         sourcePicker={<OutputSourceSelect catalog={catalog} disabled={building || outputBusy}

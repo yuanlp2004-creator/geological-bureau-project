@@ -129,22 +129,11 @@ try {
   await navigate(admin, 'system', '用户与权限', '.auth-page')
   const roles = await call(admin, '/api/v1/roles')
   assert.equal(roles.length, 4)
-  await admin.getByRole('button', { name: '自定义角色', exact: true }).click()
   const analyst = roles.find(role => role.name === 'analyst')
-  await admin.getByLabel('角色权限模板').selectOption(String(analyst.id))
-  const methodGroup = admin.getByRole('checkbox', { name: '整组选取：方法与谱线' }).locator('xpath=ancestor::fieldset')
-  await methodGroup.locator('summary').click()
-  await admin.getByRole('checkbox', { name: '方法与谱线：新增、编辑与删除', exact: true }).check()
-  for (const [group, label] of [['分析与标准曲线', '测量与分析'], ['蒸发与样品摄谱', '执行样品与蒸发摄谱']]) {
-    const field = admin.getByRole('checkbox', { name: `整组选取：${group}` }).locator('xpath=ancestor::fieldset')
-    await field.locator('summary').click()
-    assert.equal(await admin.getByRole('checkbox', { name: `${group}：${label}` }).isChecked(), true)
-  }
-  await admin.getByLabel('新角色名称', { exact: true }).fill('复核岗位')
-  const createRole = admin.waitForResponse(response => response.url().endsWith('/api/v1/roles')
-    && response.request().method() === 'POST')
-  await admin.getByRole('button', { name: '创建角色', exact: true }).click()
-  const custom = await (await createRole).json()
+  await admin.locator('.auth-role-card').first().waitFor()
+  assert.equal(await admin.getByRole('button', { name: '自定义角色' }).count(), 0)
+  // Build a previously assigned role through the compatibility API for the authorization checks.
+  const custom = await call(admin, '/api/v1/roles', {name:'复核岗位', permission_keys:[...analyst.permission_keys, 'methods.write']})
   assert.deepEqual(custom.permission_keys.sort(), [...analyst.permission_keys, 'methods.write'].sort())
   for (const [username, role] of [['custom-qa', custom], ['analyst-qa', analyst],
     ['auditor-qa', roles.find(role => role.name === 'read_only_auditor')]]) {
@@ -160,7 +149,7 @@ try {
     method_id: method.id, method_version: 1, ccd_indices: [0],
     pre_excitation_seconds: 0, burn_frame_count: 2, dark_frame_count: 1
   })
-  checks.push('管理员按分析员模板从界面创建第五种角色，并单独增加方法增删权限')
+  checks.push('桌面不提供角色编辑，既有复核岗位仍按原授权处理')
 
   for (const [username, canWrite, canExecute] of [['custom-qa', true, true], ['analyst-qa', false, true], ['auditor-qa', false, false]]) {
     const isolated = await browser.newContext({ viewport: { width: 1440, height: 1000 } })

@@ -1,7 +1,7 @@
 """为已安装的 GeoSpectrum 数据提供崩溃安全的启动迁移。
 
-正式数据库仅作为只读输入：先取得稳定的数据库与 WAL 快照，
-再升级并校验暂存副本，只有全部成功后才原子切换。
+先取得稳定的数据库与 WAL 快照，再升级并校验暂存副本。
+最后通过 SQLite 事务发布完整副本，不拆开替换主库和 WAL。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import sqlite3
 import tempfile
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -119,11 +119,12 @@ def _source_snapshot(source: Path):
         for _attempt in range(3):
             source_wal = source.with_name(source.name + "-wal")
             before = _source_hashes(source)
-            shutil.copy2(source, snapshot)
+            # Keep scratch copies writable even if the installation was read-only.
+            shutil.copyfile(source, snapshot)
             snapshot_wal = snapshot.with_name(snapshot.name + "-wal")
             snapshot_wal.unlink(missing_ok=True)
             if source_wal.exists():
-                shutil.copy2(source_wal, snapshot_wal)
+                shutil.copyfile(source_wal, snapshot_wal)
             if _source_hashes(source) == before:
                 yield snapshot, before
                 return
@@ -134,24 +135,29 @@ def _source_snapshot(source: Path):
 
 def _source_hashes(source: Path) -> dict[str, str | None]:
     wal = source.with_name(source.name + "-wal")
-    return {"database": _sha256(source), "wal": _sha256(wal) if wal.exists() else None}
+    # A guard connection may create a zero-length WAL without writing any frames.
+    return {"database": _sha256(source), "wal": _sha256(wal) if wal.exists() and wal.stat().st_size else None}
+
+
+def _inspect_connection(connection: sqlite3.Connection) -> dict[str, Any]:
+    integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
+    foreign_key_errors = len(connection.execute("PRAGMA foreign_key_check").fetchall())
+    row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+    schema_version = int(row[0] or 0)
+    if integrity != "ok" or foreign_key_errors:
+        raise UpgradeError(
+            f"database verification failed: integrity={integrity}, foreign_key_errors={foreign_key_errors}"
+        )
+    return {"integrity": integrity, "foreign_key_errors": foreign_key_errors, "schema_version": schema_version}
 
 
 def _inspect(path: Path) -> dict[str, Any]:
     try:
         with closing(_connect_readonly(path)) as connection:
             connection.execute("PRAGMA foreign_keys=ON")
-            integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
-            foreign_key_errors = len(connection.execute("PRAGMA foreign_key_check").fetchall())
-            row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
-            schema_version = int(row[0] or 0)
+            return _inspect_connection(connection)
     except (OSError, sqlite3.DatabaseError) as exc:
         raise UpgradeError(f"database inspection failed: {exc}") from exc
-    if integrity != "ok" or foreign_key_errors:
-        raise UpgradeError(
-            f"database verification failed: integrity={integrity}, foreign_key_errors={foreign_key_errors}"
-        )
-    return {"integrity": integrity, "foreign_key_errors": foreign_key_errors, "schema_version": schema_version}
 
 
 def _table_counts(path: Path) -> dict[str, int]:
@@ -175,6 +181,58 @@ def copy_verified_database(source: Path, replica: Path) -> None:
     _inspect(replica)
     if _table_counts(replica) != _table_counts(source):
         raise UpgradeError("数据复制前后记录数不一致")
+
+
+def _guard_windows_files(path: Path, stack: ExitStack) -> None:
+    """Read-only handles: do not let SQLite checkpoint or change the old wal-index."""
+    import _winapi
+    import ctypes
+    from ctypes import wintypes
+    from msvcrt import get_osfhandle
+
+    wal = path.with_name(path.name + "-wal")
+    share_read = 1
+    fail_immediately = 1
+    try:
+        for source in (path, wal) if wal.exists() else (path,):
+            handle = _winapi.CreateFile(str(source), _winapi.GENERIC_READ, share_read, 0, _winapi.OPEN_EXISTING, 0, 0)
+            stack.callback(_winapi.CloseHandle, handle)
+        return
+    except OSError as exc:
+        if exc.winerror != 32:  # ERROR_SHARING_VIOLATION
+            raise
+
+    # An idle WAL client may already have writable handles. Take shared read
+    # locks over all three files, including future appends, or refuse to publish.
+    # A writer's exclusive lock must fail before it changes the database.
+    class Overlapped(ctypes.Structure):
+        _fields_ = [("internal", ctypes.c_size_t * 2), ("offset", wintypes.DWORD * 2), ("event", wintypes.HANDLE)]
+
+    lock_file = ctypes.WinDLL("kernel32", use_last_error=True).LockFileEx
+    lock_file.argtypes = [wintypes.HANDLE, *([wintypes.DWORD] * 4), ctypes.POINTER(Overlapped)]
+    lock_file.restype = wintypes.BOOL
+    for source in (path, path.with_name(path.name + "-shm"), wal):
+        stream = stack.enter_context(source.open("rb"))
+        if not lock_file(get_osfhandle(stream.fileno()), fail_immediately, 0, 0xFFFFFFFF, 0xFFFFFFFF, ctypes.byref(Overlapped())):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+@contextmanager
+def _guard_legacy_source(path: Path, expected: dict[str, str | None]):
+    """Prevent a writer from committing between the final comparison and directory publication."""
+    with ExitStack() as stack:
+        try:
+            if os.name == "nt":
+                _guard_windows_files(path, stack)
+            else:
+                guard = stack.enter_context(closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)))
+                guard.execute("BEGIN IMMEDIATE")
+            actual = _source_hashes(path)
+        except (OSError, sqlite3.Error) as exc:
+            raise UpgradeError("无法锁定原数据库，请关闭旧程序后重试") from exc
+        if actual != expected:
+            raise UpgradeError("原数据库在复制过程中已变化，请关闭旧程序后重试")
+        yield
 
 
 def prepare_legacy_data_directory(legacy_data_dir: Path, data_dir: Path) -> dict[str, Any]:
@@ -232,6 +290,7 @@ def prepare_legacy_data_directory(legacy_data_dir: Path, data_dir: Path) -> dict
             "legacy_data_dir": str(legacy_data_dir),
             "data_dir": str(data_dir),
             "source_database_sha256": source_hashes["database"],
+            "source_wal_sha256": source_hashes["wal"],
             "target_database_sha256": _sha256(staged_database),
             "schema_version": int(staged_after["schema_version"]),
             "table_counts": staged_counts,
@@ -240,15 +299,42 @@ def prepare_legacy_data_directory(legacy_data_dir: Path, data_dir: Path) -> dict
         (staging / "legacy-data-migration.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        _replace_with_retry(staging, data_dir)
+        with _guard_legacy_source(source_database, source_hashes):
+            _replace_with_retry(staging, data_dir)
         return result
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
 
+def _apply_snapshot(path: Path, destination: sqlite3.Connection) -> None:
+    # SQLite owns the destination transaction. If the process dies, recovery
+    # sees either the old database or the complete copy (including its WAL).
+    with closing(_connect_readonly(path)) as source:
+        source.backup(destination)
+
+
+@contextmanager
+def _upgrade_destination(path: Path, expected: dict[str, str | None]):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
+        # Check for commits during the hash pass as well as before it. Keep
+        # exclusive locking after COMMIT: backup() requires an idle destination.
+        version = db.execute("PRAGMA data_version").fetchone()[0]
+        if _source_hashes(path) != expected:
+            raise UpgradeError("database changed before switching to the staged upgrade")
+        try:
+            db.execute("PRAGMA locking_mode=EXCLUSIVE")
+            db.execute("BEGIN EXCLUSIVE")
+            db.commit()
+        except sqlite3.OperationalError as exc:
+            raise UpgradeError("数据库升级无法取得独占访问，请关闭其他实例后重试") from exc
+        if db.execute("PRAGMA data_version").fetchone()[0] != version:
+            raise UpgradeError("database changed before switching to the staged upgrade")
+        yield db
+
+
 def prepare_database_upgrade(database_path: Path) -> dict[str, Any]:
-    """Validate an upgrade on a copy, then atomically replace the live database."""
+    """Validate an upgrade on a copy, then atomically publish it through SQLite."""
 
     database_path = database_path.expanduser().resolve()
     if not database_path.exists():
@@ -273,7 +359,7 @@ def prepare_database_upgrade(database_path: Path) -> dict[str, Any]:
         fd, staged_name = tempfile.mkstemp(prefix="upgrade-", suffix=".sqlite3", dir=temp_dir)
         os.close(fd)
         staged_path = Path(staged_name)
-        switched = False
+        report_path = staged_path.with_suffix(".json")
         try:
             with (
                 closing(_connect_readonly(snapshot_database)) as source,
@@ -291,38 +377,34 @@ def prepare_database_upgrade(database_path: Path) -> dict[str, Any]:
                 raise UpgradeError(f"staged migration stopped at schema v{staged_after['schema_version']}")
             source_hash = source_hashes["database"]
             backup_hash = _sha256(backup_path)
-            if _source_hashes(database_path) != source_hashes:
-                raise UpgradeError("database changed before switching to the staged upgrade")
-            os.replace(staged_path, database_path)
-            switched = True
-            for suffix in ("-wal", "-shm"):
-                sidecar = database_path.with_name(database_path.name + suffix)
-                if sidecar.exists() and sidecar.resolve().parent == data_dir:
-                    sidecar.unlink(missing_ok=True)
-            after = _inspect(database_path)
-            result = {
-                "status": "upgraded",
-                "from_schema_version": current,
-                "to_schema_version": SCHEMA_VERSION,
-                "backup_path": str(backup_path),
-                "source_sha256": source_hash,
-                "backup_sha256": backup_hash,
-                "before": backup_before,
-                "after": after,
-            }
-            (data_dir / "last-upgrade.json").write_text(
-                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            return result
-        except Exception:
-            if switched and backup_path.exists():
-                rollback_fd, rollback_name = tempfile.mkstemp(prefix="rollback-", suffix=".sqlite3", dir=temp_dir)
-                os.close(rollback_fd)
-                rollback_path = Path(rollback_name)
+            with _upgrade_destination(database_path, source_hashes) as live:
+                _apply_snapshot(staged_path, live)
                 try:
-                    shutil.copy2(backup_path, rollback_path)
-                    os.replace(rollback_path, database_path)
-                finally:
-                    rollback_path.unlink(missing_ok=True)
-            staged_path.unlink(missing_ok=True)
-            raise
+                    after = _inspect_connection(live)
+                    if after != staged_after:
+                        raise UpgradeError("database does not match the verified upgrade")
+                    result = {
+                        "status": "upgraded",
+                        "from_schema_version": current,
+                        "to_schema_version": SCHEMA_VERSION,
+                        "backup_path": str(backup_path),
+                        "source_sha256": source_hash,
+                        "source_wal_sha256": source_hashes["wal"],
+                        "backup_sha256": backup_hash,
+                        "before": backup_before,
+                        "after": after,
+                    }
+                    report_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+                    os.replace(report_path, data_dir / "last-upgrade.json")
+                    return result
+                except Exception:
+                    if _sha256(backup_path) != backup_hash:
+                        raise UpgradeError("upgrade backup changed before rollback")
+                    _apply_snapshot(backup_path, live)
+                    if _inspect_connection(live) != backup_before:
+                        raise UpgradeError("database rollback verification failed")
+                    raise
+        finally:
+            report_path.unlink(missing_ok=True)
+            for suffix in ("", "-wal", "-shm"):
+                staged_path.with_name(staged_path.name + suffix).unlink(missing_ok=True)

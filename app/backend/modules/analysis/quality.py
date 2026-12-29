@@ -11,6 +11,7 @@ from .errors import AnalysisError
 from .serialization import _json, _sha
 from .algorithms import repeat_statistics
 from .repository import AnalysisRepository
+from .measurement_evidence import measurement_details
 from .rules import _measurement_flags, _measurement_warnings, _qc_group_publishable
 from ..acquisition import AcquisitionService, SampleQueries
 
@@ -49,21 +50,21 @@ class QualityService:
                 latest[int(decision["line_result_id"])] = decision
         rows = db.execute(
             "SELECT lr.id AS line_result_id, lr.line_id, lr.element, lr.wavelength_nm, lr.quantitative_signal,"
-            " lr.intermediates_json,"
             " lr.result_sha256 AS source_sha256, ars.sample_name, ars.position AS sample_position,"
             " s.repeat_index, s.sample_kind, s.task_id AS acquisition_task_id FROM analysis_line_results lr "
             "JOIN analysis_run_samples ars ON ars.run_id=lr.run_id AND ars.position=lr.sample_position "
             f"JOIN {SampleQueries.REPEATS_SQL} s ON s.id=ars.acquisition_sample_id "
-            "WHERE lr.run_id=? AND lr.line_type='analysis' ORDER BY s.task_id, lr.line_position, s.repeat_index",
+            "WHERE lr.run_id=? AND lr.line_type='analysis' ORDER BY ars.position, lr.line_position",
             (run_id,),
         ).fetchall()
-        if numbered is not None:
-            rows.sort(key=lambda row: (row["sample_position"], row["line_result_id"]))
+        # A task identifies a repeated sample. Its first position in this run
+        # determines display order, including after non-adjacent repeats move.
         grouped: dict[tuple[int, str], list[sqlite3.Row]] = {}
         for row in rows:
             group = numbered[row["sample_position"]]["sample_group_position"] if numbered is not None else row["acquisition_task_id"]
             grouped.setdefault((group, str(row["line_id"])), []).append(row)
         groups: list[dict[str, Any]] = []
+        measurements = measurement_details(db, run_id)
         management_tasks = AcquisitionService.management_task_ids(db)
         for (group_id, line_id), members in grouped.items():
             member_payload: list[dict[str, Any]] = []
@@ -72,7 +73,7 @@ class QualityService:
                 decision = latest.get(int(row["line_result_id"]))
                 included = True if decision is None else bool(decision["after_included"])
                 value = float(row["quantitative_signal"])
-                details = json.loads(row["intermediates_json"])
+                details = measurements[row["line_result_id"]]
                 flags = _measurement_flags(details)
                 if included and not flags:
                     included_values.append(value)

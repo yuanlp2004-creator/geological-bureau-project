@@ -98,9 +98,9 @@ def seed_database(path: Path) -> Database:
             (
                 "INSERT INTO result_matrices(import_run_id, source_sha256, record_index, format, "
                 "payload_json, matrix_blob, matrix_sha256) VALUES ('rrun', 'rfingerprint', 0, "
-                "'dat', ?, ?, '')"
+                "'dat', ?, ?, ?)"
             ),
-            (json.dumps(result_payload), result_matrix),
+            (json.dumps(result_payload), result_matrix, hashlib.sha256(result_matrix).hexdigest()),
         )
     return database
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 from .rules import _operational_lines, _analysis_lines, _base_curve_points, _qc_group_publishable, method_baseline
 from .rules import _measurement_flags, _measurement_warnings, internal_standard_diagnostic
+from .measurement_evidence import measurement_details
 
 import json
 import sqlite3
@@ -78,29 +79,30 @@ class AnalysisRepository:
 
 
     @staticmethod
-    def _latest_qc(db: sqlite3.Connection, run_id: int, *, required: bool = True) -> dict | None:
+    def _latest_qc(db: sqlite3.Connection, run_id: int, *, required: bool = True, measurements=None) -> dict | None:
         row = db.execute(
             "SELECT * FROM analysis_qc_snapshots WHERE run_id=? ORDER BY sequence DESC LIMIT 1", (run_id,)
         ).fetchone()
         if row is None and required:
             raise AnalysisError("analysis_qc_missing", "请先计算重复测量质控")
-        return AnalysisRepository._current_qc(db, row) if row else None
+        return AnalysisRepository._current_qc(db, row, measurements) if row else None
 
     @staticmethod
-    def _current_qc(db, row) -> dict:
+    def _current_qc(db, row, measurements=None) -> dict:
         groups = json.loads(row['groups_json'])
-        # 老版本把未寻到峰时的观察值计入均值。仅重建当前视图，保留原快照与报告。
-        invalid = {item["id"]: _measurement_flags(json.loads(item["intermediates_json"])) for item in db.execute(
-            "SELECT id, intermediates_json FROM analysis_line_results WHERE run_id=? AND line_type='analysis' "
-            "AND (json_extract(intermediates_json,'$.search.found')=0 "
-            "OR json_extract(intermediates_json,'$.invalid_internal_standard') IS NOT NULL)", (row["run_id"],),
-        )}
+        # 旧版可能将缺峰或饱和的观察值计入均值。仅重建当前视图，保留原快照与报告。
+        if measurements is None:
+            measurements = measurement_details(db, row["run_id"])
+        invalid = {key: flags for key, item in measurements.items() if (flags := _measurement_flags(item))}
         for group in groups if invalid else ():
             changed = False
             for member in group["members"]:
                 flags = invalid.get(member["line_result_id"])
                 if flags and not flags.items() <= member.items():
                     member.update(flags)
+                    reason = measurements[member["line_result_id"]].get("invalid_internal_standard")
+                    if isinstance(reason, str):
+                        member["internal_error"] = reason
                     changed |= member["included"]
             if changed:
                 group["statistics"] = repeat_statistics([m["value"] for m in group["members"]
@@ -163,7 +165,7 @@ class AnalysisRepository:
             cache[key] = self._current_qc(db, qc)
         groups = self._line_qc_groups(cache[key], curve["line_id"])
         if any(_measurement_warnings(group["members"]) for group in groups):
-            raise AnalysisError("analysis_curve_not_publishable", "所选曲线使用了缺峰或内标无效的重复，请重新拟合")
+            raise AnalysisError("analysis_curve_not_publishable", "所选曲线使用了饱和、缺峰或内标无效的重复，请重新拟合")
         if self._uses_ambiguous_standard(json.loads(curve["points_json"]), self._ambiguous_standards(groups)):
             raise AnalysisError("analysis_standard_number_duplicate", "所选曲线的同名标样来源不明确，请重新选择并拟合")
         method_key = (curve["method_version_id"], curve["calculation_profile"])
@@ -188,7 +190,9 @@ class AnalysisRepository:
             "ORDER BY cs.id DESC", (run_id, line_id),
         )
         for row in candidates:
-            qc = cls._latest_qc(db, row["run_id"])
+            if row["run_id"] not in sources.previous_quality:
+                sources.previous_quality[row["run_id"]] = cls._latest_qc(db, row["run_id"])
+            qc = sources.previous_quality[row["run_id"]]
             groups = cls._line_qc_groups(qc, line_id)
             if (groups and all(_qc_group_publishable(group) for group in groups) and sources.accepts(row)
                     and row["qc_snapshot_id"] in cls._current_line_qc_ids(db, row["run_id"], line_id, qc)):
@@ -323,11 +327,14 @@ class AnalysisRepository:
             source_ids.extend(numbering.get("source_sample_ids") or [])
             result["sample_sources"] = AcquisitionService.analysis_sample_sources(db, list(dict.fromkeys(source_ids)))
         result["line_results"] = []
-        for line in db.execute(
+        line_rows = db.execute(
             "SELECT * FROM analysis_line_results WHERE run_id=? ORDER BY sample_position, line_position", (run_id,)
-        ).fetchall():
+        ).fetchall()
+        measurements = measurement_details(db, run_id, line_rows)
+        for line in line_rows:
             item = dict(line)
-            item["intermediates"] = json.loads(item.pop("intermediates_json"))
+            item.pop("intermediates_json")
+            item["intermediates"] = measurements[item["id"]]
             result["line_results"].append(item)
         # 只有仍待处理的检查点进入当前干预区，历史人工决定另列，不能互相替代。
         checkpoint = db.execute(
@@ -367,7 +374,7 @@ class AnalysisRepository:
             item["groups"] = json.loads(item.pop("groups_json"))
             item["publishable"] = bool(item["publishable"])
             qc_snapshots.append(item)
-        latest_qc_row = self._current_qc(db, qc_rows[-1]) if qc_rows else None
+        latest_qc_row = self._current_qc(db, qc_rows[-1], measurements) if qc_rows else None
         latest_qc = None
         if latest_qc_row:
             latest_qc = qc_snapshots[-1] | {'groups': json.loads(latest_qc_row['groups_json']),

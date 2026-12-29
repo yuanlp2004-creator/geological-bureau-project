@@ -128,9 +128,9 @@ try {
   await checkLayout('method-print-minimum')
   await page.locator('.method-editor-tabs button').filter({ hasText: '方法条件' }).click()
   // The numerical golden fixture intentionally stores more precision than UI step=0.0001.
-  // Normalize these two editing values so this check exercises only the blank frame field.
+  // Normalize the editable wavelength so this check exercises only the blank frame field.
   await page.getByLabel('基线波长 (nm)', { exact: true }).fill('252.2')
-  await page.getByLabel('实际基线波长 (nm)', { exact: true }).fill('252.2')
+  assert.equal(await page.getByLabel('实际基线波长 (nm)', { exact: true }).count(), 0)
   const invalid = page
     .locator('.field')
     .filter({ hasText: /^采样次数/ })

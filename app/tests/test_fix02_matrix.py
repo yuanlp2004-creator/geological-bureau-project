@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import pytest
 from backend.config import AppConfig
 from backend.runtime import Runtime
@@ -50,13 +51,15 @@ def test_dat_matrix_exports_all_values_and_rejects_unsupported_source(tmp_path):
     with database.write() as db:
         source = dict(db.execute("SELECT * FROM result_matrices WHERE id=1").fetchone())
         payload = json.loads(source["payload_json"])
-        payload["matrix_kind"] = "peak_back"
+        payload.update(matrix_kind="peak_back", format="pdt")
+        matrix = struct.pack("<12f", *range(1, 13))
         source.pop("id")
         source.update(
             record_index=1,
             format="pdt",
             payload_json=json.dumps(payload),
-            matrix_blob=struct.pack("<12f", *range(1, 13)),
+            matrix_blob=matrix,
+            matrix_sha256=hashlib.sha256(matrix).hexdigest(),
         )
         identifier = db.execute(
             f"INSERT INTO result_matrices ({','.join(source)}) VALUES ({','.join('?' for _ in source)})",

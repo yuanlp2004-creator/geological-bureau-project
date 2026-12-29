@@ -53,6 +53,9 @@ class SerialAcqAdapter:
         self._end_reply_pending = False
         self._port_failed = False
         self._control = threading.RLock()
+        # stop_debug joins the reader under _control. Serialize stop against
+        # actual writes without making the reader take that lock.
+        self._command_gate = threading.RLock()
         self._cancel = threading.Event()
         self._worker: threading.Thread | None = None
         self._frames: queue.Queue[DeviceEvent] = queue.Queue(maxsize=32)
@@ -141,7 +144,7 @@ class SerialAcqAdapter:
                         dark_seconds: float, dark_count: int, countdown_seconds: float = 0,
                         correlation_id: str, continuous: bool = False, motor_turn=None,
                         connection_test: bool = False, receive_early: bool = False,
-                        sample_capture: bool = False) -> DeviceEvent:
+                        sample_capture: bool = False, debug_stop: threading.Event | None = None) -> DeviceEvent:
         with self._control:
             self._check_exit()
             if self.state != AcquisitionState.CONNECTED or self._worker and self._worker.is_alive():
@@ -167,7 +170,11 @@ class SerialAcqAdapter:
             self._end_reply_pending = False
             self._missing_tail = 0
             self._buffer_status = None
-            self._cancel.clear()
+            if debug_stop is not None:
+                # A stop may already have arrived while the service was preparing.
+                self._cancel = debug_stop
+            else:
+                self._cancel.clear()
             self.capture_phase = "turning" if motor_turn else "countdown"
             self._trace.clear()
             return DeviceEvent("prepared", self.state, correlation_id=correlation_id,
@@ -182,11 +189,12 @@ class SerialAcqAdapter:
             self._worker = threading.Thread(target=self._run, name="legacy-ccd-reader", daemon=True)
             self._worker.start()
 
-    def start_debug(self, *, sample: str, seed: int, fault_frame: int | None, correlation_id: str) -> DeviceEvent:
+    def start_debug(self, *, sample: str, seed: int, fault_frame: int | None, correlation_id: str,
+                    debug_stop: threading.Event | None = None) -> DeviceEvent:
         if fault_frame is not None:
             raise DeviceError("serial_simulation_invalid", "真实设备不支持模拟故障参数")
         event = self.prepare_capture(pre_seconds=0, burn_seconds=1, burn_count=1, dark_seconds=0,
-                                     dark_count=0, continuous=True, correlation_id=correlation_id)
+                                     dark_count=0, continuous=True, correlation_id=correlation_id, debug_stop=debug_stop)
         self.begin_capture()
         return DeviceEvent("started", self.state, correlation_id=correlation_id, message="真实CCD连续调试已开始",
                            details=event.details)
@@ -209,7 +217,14 @@ class SerialAcqAdapter:
 
     def _write(self, payload: bytes) -> None:
         started = time.perf_counter_ns() // 1_000_000
-        count = self._port.write(payload)
+        with self._command_gate:
+            if payload != b"\x00":
+                if self._exit_gate is not None and self._exit_gate.is_set():
+                    self._cancel.set()
+                if self._cancel.is_set():
+                    raise InterruptedError
+                self._command_sent = True  # even a partial start requires stop
+            count = self._port.write(payload)
         self._trace.append({"direction": "tx", "hex": payload.hex(), "bytes": count})
         if count != len(payload):
             self._notice('command_incomplete', '发送指令', started=started, completed='写入不完整',
@@ -258,6 +273,8 @@ class SerialAcqAdapter:
         chunks = empty_reads = 0
         first_ms = None
         while len(payload) < ACQ_BYTES and time.monotonic() < cutoff:
+            if not ending and self._cancel.is_set():
+                raise InterruptedError
             if time.monotonic() >= deadline:
                 if not sample_window or not payload or self._cancel.is_set():
                     break
@@ -270,6 +287,8 @@ class SerialAcqAdapter:
                 exc.details.update(received=len(payload), chunks=chunks, empty_reads=empty_reads,
                                    duration_ms=round((time.perf_counter_ns() - started_ns) / 1e6, 3))
                 raise
+            if not ending and self._cancel.is_set():
+                raise InterruptedError
             if not chunk:
                 empty_reads += 1
                 idle = bool(payload)
@@ -340,6 +359,9 @@ class SerialAcqAdapter:
             raise DeviceError("serial_stop_boundary", "没有可独立确认的本次结束响应，请重试停止")
         stop_cycle = max(self._settings["burn"], self._settings["dark"]) * .25
         payload = self._read_transfer(extra_wait=stop_cycle)
+        self._validate_stop_response(payload)
+
+    def _validate_stop_response(self, payload: bytes) -> None:
         # Legacy end responses may have a non-zero first status. Do not use
         # them as spectra or accept shifted data at the two group boundaries.
         headers = list(payload[::ACQ_FRAME_BYTES])
@@ -411,6 +433,8 @@ class SerialAcqAdapter:
 
     def _capture_frame(self, phase: str, index: int, started: float, *, extra_wait: float = 0,
                        exposure_started_at: float | None = None, next_cycle: float | None = None) -> float:
+        if self._cancel.is_set():
+            raise InterruptedError
         if exposure_started_at is not None:
             exposure_started_at = min(exposure_started_at, time.monotonic())
         receive_start_ms = time.perf_counter_ns() // 1_000_000
@@ -440,6 +464,12 @@ class SerialAcqAdapter:
                     'phase': phase, 'phase_index': index, 'transport': 'serial',
                     'elapsed_ms': (received_at - started) * 1000}))
             return received_at
+        if self._cancel.is_set():
+            # END can already be on the wire when a stop interrupts the last
+            # read. Consume its single reply as a receipt, never a measurement.
+            if self._end_sent:
+                self._validate_stop_response(payload)
+            raise InterruptedError
         received_at = time.monotonic()
         receive_end_ms = time.perf_counter_ns() // 1_000_000
         parsed = self._parse(payload)
@@ -491,7 +521,7 @@ class SerialAcqAdapter:
                             motor.verify_position()
                         except DeviceError as exc:
                             motor_errors.append(exc)
-                            self._cancel.set()
+                            self.request_stop()
                             return
                 monitor = threading.Thread(target=watch_position, name="ccd-motor-position-monitor", daemon=True)
                 monitor.start()
@@ -500,8 +530,9 @@ class SerialAcqAdapter:
                 return
             self.capture_phase = "pre_excitation"
             self._prepare_receiver()
+            if self._cancel.is_set():
+                return
             self._reset_buffers(output=True)
-            self._command_sent = True  # even a partial start requires stop
             self._write(bytes((0xF0, s["pre"], s["burn"], 0 if self._continuous else s["burns"] + s["darks"] + 1, 0xF0)))
             started = time.monotonic()
             pre_ticks = max(8, s["pre"])
@@ -546,12 +577,16 @@ class SerialAcqAdapter:
                     self._notice('clock_corrected', '时钟校正',
                                  suffix=f'第 {index} 帧后，下一次接收调整 {adjustment_ms:+.1f} ms',
                                  frame_index=index - 1, adjustment_ms=round(adjustment_ms, 3))
-                if not self._continuous and index == s["burns"] - 1:
+                if not self._continuous and index == s["burns"] - 1 and not self._cancel.is_set():
                     self._write(bytes((s["dark"],)))
             if s["darks"]:
+                if self._cancel.is_set():
+                    return
                 # wsTurn consumes a complete transition transfer, never a dark frame.
                 transition_start = time.perf_counter_ns() // 1_000_000
                 self._parse(self._read_transfer(extra_wait=s["dark"] * .25))
+                if self._cancel.is_set():
+                    return
                 dark_period = s["dark"] * .25
                 dark_origin = time.monotonic() - self._transfer_seconds
                 self._notice('dark_transition', '状态转换', started=transition_start, completed='转换完成',
@@ -563,7 +598,7 @@ class SerialAcqAdapter:
                     next_cycle = (dark_origin + (index + 2) * dark_period
                                   if s["sample_capture"] and index + 1 < s["darks"] else None)
                     self._capture_frame("dark", index, started, extra_wait=dark_period, next_cycle=next_cycle)
-                    if index == s["darks"] - 2:
+                    if index == s["darks"] - 2 and not self._cancel.is_set():
                         self._write(b"\x00")
             if not self._end_sent or self._end_reply_pending:
                 raise DeviceError("serial_stop_boundary", "未收到本次结束指令对应的最终传输")
@@ -652,8 +687,9 @@ class SerialAcqAdapter:
     def stop_requested(self) -> bool:
         return self._cancel.is_set()
 
-    def request_stop(self) -> None:
-        self._cancel.set()
+    def request_stop(self, *, debug_stop: threading.Event | None = None) -> None:
+        with self._command_gate:
+            (self._cancel if debug_stop is None else debug_stop).set()
 
     def _require_connection_test_finished(self) -> None:
         if self._worker is not None and self._worker.is_alive():
@@ -718,7 +754,7 @@ class SerialAcqAdapter:
 
     def stop_debug(self, *, correlation_id: str) -> DeviceEvent:
         with self._control:
-            self._cancel.set()
+            self.request_stop()
             if self._worker and self._worker.is_alive():
                 timeout = max(self._settings["burn"], self._settings["dark"]) * .25 + 2 * (self._transfer_seconds + self._margin) + 1
                 self._worker.join(timeout=timeout + (60 if self._settings.get("motor_turn") else 0))

@@ -246,7 +246,8 @@ class AnalysisService:
         stored = {
             key: value
             for key, value in candidate.items()
-            if key not in {"spectrum_window", "window_start", "window_end", "intermediates"}
+            # Checkpoint display and advisory information do not change the measurement digest.
+            if key not in {"spectrum_window", "window_start", "window_end", "intermediates", "spectral_quality"}
         }
         digest = _sha(stored | {"intermediates": candidate["intermediates"], "intervention_id": intervention_id})
         db.execute(

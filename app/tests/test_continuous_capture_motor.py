@@ -74,6 +74,49 @@ def test_preliminary_whole_group_keeps_each_angles_frames(tmp_path, kind):
     assert [service.get_task(task)['status'] for task in ids] == ['draft', 'completed']
 
 
+@pytest.mark.parametrize("kind", ["sample", "evaporation", "dispersion"])
+def test_pause_during_sequence_persists_and_resumes_one_copy_of_each_turn(tmp_path, kind, monkeypatch):
+    database, method = seed(tmp_path)
+    add_operator(database)
+    if kind == "sample":
+        service = AcquisitionService(database)
+        ids = [service.create_task(dict(method_id=method, method_version=2))["id"]]
+    else:
+        service, ids = preliminary(database, kind)
+    pause = service.pause_task if kind == "dispersion" else service.pause
+    resume = service.resume_task if kind == "dispersion" else service.resume
+    method_name = "step_task" if kind == "dispersion" else "step"
+    step = getattr(service, method_name)
+    ready, proceed = threading.Event(), threading.Event()
+
+    def delayed_step(*args, **kwargs):
+        ready.set()
+        assert proceed.wait(5)
+        return step(*args, **kwargs)
+
+    monkeypatch.setattr(service, method_name, delayed_step)
+    service.start_sequence(ids[0], 1)
+    try:
+        assert ready.wait(3)
+        assert pause(ids[0])["status"] == "paused"
+        proceed.set()
+        time.sleep(.25)
+        assert service.get_task(ids[0])["status"] == "paused"
+        assert all(service.frames(task) == [] for task in ids)
+        assert resume(ids[0])["status"] == "pre_excitation"
+        wait_for(lambda: service._sequence.current() is None)
+        if kind == "sample":
+            task = service.get_task(ids[0])
+            assert task["status"] == "between_repeats" and task["completed_repeats"] == 1
+            assert [len(service.frames(ids[0], turn_index=i)) for i in range(2)] == [3, 3]
+        else:
+            assert all(service.get_task(task)["status"] == "completed" for task in ids)
+            assert [len(service.frames(task)) for task in ids] == [3, 3]
+    finally:
+        proceed.set()
+        service.shutdown()
+
+
 class FakeMotor:
     key = 'test-only-' + 'k' * 28
 
@@ -166,7 +209,8 @@ def bind(database, profile, motor_server):
         {'method_angle_deg': 17, 'motor_angle_deg': 21},
         {'method_angle_deg': 4, 'motor_angle_deg': -11},
     ])
-    motor_turn.save_motor_binding(database, profile, binding, 1)
+    devices = Runtime(AppConfig(data_dir=database.path.parent), database=database).devices_service()
+    devices.update_motor_binding(profile["id"], binding, 1)
     return motor
 
 
@@ -180,9 +224,10 @@ def test_dual_port_binding_is_profile_scoped_and_keeps_mercury_evidence(tmp_path
         observed_file='observation.csv', ccd_index=0, reference_angle_deg=16.8, reference_peak=201,
         observed_peak=203, target_angle_deg=17)
     angles = [binding.angles[0].model_copy(update={'evidence': evidence}), binding.angles[1]]
+    devices = Runtime(AppConfig(data_dir=tmp_path), database=database).devices_service()
     with pytest.raises(DeviceError, match='两个不同'):
-        motor_turn.save_motor_binding(database, profile, binding.model_copy(update={'motor_port': profile['port']}), 1)
-    motor_turn.save_motor_binding(database, profile, binding.model_copy(update={'angles': angles}), 1)
+        devices.update_motor_binding(profile["id"], binding.model_copy(update={'motor_port': profile['port']}), 1)
+    devices.update_motor_binding(profile["id"], binding.model_copy(update={'angles': angles}), 1)
     assert motor_turn.motor_binding(database, profile['id']).angles[0].evidence == evidence
     assert motor_turn.motor_binding(database, 1) is None
     with database.read() as db:
@@ -345,6 +390,12 @@ def test_single_turn_wait_is_a_closed_reservation(tmp_path, motor_server, wire_f
     assert first.closed and motor.moves == [21]
     assert service._hardware.current().state == 'reserved'
     assert len(service.frames(task_id)) == 3
+    devices = Runtime(AppConfig(data_dir=tmp_path), database=database).devices_service()
+    binding = motor_turn.motor_binding(database, profile["id"])
+    changed = binding.model_copy(update={"calibration_id": "unrelated"})
+    with pytest.raises(DeviceError) as locked:
+        devices.update_motor_binding(profile["id"], changed, 1)
+    assert locked.value.code == "device_busy" and motor_turn.motor_binding(database, profile["id"]) == binding
     evidence = service.frames(task_id, evidence=True, include_points=True)
     assert len(evidence) == 3
     if action == 'continue':
@@ -361,6 +412,9 @@ def test_single_turn_wait_is_a_closed_reservation(tmp_path, motor_server, wire_f
         assert service._hardware.current() is None and motor.moves == [21, -11]
         assert len(service.frames(task_id)) == 6 and second.closed
         assert service.get_task(task_id)['completed_repeats'] == 1
+        with pytest.raises(DeviceError) as locked:
+            devices.update_motor_binding(profile["id"], changed, 1)
+        assert locked.value.code == "device_busy" and motor_turn.motor_binding(database, profile["id"]) == binding
         return
     if action == 'unproven_stop':
         with database.write() as db:

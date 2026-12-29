@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import csv
+from contextlib import ExitStack
 import io
 import json
 import sqlite3
 import uuid
-from ...file_exports import publish_export
+from ...file_exports import export_transaction, publish_export, xml_text as _xml_escape
 from pathlib import Path
 from typing import Any
 from ...db import Database, utc_now
@@ -16,12 +17,7 @@ from .errors import PostProcessingError
 from .serialization import _json, _sha
 from .repository import PostProcessingRepository
 from ..acquisition import AcquisitionError, AcquisitionService
-from ..result_matrix import ResultMatrixError, decode_result_line
-
-
-def _xml_escape(value: Any) -> str:
-    text = str(value)
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+from ..result_matrix import ResultMatrixError, decode_result_line, matrix_metadata, verified_matrix
 
 
 class ExportService:
@@ -110,14 +106,13 @@ class ExportService:
                     row = ResultSources(db).get(int(value))
                     if row is None:
                         raise PostProcessingError("postprocessing_result_not_found", "结果矩阵不存在", status_code=404)
-                    payload = json.loads(row["payload_json"] or "{}")
-                    if payload.get("matrix_kind") not in {"value", "peak_back"}:
-                        raise PostProcessingError("postprocessing_matrix_kind_invalid", "源矩阵类型未识别")
-                    for line_index in range(int(payload.get("line_count") or 0)):
-                        try:
-                            line = decode_result_line(payload, row["matrix_blob"] or b"", line=line_index)
-                        except ResultMatrixError as exc:
-                            raise PostProcessingError(exc.code, str(exc)) from exc
+                    try:
+                        payload = matrix_metadata(row)
+                        matrix = verified_matrix(row, payload, fmt=row["format"])
+                    except ResultMatrixError as exc:
+                        raise PostProcessingError(exc.code, str(exc)) from exc
+                    for line_index in range(payload["line_count"]):
+                        line = decode_result_line(payload, matrix, line=line_index)
                         for point in line["points"]:
                             rows.append(
                                 [
@@ -161,6 +156,12 @@ class ExportService:
                 ):
                     raise PostProcessingError("postprocessing_frame_integrity_failed", "原始帧损坏或 SHA-256 校验失败", status_code=409)
                 frames, _, ccd_count, points = self.repository._raw_frames(row, "burn")
+                indices = json.loads(row["ccd_indices_json"] or "[]")
+                layout_indices = json.loads(row["layout_json"] or "{}").get("ccd_indices")
+                if (not isinstance(indices, list) or len(indices) != ccd_count
+                        or any(type(index) is not int or index < 0 for index in indices)
+                        or len(set(indices)) != ccd_count or (layout_indices and layout_indices != indices)):
+                    raise PostProcessingError("postprocessing_ccd_indices_invalid", "原始谱图的 CCD 编号与布局不一致", status_code=409)
                 if kind == "processed_intensity":
                     for ccd in range(ccd_count):
                         values = [[frame[ccd][point] for frame in frames] for point in range(points)]
@@ -170,7 +171,7 @@ class ExportService:
                                     identifier,
                                     row["source_sha256"],
                                     row["measure_time"],
-                                    ccd,
+                                    indices[ccd],
                                     "mean",
                                     point,
                                     sum(values_at_point) / len(values_at_point),
@@ -186,7 +187,7 @@ class ExportService:
                                         identifier,
                                         row["source_sha256"],
                                         row["measure_time"],
-                                        ccd,
+                                        indices[ccd],
                                         frame_index,
                                         point,
                                         value_at_point,
@@ -293,13 +294,14 @@ class ExportService:
         return "".join(parts).encode("utf-8"), "application/vnd.ms-excel", ".xls"
 
     @staticmethod
-    def _atomic_write(directory: Path, requested_name: str, content: bytes, extension: str, strategy: str) -> Path:
+    def _atomic_write(directory: Path, requested_name: str, content: bytes, extension: str, strategy: str,
+                      *, transaction: ExitStack | None = None) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         safe_name = Path(requested_name).name or "s18-export"
         if not safe_name.lower().endswith(extension):
             safe_name += extension
         try:
-            return publish_export(directory, safe_name, content, extension, strategy)
+            return publish_export(directory, safe_name, content, extension, strategy, transaction=transaction)
         except FileExistsError as exc:
             raise PostProcessingError(
                 "postprocessing_export_exists",
@@ -323,9 +325,12 @@ class ExportService:
         request_key = payload.get("idempotency_key")
         parameters = (_json(record_ids), kind, fmt, str(directory), requested_name, strategy)
         fingerprint = _sha(["postprocessing.export", actor_user_id, request_key] if request_key else [export_id])
-        with self.database.write() as db:
-            # Reserve the SQLite writer before checking the key or publishing the file.
-            db.execute("BEGIN IMMEDIATE")
+        def registered(db: sqlite3.Connection) -> bool:
+            return db.execute(
+                "SELECT 1 FROM postprocessing_exports WHERE id=? AND status='completed'", (export_id,)
+            ).fetchone() is not None
+
+        with export_transaction(self.database, registered) as (files, db):
             if request_key:
                 existing = db.execute(
                     "SELECT * FROM postprocessing_exports WHERE input_sha256=?", (fingerprint,)
@@ -344,7 +349,7 @@ class ExportService:
                 raise PostProcessingError("postprocessing_export_empty", "所选来源没有可导出的数值")
             content, media_type, extension = self._encode([header, *data], fmt)
             content_hash = _sha(content)
-            target = self._atomic_write(directory, requested_name, content, extension, strategy)
+            target = self._atomic_write(directory, requested_name, content, extension, strategy, transaction=files)
             report = {
                 "row_count": len(data),
                 "column_count": len(header),
@@ -352,6 +357,10 @@ class ExportService:
                 "encoding": "utf-8-bom" if fmt in {"txt", "csv"} else "utf-8",
                 "atomic": True,
             }
+            if kind == "raw_intensity":
+                report["frame_index_base"] = {
+                    source: 1 if source.startswith("raw:") else 0 for source in record_ids
+                }
             db.execute(
                 (
                     "INSERT INTO postprocessing_exports(id,input_sha256,status,source_record_ids_json"

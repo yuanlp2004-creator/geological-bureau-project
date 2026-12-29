@@ -8,11 +8,13 @@ import sqlite3
 from typing import Any
 
 from ...db import utc_now
+from ..devices import DeviceProfiles
 from .compensation import compensate, compensation_notices, retain_gap
 from .execution import capture_completed, countdown_tick, frame_received
 from .frame_store import store_damaged, store_event, virtual_time
 from .monitoring import evaluate_event_monitoring, format_anomaly_summary
 from .monitoring_repository import (
+    active_attempt_state,
     attempt_key,
     get_monitoring_state,
     record_decision,
@@ -27,7 +29,7 @@ class CaptureProgress:
         self.repository = repository
         self.database = repository.database
 
-    def start(self, task, session_id, event, actor_user_id, *, single_turn, band_name):
+    def start(self, task, session_id, event, actor_user_id, *, profile, single_turn, band_name):
         from .turns import runtime
         task_id = task["id"]
         now = utc_now()
@@ -37,18 +39,21 @@ class CaptureProgress:
             else AcquisitionState.PRE_EXCITATION.value
         )
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # A draft can be renamed while the adapter is preparing. Recheck
+            # under the same transaction that makes the capture visible.
+            self.repository.check_queue_sample(task, db)
             runtime(db, task_id, single_turn=single_turn)
+            excitation = json.loads(task['excitation_condition_json'] or '{}')
+            excitation['_capture_profile'] = DeviceProfiles(db).snapshot_for_start(profile)
             if band_name is not None:
-                excitation = json.loads(task['excitation_condition_json'] or '{}')
                 excitation['band_name'] = band_name
-                db.execute('UPDATE acquisition_tasks SET sample_name=?, excitation_condition_json=? WHERE id=?',
-                           (band_name, _json(excitation), task_id))
             sample_id = self.repository._create_sample(db, task, sample_name=band_name)
             db.execute(
                 (
                     "UPDATE acquisition_tasks SET status=?, adapter_session_id=?, "
                     "countdown_remaining=?, last_event_json=?, last_message=?, started_at=?, "
-                    "updated_at=? WHERE id=?"
+                    "sample_name=COALESCE(?,sample_name), excitation_condition_json=?, updated_at=? WHERE id=?"
                 ),
                 (
                     next_state,
@@ -57,10 +62,15 @@ class CaptureProgress:
                     _json(event.to_dict()),
                     "预激发已准备" if next_state == "pre_excitation" else "倒计时开始",
                     now,
+                    band_name,
+                    _json(excitation),
                     now,
                     task_id,
                 ),
             )
+            if position := event.details.get("turn_position"):
+                self.repository._message(db, task_id, 'info', 'acquisition.turn.positioned',
+                                         f"转角 {position['angle_deg']:g}° 已到位", position)
             self.repository._message(
                 db, task_id, "info", "task.start", "采集已开始", {"state": next_state, "sample_id": sample_id}
             )
@@ -207,7 +217,7 @@ class CaptureProgress:
         with self.database.write() as db:
             task = self.repository._context(task_id, db)[0]
             sample = self.repository._current_sample(db, task_id, int(task["current_repeat_index"]))
-            state = get_monitoring_state(db, task_id) if isolated or serial else {}
+            state = active_attempt_state(db, task_id) if isolated or serial else {}
             observation = None
             if gap:
                 if state.get('attempt_anomalies') and not state.get('frame_gaps'):
@@ -224,11 +234,8 @@ class CaptureProgress:
                 if len(state['frame_gaps']) == 1:
                     state['pending_gap_id'] = warning_id
                 save_monitoring_state(db, task_id, state)
-            elif isolated and phase == 'burn':
-                observation = evaluate_event_monitoring(frame.ccds, request.binding, request.settings['thresholds'],
-                    radius_override=request.settings['search_radius_points'], selected_ccds=request.ccds)
-                self._record_observation(db, task, state, observation, frame_index, phase, request.turn_index, actor_user_id)
-                save_monitoring_state(db, task_id, state)
+            # Spectral quality belongs to sample analysis. An intact burn frame
+            # never causes a second exposure, even for an old stop/manual policy.
             elapsed = (frame.details["elapsed_ms"] if serial
                        else virtual_time(task, int(sample["repeat_index"]), phase, frame_index))
             if not gap or len(state['frame_gaps']) > 1:
@@ -266,7 +273,7 @@ class CaptureProgress:
         return task, sample, turn_finished, next_state, state.get('frame_gaps', [])
 
     def compensate_gap(self, db, task, sample, turn_index, actor):
-        state = get_monitoring_state(db, task['id'])
+        state = active_attempt_state(db, task['id'])
         summary, evidence = compensate(db, task, sample, state, turn_index)
         other = [kind for kind in state['attempt_anomalies'] if kind != 'frame_fault']
         prior_summary, prior_observation = state['last_summary'], state['observation']
@@ -287,7 +294,7 @@ class CaptureProgress:
                                            fault_kind=kind, selected_ccds=request.ccds)
         task_id = task['id']
         with self.database.write() as db:
-            state = get_monitoring_state(db, task_id)
+            state = active_attempt_state(db, task_id)
             self._record_observation(db, task, state, result, request.frame_index, request.phase, request.turn_index, actor)
             state['last_summary'] += f"（{event.message}）" if event.message else ''
             store_damaged(db, task, sample, request.phase, request.frame_index, event,
@@ -325,9 +332,6 @@ class CaptureProgress:
                        'anomaly_kinds': detected, 'observations': result['observations']}
             self.repository._message(db, task['id'], 'warning', 'monitoring.anomaly', summary, details)
             self.repository._audit(db, actor, 'acquisition.anomaly.detected', task['id'], details)
-        elif not state.get('attempt_anomalies'):
-            state['status'] = 'normal' if result['monitored'] else 'unmonitored'
-            state['observation'] = {**result, 'frame_index': frame_index, 'phase': phase}
 
     @staticmethod
     def _reset_attempt(state):

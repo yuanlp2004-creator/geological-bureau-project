@@ -1,7 +1,8 @@
-"""Pure arc/baseline & peak-position anomaly monitoring and attempt-state helpers."""
+"""Spectral checks used at analysis time and capture fault diagnostics."""
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from statistics import median
 from typing import Any
 
@@ -14,11 +15,15 @@ DEFAULT_MONITORING_THRESHOLDS: dict[str, float] = {
     "peak_position_tolerance": 25.0,
 }
 
-ANOMALY_KINDS: tuple[str, ...] = (
+SPECTRAL_FINDINGS = (
     "baseline_low",
     "baseline_high",
     "baseline_shift",
     "peak_shift",
+)
+
+ANOMALY_KINDS: tuple[str, ...] = (
+    *SPECTRAL_FINDINGS,
     "frame_fault",
     "turn_timeout",
 )
@@ -82,9 +87,9 @@ def normalize_monitoring_config(payload: dict[str, Any] | None) -> dict[str, Any
     }
 
 
-def _prominence(points: list[int], peak: int, start: int, end: int, width: int) -> int:
+def _prominence(points: Sequence[float], peak: int, start: int, end: int, width: int) -> float:
     """Measure the smaller flank drop, without looking past a taller peak."""
-    def drop(step: int) -> int:
+    def drop(step: int) -> float:
         low = points[peak]
         for distance in range(1, width + 1):
             i = peak + step * distance
@@ -96,7 +101,7 @@ def _prominence(points: list[int], peak: int, start: int, end: int, width: int) 
     return min(drop(-1), drop(1))
 
 
-def _window_peak(points: list[int], center: float, radius: int, width: int) -> tuple[int | None, float]:
+def _window_peak(points: Sequence[float], center: float, radius: int, width: int) -> tuple[int | None, float]:
     """Prefer the method line, keeping the full monitoring radius for actual drift."""
     pixel = round(center)
     start = max(0, pixel - radius)
@@ -141,7 +146,7 @@ def _shifted(position: int | None, expected: float, tolerance: float) -> bool:
 
 
 def evaluate_ccd_window(
-    points: list[int],
+    points: Sequence[float],
     ccd_index: int,
     monitor_spec: dict[str, Any] | None,
     thresholds: dict[str, float],
@@ -149,6 +154,7 @@ def evaluate_ccd_window(
     damaged: bool = False,
     fault_kind: str | None = None,
     radius_override: int | None = None,
+    adc_counts: bool = True,
 ) -> dict[str, Any]:
     """Evaluate baseline/positioning windows for one CCD without substituting out-of-window peaks."""
     spec = monitor_spec if monitor_spec and monitor_spec.get('monitored') else {}
@@ -181,9 +187,9 @@ def evaluate_ccd_window(
         detected.append("turn_timeout" if fault_kind == "turn_timeout" else "frame_fault")
     if baseline_monitored and not damaged and points:
         intensity_val = float(baseline_intensity or 0.0)
-        if intensity_val < float(thresholds["baseline_min"]):
+        if adc_counts and intensity_val < float(thresholds["baseline_min"]):
             detected.append("baseline_low")
-        if intensity_val > float(thresholds["baseline_max"]):
+        if adc_counts and intensity_val > float(thresholds["baseline_max"]):
             detected.append("baseline_high")
         if _shifted(baseline_position, baseline_expected, thresholds["baseline_position_tolerance"]):
             detected.append("baseline_shift")

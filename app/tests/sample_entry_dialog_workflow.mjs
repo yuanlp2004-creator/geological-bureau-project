@@ -185,7 +185,7 @@ export async function checkSampleEntryDialog(page, checks) {
   assert.equal(task.sample_name, 'RUN001')
   assert.equal(task.monitoring.anomaly_policy, 'warn')
   assert.equal(task.monitoring.retry_limit, 0)
-  checks.push('手输确认创建队列，新建任务使用刚录入的样号，默认仅告警且零重采')
+  checks.push('手输确认创建队列，新建任务使用刚录入的样号，默认不自动重采')
   await checkAnalysisNameEdits(page, checks)
 }
 

@@ -1,6 +1,6 @@
 # GeoSpectrum 文档索引
 
-本页是 `docs/` 的统一门户。GeoSpectrum 采用 **FastAPI + React 19 / TypeScript + SQLite + Tauri 2**，导航与权限由模块清单统一声明，数据库采用 S10 基线与 `v11–v38` 顺序增量迁移。
+本页是 `docs/` 的统一门户。GeoSpectrum 采用 **FastAPI + React 19 / TypeScript + SQLite + Tauri 2**，导航与权限由模块清单统一声明，数据库采用 S10 基线与 `v11–v39` 顺序增量迁移。
 
 ## 核心文档入口
 
@@ -23,7 +23,7 @@
 | 工作区执行规则 | [AGENTS.md](../AGENTS.md) | 任务入口、事实来源优先级、目录职责与约束 |
 | 模块清单源码 | [manifest.py](../app/backend/modules/manifest.py) | 16 个正式模块、权限、审计动作、能力与导航的唯一来源 |
 | 生成式清单产物 | [manifest.generated.json](../app/manifest.generated.json) | 前端导航与构建工具消费的同步 JSON 契约 |
-| 迁移顺序声明 | [migrations/\_\_init\_\_.py](../app/backend/migrations/__init__.py) | S10 基线与 `v11–v38` 显式迁移顺序（当前 `SCHEMA_VERSION = 38`） |
+| 迁移顺序声明 | [migrations/\_\_init\_\_.py](../app/backend/migrations/__init__.py) | S10 基线与 `v11–v39` 显式迁移顺序（当前 `SCHEMA_VERSION = 39`） |
 | 旧版资料分类索引 | [SpecFile/README.md](../SpecFile/README.md) | 旧版协议、格式、样例与现场谱图副本索引 |
 | 旧版功能研究入口 | [01_功能树_源码整理版.md](../Spec2.02功能研究/01_功能树_源码整理版.md) | 快速定位旧版功能与 Delphi 源码（不替代原件） |
 

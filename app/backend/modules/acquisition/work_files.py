@@ -18,6 +18,25 @@ from .values import AcquisitionError
 _EXTENSIONS = {'averaged': '.cdt', 'full_interval': '.cmt'}
 
 
+def capture_file_discarded(db, kind: str, source_id: int) -> bool:
+    """Only explicit disposal is terminal. A missing or unreadable source is not."""
+    if kind == "sample":
+        row = db.execute(
+            "SELECT 1 FROM acquisition_samples s JOIN acquisition_tasks t ON t.id=s.task_id "
+            "LEFT JOIN acquisition_sample_disposals d ON d.sample_id=s.id "
+            "WHERE s.id=? AND (t.discarded_at IS NOT NULL OR d.sample_id IS NOT NULL)", (source_id,)
+        ).fetchone()
+    elif kind == "evaporation":
+        row = db.execute(
+            "SELECT 1 FROM acquisition_tasks t WHERE t.id=? AND t.task_kind='evaporation' AND "
+            "(t.discarded_at IS NOT NULL OR EXISTS (SELECT 1 FROM acquisition_samples s "
+            "JOIN acquisition_sample_disposals d ON d.sample_id=s.id WHERE s.task_id=t.id))", (source_id,)
+        ).fetchone()
+    else:
+        return False
+    return row is not None
+
+
 def _frame_digest(db, sample, multiple):
     """Bind any interval recalculation to the original accepted frames, even outside a saved exposure."""
     columns = 'phase,frame_index,ccd_index,points_count,points_sha256,points_blob,damaged'

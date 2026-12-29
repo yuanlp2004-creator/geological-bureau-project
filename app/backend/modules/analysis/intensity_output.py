@@ -69,7 +69,7 @@ def intensity_snapshot(db, run_id, run, payload, lines):
             details = json.loads(item["intermediates_json"])
             source = _POINT_SOURCES.get(details.get("position_source"), "历史记录")
             label = f"CCD {item['ccd_index'] + 1} 第 {item['peak_position'] + 1} 点 · {source}"
-            if item["line_type"] == "analysis" and (issue := quantitation_error(details)):
+            if item["line_type"] == "analysis" and (issue := quantitation_error(details, recorded_only=True)):
                 label += f" · {issue['message']}，仅供复核"
             row.append(label)
         table.append(row)

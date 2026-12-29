@@ -506,6 +506,37 @@ def test_sample_sessions_own_their_drafts_even_with_matching_names_and_queue(cli
     assert 'sample_session_id' not in raw['excitation_condition']
 
 
+def test_profile_and_queue_changes_are_rejected_during_final_repeat(client_state):
+    client, _, headers, call, _ = client_state
+    profile, queue = select_context(call)
+    task = call("/acquisitions/sample-sessions", {"name": "末次重复"})
+    task_path = f"/acquisitions/tasks/{task['id']}"
+    settings = f"/devices/profiles/{profile['id']}"
+    rename = f"/sample-queues/{queue['id']}/items/{queue['items'][0]['id']}/rename"
+    assert _one_repeat(call, task)["completed_repeats"] == 1
+    assert _one_repeat(call, task)["completed_repeats"] == 2
+    pending = client.patch("/api/v1" + settings, headers=headers, json={"enabled": False})
+    assert pending.status_code == 409 and pending.json()["detail"]["code"] == "device_busy"
+    call(task_path + "/start", {})
+    active = client.patch("/api/v1" + settings, headers=headers, json={"transport": "serial"})
+    assert active.status_code == 409 and active.json()["detail"]["code"] == "device_busy"
+    call(settings, {"screen_width_mm": 512}, "PATCH")
+    stale = client.post("/api/v1" + rename, headers=headers, json={"post_name": "S2"})
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "queue_item_in_use"
+    for _ in range(12):
+        result = call(task_path + "/step?single_repeat=true", {})
+        if result["status"] == "completed":
+            break
+    assert result["status"] == "completed" and result["completed_repeats"] == 3
+    saved = call("/sample-queues/current")["items"][0]
+    assert saved["spectrum_hash"] == result["result_sha256"] and not saved["post_name"]
+    assert saved["pre_name"] == result["sample_name"]
+    assert all(s["sample_name"] == result["sample_name"] for s in result["samples"])
+    call(settings, {"transport": "serial"}, "PATCH")
+    history = call(task_path)["profile"]
+    assert history["transport"] == "simulator" and history["screen_width_mm"] == 512
+
+
 def test_standard_sample_changed_after_prepare_blocks_start_and_retest(client_state):
     client, runtime, headers, call, _ = client_state
     _, queue = select_context(call)

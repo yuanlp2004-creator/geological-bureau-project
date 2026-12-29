@@ -6,12 +6,27 @@ from .errors import AnalysisError
 
 
 LEGACY_MAX_EXTRA_INTERVALS = 20
+ADC_LIMIT = 65535
+SATURATION_ERROR = ("analysis_capture_saturated", "扫描窗口内信号饱和，无法计算含量")
+INTERNAL_SATURATION = "内标线扫描窗口内信号饱和，无法计算浓度"
 
 
 _INVALID_MEASUREMENTS = {
+    "saturated": SATURATION_ERROR,
     "invalid_internal_standard": ("analysis_qc_internal_standard_invalid", "内标无效"),
     "invalid_peak": ("analysis_qc_peak_missing", "分析线未找到满足方法阈值的峰"),
 }
+_BLOCKING_QC_CODES = frozenset(code for code, _ in _INVALID_MEASUREMENTS.values())
+
+
+def measurement_saturated(intermediates: dict[str, Any]) -> bool:
+    # Older records may only have detector readings. Gaussian height and
+    # background-corrected intensity cannot establish clipping.
+    search = intermediates.get("search") or {}
+    return bool(intermediates.get("saturated")) or any(
+        isinstance(value, (int, float)) and value >= ADC_LIMIT
+        for value in (search.get("peak"), search.get("selected_peak"))
+    )
 
 
 def internal_standard_diagnostic(line: dict, lines: list[dict], reason: str) -> str:
@@ -30,6 +45,8 @@ def internal_standard_diagnostic(line: dict, lines: list[dict], reason: str) -> 
 def _measurement_flags(intermediates: dict[str, Any]) -> dict[str, bool]:
     """缺峰时的兼容读数只供观察。早期无寻峰记录的结果不据此推断失败。"""
     flags = {}
+    if measurement_saturated(intermediates):
+        flags["saturated"] = True
     if intermediates.get("invalid_internal_standard"):
         flags["invalid_internal_standard"] = True
     if (intermediates.get("search") or {}).get("found") is False:
@@ -37,8 +54,11 @@ def _measurement_flags(intermediates: dict[str, Any]) -> dict[str, bool]:
     return flags
 
 
-def quantitation_error(intermediates: dict[str, Any]) -> dict[str, str] | None:
+def quantitation_error(intermediates: dict[str, Any], *, recorded_only: bool = False) -> dict[str, str] | None:
     for flag in _measurement_flags(intermediates):
+        if recorded_only and flag == "saturated" and not intermediates.get("saturated"):
+            # The original native file digest includes its human-readable labels.
+            continue
         code, message = _INVALID_MEASUREMENTS[flag]
         if flag == "invalid_internal_standard" and isinstance(intermediates[flag], str):
             message = intermediates[flag]
@@ -61,8 +81,12 @@ def _measurement_warnings(members: list[dict]) -> list[dict]:
     return warnings
 
 
+def blocking_measurement_warning(group: dict[str, Any]) -> dict[str, Any] | None:
+    return next((w for w in group["warnings"] if w["code"] in _BLOCKING_QC_CODES), None)
+
+
 def _qc_group_publishable(group: dict[str, Any]) -> bool:
-    if any(w["code"] in {"analysis_qc_internal_standard_invalid", "analysis_qc_peak_missing"} for w in group["warnings"]):
+    if blocking_measurement_warning(group):
         return False
     return group['statistics']['effective_count'] > 0 and (
         not group['warnings'] or group['warning_accepted']

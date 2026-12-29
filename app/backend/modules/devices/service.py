@@ -4,6 +4,8 @@ import uuid
 import threading
 import time
 import re
+import sqlite3
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
@@ -48,8 +50,10 @@ def device_command(method):
 
 
 class DeviceService:
-    def __init__(self, database: Database, *, exit_gate=None, on_serial_notice=None, ownership=None):
+    def __init__(self, database: Database, *, exit_gate=None, on_serial_notice=None, ownership=None,
+                 capture_profile_checks: tuple[Callable[[sqlite3.Connection, int], bool], ...] = ()):
         self.database = database
+        self._capture_profile_checks = capture_profile_checks
         self.adapter = AcqSimulatorAdapter()
         self._control = threading.RLock()
         self._turn_changed = threading.Condition(self._control)
@@ -62,6 +66,7 @@ class DeviceService:
         self._on_serial_notice = on_serial_notice
         self._ownership = ownership or DeviceOwnership(exit_gate)
         self._alignment = None
+        self._debug_stop: tuple[SerialAcqAdapter, threading.Event] | None = None
         self._connection_test: _ConnectionTest | None = None
         self._last_connection_test_stop: dict[str, str] | None = None
         self._pending_alignment_release: str | None = None
@@ -127,7 +132,15 @@ class DeviceService:
             return self._connection_test.use.profile_id
         if self._alignment is not None:
             return self._alignment.profile_id
-        return None
+        reserved = self._ownership.snapshot()
+        return reserved["profile_id"] if reserved else None
+
+    def _profile_in_use(self, db, profile_id: int, *, allow_idle_alignment=False) -> bool:
+        if self._ownership.profile_in_use(profile_id, allow_idle_alignment=allow_idle_alignment):
+            return True
+        if not self._capture_profile_checks:
+            raise DeviceError("device_usage_unavailable", "未配置摄谱任务占用检查，不能修改设备参数", status_code=409)
+        return any(check(db, profile_id) for check in self._capture_profile_checks)
 
     @device_command
     def select_profile(self, profile_id: int, actor_user_id: int) -> dict[str, Any]:
@@ -145,9 +158,11 @@ class DeviceService:
                        (actor_user_id, profile_id, utc_now()))
         return profile
 
-    def profile(self, profile_id: int) -> dict[str, Any]:
-        with self.database.read() as db:
-            row = db.execute("SELECT * FROM device_profiles WHERE id=?", (profile_id,)).fetchone()
+    def profile(self, profile_id: int, *, connection: sqlite3.Connection | None = None) -> dict[str, Any]:
+        if connection is None:
+            with self.database.read() as db:
+                return self.profile(profile_id, connection=db)
+        row = connection.execute("SELECT * FROM device_profiles WHERE id=?", (profile_id,)).fetchone()
         if row is None:
             raise DeviceError(
                 "device_profile_not_found",
@@ -242,17 +257,16 @@ class DeviceService:
     def update_profile(
         self, profile_id: int, payload: dict[str, Any], actor_user_id: int | None = None
     ) -> dict[str, Any]:
-        current = self.profile(profile_id)
-        merged = {**current, **payload}
-        normalized = validate_profile(merged)
-        if self._reserved_profile_id() == profile_id and any(
-            key not in {"screen_width_mm", "screen_resolution_px"} and normalized[key] != current[key]
-            for key in payload
-        ):
-            raise DeviceError('device_busy', '请先停止并断开当前设备，再修改连接参数', status_code=409)
         now = utc_now()
         try:
             with self.database.write() as db:
+                db.execute("BEGIN IMMEDIATE")
+                current = self.profile(profile_id, connection=db)
+                normalized = validate_profile({**current, **payload})
+                changed = any(key not in {"screen_width_mm", "screen_resolution_px"}
+                              and normalized[key] != current.get(key) for key in payload)
+                if changed and self._profile_in_use(db, profile_id):
+                    raise DeviceError('device_busy', '请先完成采集并断开设备，再修改连接参数', status_code=409)
                 db.execute(
                     (
                         "UPDATE device_profiles SET name=?, transport=?, port=?, baud_rate=?, mirror=?, "
@@ -536,7 +550,9 @@ class DeviceService:
 
     def disconnect(self, actor_user_id: int | None = None) -> dict[str, Any]:
         self._cancel_connection_test()
+        stopping = self._request_debug_stop()
         with self._control:
+            self._check_debug_session(stopping)
             if self._connection_test is not None:
                 self._retry_connection_test_stop(self._connection_test, actor_user_id)
             return self._disconnect_alignment(actor_user_id)
@@ -555,6 +571,7 @@ class DeviceService:
             raise
         self._ownership.release(use)
         self._alignment = None
+        self._debug_stop = None
         self._angle = self._settled_at = None
         release_id = self._pending_alignment_release
         if release_id:
@@ -575,31 +592,40 @@ class DeviceService:
         self._assert_turn_idle()
         self._ownership.begin_alignment(self._alignment, 'debugging')
         correlation_id = str(uuid.uuid4())
+        previous = self._debug_stop
+        options = {}
+        if isinstance(self.adapter, SerialAcqAdapter):
+            if previous is None:
+                self._debug_stop = (self.adapter, threading.Event())
+            options["debug_stop"] = self._debug_stop[1]
+        elif isinstance(self.adapter, AcqSimulatorAdapter):
+            options.update(alignment=True, library=(self.database.installation_dir, Request("alignment")))
         try:
             event = self.adapter.start_debug(
                 sample=str(payload.get("sample", "280-288.acq")),
                 seed=int(payload.get("seed", 0)),
                 fault_frame=payload.get("fault_frame"),
                 correlation_id=correlation_id,
-                **({"alignment": True, "library": (self.database.installation_dir, Request("alignment"))}
-                   if isinstance(self.adapter, AcqSimulatorAdapter) else {}),
+                **options,
             )
         except DeviceError as exc:
+            self._debug_stop = previous
             self._update_alignment()
             exc.details.setdefault("correlation_id", correlation_id)
             self._audit(actor_user_id, "device.debug.failed", None, {**exc.detail(), "correlation_id": correlation_id})
             raise
-        self._audit(
-            actor_user_id,
-            "device.debug.start",
-            None,
-            {
+        try:
+            self._audit(actor_user_id, "device.debug.start", None, {
                 "session_id": self.adapter.session_id,
                 "sample": payload.get("sample", "280-288.acq"),
                 "seed": int(payload.get("seed", 0)),
                 "correlation_id": correlation_id,
-            },
-        )
+            })
+        except Exception:
+            # The reader may have started during the audit. Keep the connection
+            # and use the same receipt checks as an explicit stop.
+            self._finish_debug(correlation_id)
+            raise
         data = event.to_dict()
         if event.ccds and self._angle is not None:
             data["details"] = {**event.details, "angle_deg": self._angle}
@@ -647,15 +673,29 @@ class DeviceService:
             "spectrum_records_created": 0,
         }
 
+    def _request_debug_stop(self):
+        # A reader can be ready to write while start_debug still holds
+        # _control for its audit. Cancel only this invocation before waiting.
+        stopping = self._debug_stop
+        if stopping is not None:
+            adapter, event = stopping
+            adapter.request_stop(debug_stop=event)
+        return stopping
+
+    def _check_debug_session(self, stopping):
+        if stopping is not None and self._debug_stop is not None and stopping is not self._debug_stop:
+            raise DeviceError("device_recovery_changed", "调试会话已变化，请刷新后重试", status_code=409)
+
     def stop_debug(self, actor_user_id: int | None = None) -> dict[str, Any]:
         self._cancel_connection_test()
+        stopping = self._request_debug_stop()
         with self._control:
+            self._check_debug_session(stopping)
             if self._connection_test is not None:
                 self._retry_connection_test_stop(self._connection_test, actor_user_id)
             return self._stop_debug(actor_user_id)
 
-    def _stop_debug(self, actor_user_id):
-        correlation_id = str(uuid.uuid4())
+    def _finish_debug(self, correlation_id: str) -> DeviceEvent:
         self._ownership.update(self._alignment, 'stopping')
         try:
             self._cancel_turn_and_wait(correlation_id)
@@ -667,7 +707,13 @@ class DeviceService:
             raise
         if self._alignment is not None:
             self._alignment.cancel.clear()
+        self._debug_stop = None
         self._update_alignment()
+        return event
+
+    def _stop_debug(self, actor_user_id):
+        correlation_id = str(uuid.uuid4())
+        event = self._finish_debug(correlation_id)
         self._audit(
             actor_user_id, "device.debug.stop", None, {"state": event.state.value, "correlation_id": correlation_id}
         )
@@ -730,7 +776,12 @@ class DeviceService:
         self._assert_turn_idle()
         if self.adapter.state.value == "debugging":
             raise DeviceError("device_busy", "请先停止当前采集，再修改电机绑定", status_code=409)
-        save_motor_binding(self.database, self.profile(profile_id), binding, actor)
+        with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            profile = self.profile(profile_id, connection=db)
+            if self._profile_in_use(db, profile_id, allow_idle_alignment=True):
+                raise DeviceError("device_busy", "请先完成当前摄谱任务，再修改电机绑定", status_code=409)
+            save_motor_binding(db, profile, binding, actor)
         if (self.adapter.profile or {}).get("id") == profile_id:
             self._angle = self._settled_at = None
 

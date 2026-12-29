@@ -11,8 +11,13 @@ export function qcHasInvalidInternalStandard(group: AnalysisQcGroup) {
   return group.warnings.some(warning => warning.code === 'analysis_qc_internal_standard_invalid')
 }
 
+export function blockingMeasurementWarning(group: AnalysisQcGroup) {
+  return group.warnings.find(warning => warning.code === 'analysis_qc_internal_standard_invalid'
+    || warning.code === 'analysis_qc_peak_missing' || warning.code === 'analysis_capture_saturated')
+}
+
 export function qcHasInvalidMeasurement(group: AnalysisQcGroup) {
-  return qcHasInvalidInternalStandard(group) || group.warnings.some(warning => warning.code === 'analysis_qc_peak_missing')
+  return Boolean(blockingMeasurementWarning(group))
 }
 
 export function qcGroupBlocksPublishing(group: AnalysisQcGroup) {

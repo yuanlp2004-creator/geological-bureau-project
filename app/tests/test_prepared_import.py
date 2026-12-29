@@ -273,6 +273,12 @@ def test_completed_native_evaporation_converts_and_traces_exact_frames(client_st
     assert options['acquisition_sources'][0]['task_id'] == task['id']
     record, = options['records']
     original = complete['samples'][0]
+    analysis = runtime.analysis_service()
+    assert original['id'] not in {item['id'] for item in analysis.options()['samples']}
+    rejected = client.post('/api/v1/analyses/runs', headers=headers,
+                           json={'acquisition_sample_ids': [original['id']]})
+    assert rejected.status_code == 409 and rejected.json()['detail']['code'] == 'analysis_sample_conversion_required'
+    assert analysis.list_runs() == []
     assert (record['id'], record['measure_time'], record['source_sha256']) == (
         f"sample:{original['id']}", original['completed_at'], original['result_sha256'])
     assert record['ccd_indices'] == [0]
@@ -299,6 +305,10 @@ def test_completed_native_evaporation_converts_and_traces_exact_frames(client_st
     assert viewer.list(kind='sample', group='prepared:' + target['id'])[0]['id'] == f"sample:{output['id']}"
     assert viewer.list(kind='sample', group=output['source_viewer_group'])[0]['id'] == record['id']
     assert viewer.get(f"sample:{output['id']}")['measure_time'] == original['completed_at']
+    assert output['id'] in {item['id'] for item in analysis.options()['samples']}
+    from tests.test_s16_analysis import _finish
+    run = _finish(analysis, call('/analyses/runs', {'acquisition_sample_ids': [output['id']]}))
+    assert run['status'] == 'completed' and analysis.build_quality(run['id'])['quality']['latest_snapshot']['groups']
     with database.read() as db:
         converted = db.execute('SELECT * FROM acquisition_sample_bands WHERE sample_id=?', (output['id'],)).fetchone()
         assert converted['burn_frames_blob'] == burn[size:]

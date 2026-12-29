@@ -9,13 +9,11 @@ import { NumericInput as EmptyableNumberInput } from '../../components/NumericIn
 import { NumberField } from './NumberField'
 import { StandardPointsGrid } from './StandardPointsGrid'
 import { decimalLimit } from '../../components/analysisUnits'
-import { roundHalfEven } from '../../components/legacyObservation'
-import { lineTypeLabel } from './spectralLineDraft'
+import { formatCcdPoint, lineTypeLabel } from './spectralLineDraft'
 
-// 旧版 Step2Point 先取最近的整点，ToString 再将 CCD 和点位转成从 1 开始的编号。
 function ccdPosition(result: LineDetectability | null) {
   if (!result?.detectable || result.ccd_index == null || result.point_index == null) return null
-  return `(${result.ccd_index + 1}, ${roundHalfEven(result.point_index) + 1})`
+  return formatCcdPoint(result.ccd_index, result.point_index)
 }
 
 function WavePoint({ result, label }: { result: LineDetectability | null; label: string }) {

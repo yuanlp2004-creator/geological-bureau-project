@@ -26,6 +26,7 @@ class AppConfig:
     activation_public_key: str = field(default_factory=lambda: os.environ.get("GEOSPECTRUM_ACTIVATION_PUBLIC_KEY", ""))
     # The desktop launcher keeps using this stable location across data moves.
     startup_dir: Path | None = None
+    provision_desktop_admin: bool = False
 
     @property
     def database_path(self) -> Path:

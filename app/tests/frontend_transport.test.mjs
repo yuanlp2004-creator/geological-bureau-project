@@ -19,6 +19,8 @@ function transport(fetch, { desktop = true, timeout = false, onTimer, runtime } 
       desktopRuntime: runtime ?? (async () => (desktop ? { api_base: 'http://localhost', process_key: 'test' } : null))
     }),
     fetch,
+    Response,
+    ReadableStream,
     AbortController,
     Headers,
     DOMException,
@@ -50,6 +52,65 @@ test('a command whose response is lost is sent only once', async () => {
   })
   await assert.rejects(requestRaw('/create', { method: 'POST' }), { code: 'request_outcome_unknown' })
   assert.equal(writes, 1)
+})
+
+test('bodyless responses from WebView2 do not wrap an empty stream or try to parse JSON', async () => {
+  for (const [method, status] of [['POST', 204], ['POST', 205], ['HEAD', 200]]) {
+    const { request } = transport(async () => ({
+      ok: true, status, body: new ReadableStream({ start(controller) { controller.close() } }),
+      json() { assert.fail('No body to parse') }
+    }))
+    assert.equal(await request('/exit', { method }), undefined)
+  }
+})
+
+test('cancellation and timeout apply to the body after headers, including raw streams', async () => {
+  let signal
+  const { requestRaw, request } = transport(async (_url, init) => {
+    signal = init.signal
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"partial":')) }
+    }), { headers: { 'X-Test': 'retained' } })
+  })
+  await assert.rejects(request('/slow', { timeoutMs: 15 }), { name: 'TimeoutError' })
+  assert.ok(signal.aborted)
+  const control = new AbortController()
+  const raw = await requestRaw('/stream', { signal: control.signal })
+  assert.equal(raw.headers.get('X-Test'), 'retained')
+  const reader = raw.body.getReader()
+  assert.equal(new TextDecoder().decode((await reader.read()).value), '{"partial":')
+  const pending = reader.read()
+  control.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.ok(signal.aborted)
+  await assert.rejects(request('/store', { method: 'POST', timeoutMs: 15 }), { code: 'request_outcome_unknown' })
+})
+
+test('truncated write JSON and interrupted downloads are uncertain, without retrying commands', async () => {
+  let writes = 0
+  const { request, requestRaw } = transport(async () => {
+    if (++writes === 1) return new Response('{')
+    return new Response(new ReadableStream({ pull(controller) { controller.error(new Error('broken')) } }))
+  })
+  await assert.rejects(request('/store', { method: 'POST' }), { code: 'request_outcome_unknown' })
+  const response = await requestRaw('/export', { method: 'POST' })
+  await assert.rejects(response.blob(), { code: 'request_outcome_unknown' })
+  assert.equal(writes, 2)
+})
+
+test('a fully read or cancelled body detaches its original signal and deadline', async () => {
+  const signals = []
+  const { request, requestRaw } = transport(async (_url, init) => {
+    signals.push(init.signal)
+    return new Response('{"value":12}')
+  })
+  const caller = new AbortController()
+  const options = { timeoutMs: 20, signal: caller.signal }
+  assert.equal((await request('/ok', options)).value, 12)
+  await (await requestRaw('/abandon', options)).body.cancel()
+  caller.abort()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(signals.map(signal => signal.aborted), [false, false])
 })
 
 test('validation responses keep their field paths and details', async () => {

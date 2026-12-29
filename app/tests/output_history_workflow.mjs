@@ -176,4 +176,21 @@ async function checkHistoricalReport(page, checks, refresh) {
   assert.equal((await call(page, root + '/' + first.id)).model_sha256, frozen.model_sha256)
   await preview.getByRole('button', { name: '关闭', exact: true }).click()
   checks.push('201 份报告跨页无重复，并发新增不打乱顺序，刷新保留旧确认件且可按原快照导出')
+
+  // Another report entry point can confirm the draft that is open here.
+  const newest = (await ids())[0]
+  await picker.selectOption(String(newest))
+  const chip = host.locator('.report-output .state-chip')
+  await chip.filter({ hasText: '草稿' }).waitFor()
+  const confirmed = await call(page, root + '/' + newest + '/confirm', {})
+  assert.equal(confirmed.status, 'confirmed')
+  await refresh.click()
+  await picker.locator('option:checked').filter({ hasText: '已确认' }).waitFor({ state: 'attached' })
+  await chip.filter({ hasText: '已确认' }).waitFor({ timeout: 5000 })
+  assert.equal(await picker.inputValue(), String(newest))
+  await host.getByRole('button', { name: '预览', exact: true }).click()
+  await preview.getByRole('button', { name: '导出', exact: true }).waitFor()
+  assert.equal(await preview.getByRole('button', { name: '确认并导出', exact: true }).count(), 0)
+  await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  checks.push('在其他入口确认后刷新，已选版本、状态和预览操作保持一致')
 }

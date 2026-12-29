@@ -27,7 +27,10 @@ export function ReportExportPanel({ token, report, printers, canWrite, canExport
     output: async () => {
       const result = await api.exportReport(token, report.id, { format, download: format !== 'print',
         printer_name: format === 'print' ? printer : undefined, same_name_strategy: 'suffix' })
-      return { files: result.content_base64 && result.filename ? [{ filename: result.filename, content_base64: result.content_base64, media_type: result.media_type }] : [] }
+      return {
+        files: result.content_base64 && result.filename ? [{ filename: result.filename, content_base64: result.content_base64, media_type: result.media_type }] : [],
+        print_job: format === 'print' ? { status: result.dispatch_status ?? 'unknown' } : undefined,
+      }
     },
   })) ?? {}
   const allowed = reportOutputAllowed(report.status, canWrite, canExport)

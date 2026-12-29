@@ -167,7 +167,8 @@ export type DispersionOption = Contract.MethodDispersionOption
 export type MethodOptions = Contract.CoreResponse<'GET /api/v1/methods/options'>
 
 export const methodsApi = {
-  referenceOffset: (token: string, conditions: MethodConditions) =>
+  referenceOffset: (token: string, conditions: Pick<MethodConditions,
+    'ccd_layout_id' | 'dispersion_calibration_id' | 'reference_wavelength_nm' | 'actual_reference_wavelength_nm'>) =>
     request<Contract.MethodOffsetResponse>('/api/v1/methods/reference-offset', {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(conditions)
     }),

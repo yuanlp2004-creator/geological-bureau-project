@@ -24,6 +24,9 @@ const reasons = {
 // 重新编号的分析副本按组位置区分同名样品，原批次沿用采集任务。
 const groupId = (group: AnalysisQcGroup) => group.sample_group_position ?? group.acquisition_task_id
 
+const invalidReason = (member: AnalysisQcMember) => member.saturated ? '信号饱和'
+  : member.invalid_internal_standard ? '内标无效' : member.invalid_peak ? '分析线缺峰' : null
+
 function reading(value: number | null, digits = 5) {
   if (value == null) return '—'
   const magnitude = Math.abs(value)
@@ -63,7 +66,7 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
     ?? group.members.find(member => !member.included) ?? group.members[0]
   const canAccept = writable && stats.effective_count > 0 && !qcHasInvalidMeasurement(group)
   const canExclude = (member: AnalysisQcMember) =>
-    member.included && stats.effective_count > (member.invalid_internal_standard || member.invalid_peak ? 0 : 1)
+    member.included && stats.effective_count > (invalidReason(member) ? 0 : 1)
   const reportError = (failure: unknown) =>
     setError(failure instanceof Error ? failure.message : '数据检查失败，请重新统计')
 
@@ -109,9 +112,10 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
               <tbody>
                 {group.members.map(member => {
                   const chosen = member === current
+                  const invalid = invalidReason(member)
                   return (
                     <tr key={member.line_result_id} tabIndex={chosen ? 0 : -1} aria-selected={chosen}
-                      className={!member.included ? 'excluded' : member.invalid_internal_standard || member.invalid_peak ? 'invalid' : ''}
+                      className={!member.included ? 'excluded' : invalid ? 'invalid' : ''}
                       onFocus={() => setSelectedId(member.line_result_id)}
                       onClick={event => event.currentTarget.focus()}
                       onDoubleClick={() => void save(member.included ? 'exclude' : 'restore', member)}
@@ -123,10 +127,10 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
                         if (next instanceof HTMLTableRowElement) next.focus()
                       }}>
                       <td>{member.repeat_index + 1}</td>
-                      <td>{member.invalid_internal_standard || member.invalid_peak
+                      <td>{invalid
                         ? <span title="无有效定量强度，请在测量结果中复核原始峰值">—</span>
                         : <span title={String(member.value)}>{reading(member.value, 6)}</span>}</td>
-                      <td>{!member.included ? '已剔除' : member.invalid_internal_standard ? '内标无效' : member.invalid_peak ? '分析线缺峰' : '有效'}</td>
+                      <td>{!member.included ? '已剔除' : invalid ?? '有效'}</td>
                     </tr>
                   )
                 })}
@@ -148,7 +152,7 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
           {blocked ? group.warnings.map(warningText).join('，') || '本组无有效重复，请恢复或重新测量'
             : group.warning_accepted && group.warnings.length ? `已接受提示　${group.warnings.map(warningText).join('，')}` : '本组检查通过'}
         </div>
-        {group.warnings.some(warning => warning.code === 'analysis_qc_internal_standard_invalid') &&
+        {qcHasInvalidMeasurement(group) &&
           <p>本线暂不能拟合。关闭后可切换至其他谱线继续复核，合并结果前须处理所有异常。</p>}
         {!canQuality && <p role="note">当前账户只能查看，请由有重复质控权限的人员处理。</p>}
         {error && <p role="alert">{error}</p>}

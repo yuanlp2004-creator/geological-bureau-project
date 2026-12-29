@@ -15,6 +15,7 @@ from ..spectral_lines import canonical_lines
 from ..legacy_migration import LegacyMigrationService
 from .pdt import pdt_layout, pdt_targets
 from ..result_migration import ResultMigrationError, ResultSources
+from ..result_matrix import ResultMatrixError, matrix_metadata, validate_matrix_layout
 from .errors import PostProcessingError
 from .serialization import _json, _sha
 from .repository import PostProcessingRepository
@@ -38,6 +39,7 @@ class _RecalculationInputs:
     allow_older_method: bool = False
     method_modified_at: str | None = None
     intensity: dict[str, Any] | None = None
+    intensity_references: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -51,6 +53,7 @@ class _SampleAnalysis:
 
 # 每个来源返回成功结果或阻断原因；两者均为空表示阻断已由分析阶段记录。
 _SourceOutcome = tuple[dict[str, Any] | None, dict[str, Any] | None]
+_SIGNAL_VALIDATION = "detector_window_v2"
 
 
 class RecalculationService:
@@ -90,23 +93,15 @@ class RecalculationService:
             raise PostProcessingError(
                 "postprocessing_result_profile_invalid", "旧 PDT 不含 modern_v1 所需峰面积，只能使用 legacy_2_0_2 重算"
             )
-        payload = json.loads(row["payload_json"] or "{}")
-        source_lines = list(payload.get("lines") or [])
-        band_count = int(payload.get("band_count") or 0)
-        line_count = int(payload.get("line_count") or len(source_lines))
-        raw = bytes(row["matrix_blob"] or b"")
-        if band_count <= 0 or line_count != len(source_lines) or len(raw) != line_count * band_count * 8:
+        try:
+            payload = matrix_metadata(row)
+            validate_matrix_layout(row, payload, fmt="pdt")
+        except ResultMatrixError as exc:
             raise PostProcessingError(
-                "postprocessing_result_matrix_invalid",
-                "PDT 强度矩阵与元数据不一致",
-                status_code=409,
-                details={
-                    "line_count": line_count,
-                    "band_count": band_count,
-                    "expected_bytes": line_count * band_count * 8,
-                    "actual_bytes": len(raw),
-                },
-            )
+                "postprocessing_result_matrix_invalid", "PDT 强度矩阵与元数据不一致",
+                status_code=409, details=exc.details,
+            ) from exc
+        line_count, band_count = payload["line_count"], payload["band_count"]
         method_lines, source_lines, mapping = pdt_layout(payload, method_payload)
         try:
             values = ResultSources.verified_pairs(row, payload)
@@ -119,29 +114,115 @@ class RecalculationService:
         result = recalculate_legacy(source, method_lines, evaluators, calculation_profile)
         return {**result, "pdt_mapping": mapping}
 
-    def _sample_inputs(self, db: sqlite3.Connection, sources: list[str]) -> dict[str, dict[str, Any]]:
+    def _history_inputs(self, db: sqlite3.Connection, sources: list[str]) -> tuple[dict[str, int], list[dict]]:
+        """Recover original intensity selections even from older, flattened recalculations."""
+        pending = [key for key in sources if key.startswith("recalc:")]
+        visited, samples, references = set(), {}, {}
+        for source in pending:
+            if source in visited:
+                continue
+            visited.add(source)
+            row = db.execute(
+                "SELECT source_record_ids_json, result_json FROM postprocessing_recalculation_runs WHERE id=?",
+                (self.repository._split(source)[1],),
+            ).fetchone()
+            if row is None:
+                raise PostProcessingError("postprocessing_recalc_not_found", "重算批次不存在", status_code=404)
+            previous = json.loads(row["result_json"])
+            for key in previous.get("sample_input_sha256", {}):
+                samples[key] = int(self.repository._split(key)[1])
+            for reference in previous.get("intensity_references", []):
+                references[reference["origin"]] = reference
+            if previous.get("signal_validation") == _SIGNAL_VALIDATION and previous.get("intensity_references"):
+                continue
+            originals = json.loads(row["source_record_ids_json"])
+            if previous.get("intensity_run_id"):
+                references[source] = {
+                    "origin": source, "source_record_ids": originals,
+                    "line_ids": sorted({line["line_id"] for item in previous.get("sources", []) for line in item["lines"]}),
+                    **{key: previous[key] for key in ("method_version_id", "calculation_profile", "intensity_run_id",
+                                                      "intensity_sha256", "intensity_qc_id")},
+                }
+            else:
+                # Legacy rows carry immediate parent IDs even when their output lines were flattened.
+                pending.extend(key for key in originals if key.startswith("recalc:"))
+                for item in previous.get("sources", []):
+                    if item.get("analysis_run_id"):
+                        ref = self._analysis_reference(db, item, previous["method_version_id"], previous["calculation_profile"])
+                        references.setdefault(ref["origin"], ref)
+        for ref in references.values():
+            current = self._intensity(db, ref["intensity_run_id"], ref["method_version_id"],
+                                      ref["calculation_profile"], ref["source_record_ids"])
+            if not current["reference"].items() <= ref.items():
+                raise PostProcessingError("postprocessing_intensity_changed", "强度或质控已变化，请重新打开强度文件")
+            self._check_previous_signals(current, set(ref["line_ids"]))
+        return samples, list(references.values())
+
+    def _analysis_reference(self, db, item, method_version_id, profile):
+        """An automatically created sample analysis can acquire QC decisions later."""
+        run_id = item["analysis_run_id"]
+        current = self._intensity(db, run_id, method_version_id, profile, [item["id"]])
+        selected = {line["line_id"] for line in item["lines"]}
+        self._check_previous_signals(current, selected)
+        return {
+            "origin": f"analysis:{run_id}", "source_record_ids": [item["id"]],
+            "line_ids": sorted(selected), "method_version_id": method_version_id,
+            "calculation_profile": profile, **current["reference"],
+        }
+
+    def _automatic_analyses_current(self, db, previous):
+        if previous.get("intensity_run_id"):
+            return True  # Explicit file references were checked before computing the fingerprint.
+        expected = {ref["origin"]: ref for ref in previous.get("intensity_references", [])}
+        for item in previous.get("sources", []):
+            if not item.get("analysis_run_id"):
+                continue
+            try:
+                current = self._analysis_reference(db, item, previous["method_version_id"],
+                                                   previous["calculation_profile"])
+            except PostProcessingError as exc:
+                if exc.code in {"analysis_file_qc", "analysis_file_excluded"}:
+                    return False
+                raise
+            if current != expected.get(current["origin"]):
+                return False
+        return True
+
+    def _existing_batch(self, db, fingerprint):
+        # Recalculating raw samples can create a fresh analysis after a QC change.
+        # Reusing a history entry must instead honor its original frozen references.
+        while existing := db.execute(
+            "SELECT * FROM postprocessing_recalculation_runs WHERE input_sha256=?", (fingerprint,)
+        ).fetchone():
+            if self._automatic_analyses_current(db, json.loads(existing["result_json"])):
+                break
+            fingerprint = _sha({"input": fingerprint, "superseded_batch": existing["id"]})
+        return existing, fingerprint
+
+    @staticmethod
+    def _check_previous_signals(current, selected):
+        # A pre-upgrade native batch could contain a number for a clipped detector.
+        # Check only lines actually selected then. A historical PDT has no scan window.
+        for sample in current["rows"].values():
+            for line in sample["line_results"]:
+                if line["line_id"] not in selected:
+                    continue
+                if line["excluded"]:
+                    raise PostProcessingError("analysis_file_excluded", "此重复已被质控剔除")
+                if issue := quantitation_error(line["intermediates"]):
+                    raise PostProcessingError(issue["code"], issue["message"])
+
+    def _sample_inputs(self, db: sqlite3.Connection, sources: list[str]) -> tuple[dict[str, dict], list[dict]]:
         """Read mutable capture settings separately from the immutable spectrum digest."""
-        selected = {}
+        selected, references = self._history_inputs(db, sources)
         for source in sources:
             kind, value = self.repository._split(source)
             if kind == "sample":
                 if not value.isdigit():
                     raise PostProcessingError("postprocessing_record_invalid", "样品记录 ID 无效")
                 selected[source] = int(value)
-            elif kind == "recalc":
-                row = db.execute("SELECT result_json FROM postprocessing_recalculation_runs WHERE id=?", (value,)).fetchone()
-                if row:
-                    previous = json.loads(row["result_json"])
-                    keys = previous.get("sample_input_sha256", {})
-                    if previous.get("intensity_run_id"):
-                        current = self._intensity(db, previous["intensity_run_id"], previous["method_version_id"],
-                                                  previous["calculation_profile"], list(keys))
-                        if not current["reference"].items() <= previous.items():
-                            raise PostProcessingError("postprocessing_intensity_changed", "强度或质控已变化，请重新打开强度文件")
-                    for key in keys:
-                        selected[key] = int(self.repository._split(key)[1])
         if not selected:
-            return {}
+            return {}, references
         rows = AcquisitionService.analysis_sample_inputs(db, list(selected.values()))
         samples = SampleQueries(db)
         result = {}
@@ -154,7 +235,7 @@ class RecalculationService:
                 "number_position", "completed_and_finalized", "discarded", "method_version_id",
             )}
             result[source]["saved_line_positions"] = AcquisitionService.saved_line_positions(db, sample_id)
-        return result
+        return result, references
 
     def _intensity(self, db, run_id, method_version_id, profile, source_ids):
         try:
@@ -183,9 +264,11 @@ class RecalculationService:
             if (run_id := payload.get("intensity_run_id")) is not None:
                 intensity = self._intensity(db, run_id, method_version_id, profile, source_ids)
                 source_ids = list(intensity["rows"])
-            sample_inputs = self._sample_inputs(db, source_ids)
+            sample_inputs, references = self._sample_inputs(db, source_ids)
             fingerprint = _sha({
                 **(intensity["reference"] if intensity else {}),
+                **({"intensity_references": references} if references else {}),
+                **({"signal_validation": _SIGNAL_VALIDATION} if sample_inputs else {}),
                 "recalculation_revision": 4 if any(key.startswith("result:") for key in source_ids) else 2,
                 # A saved curve may predate extrapolation. Do not reuse a capped batch for a new calculation.
                 **({"curve_evaluation": "unbounded_v1"} if profile == "legacy_2_0_2" else {}),
@@ -198,9 +281,7 @@ class RecalculationService:
                 'allow_older_method': bool(payload.get('allow_older_method')),
                 **({"curve_drafts": drafts} if drafts else {}),
             })
-            existing = db.execute(
-                "SELECT * FROM postprocessing_recalculation_runs WHERE input_sha256=?", (fingerprint,)
-            ).fetchone()
+            existing, fingerprint = self._existing_batch(db, fingerprint)
             method = self.methods.bind_snapshots(db).by_id(method_version_id, published_only=True)
         if existing is not None and not intensity:
             return self.repository._recalc_dict(existing)
@@ -245,6 +326,7 @@ class RecalculationService:
             method_payload=method.payload,
             evaluators=evaluators,
             intensity=intensity,
+            intensity_references=references,
             sample_inputs=sample_inputs,
             curve_variants=variants,
             allow_older_method=bool(payload.get('allow_older_method')),
@@ -256,7 +338,7 @@ class RecalculationService:
             db.execute("BEGIN IMMEDIATE")
             if intensity and intensity != self._intensity(db, run_id, method_version_id, profile, source_ids):
                 raise PostProcessingError("postprocessing_intensity_changed", "原强度或质控已变化，请重新打开强度文件")
-            if self._sample_inputs(db, source_ids) != sample_inputs:
+            if self._sample_inputs(db, source_ids) != (sample_inputs, references):
                 raise PostProcessingError(
                     "postprocessing_sample_changed", "重算期间样号或谱线位置发生变化，请核对后重新计算",
                     status_code=409, details={"retained_analysis_run_ids": analysis.created_runs},
@@ -294,6 +376,11 @@ class RecalculationService:
                 result["discarded_sources"] = [item["id"] for item in result["sources"]]
                 result["sources"] = []
                 result["retained_analysis_run_ids"] = analysis.created_runs
+            elif not intensity and analysis.created_runs:
+                result["intensity_references"] = references + [
+                    self._analysis_reference(db, item, method_version_id, profile)
+                    for item in result["sources"] if item.get("analysis_run_id")
+                ]
             return self._save_batch(db, inputs, result, blocked, actor_user_id)
 
     def _analyse_samples(self, inputs: _RecalculationInputs, actor_user_id: int | None) -> _SampleAnalysis:
@@ -433,6 +520,8 @@ class RecalculationService:
         """按输入顺序装配三类来源；不同来源分别保留自己的检查和错误规则。"""
         result: dict[str, Any] = {
             **(inputs.intensity["reference"] if inputs.intensity else {}),
+            **({"intensity_references": inputs.intensity_references} if inputs.intensity_references else {}),
+            **({"signal_validation": _SIGNAL_VALIDATION} if inputs.sample_inputs else {}),
             "sources": [],
             "sample_input_sha256": {source: _sha(facts) for source, facts in inputs.sample_inputs.items()},
             "method_version_id": inputs.method_version_id,

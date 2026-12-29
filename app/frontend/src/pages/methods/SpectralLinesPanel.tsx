@@ -2,7 +2,7 @@ import { runPageAction } from '../../layout/runPageAction'
 import './spectral-lines.css'
 import { convertLineUnit } from '../../components/analysisUnits'
 import { useConfirmation } from '../../components/ActionConfirmation'
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Plus, RotateCcw, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   api,
@@ -73,8 +73,6 @@ export function SpectralLinesPanel({
   onToast: (message: string) => void
 }) {
   const confirm = useConfirmation()
-  const [listCollapsed, setListCollapsed] = useState(false)
-  const [listToolsOpen, setListToolsOpen] = useState(false)
   const [resetRevision, setResetRevision] = useState(0)
   const beforeCreate = useRef<string | null>(null)
   const [collection, setCollection] = useState<MethodLineCollection | null>(null)
@@ -269,10 +267,7 @@ export function SpectralLinesPanel({
   const edit = async (line: SpectralLine, reveal = false) => {
     if (line.id === selectedId && !creating) return
     if (busy || (hasUnsavedInput() && !await confirmDiscard())) return
-    if (reveal) {
-      setListCollapsed(false)
-      revealLine(line.id, true)
-    }
+    if (reveal) revealLine(line.id, true)
     setError(null)
     setCreating(false)
     setSelectedId(line.id)
@@ -289,7 +284,6 @@ export function SpectralLinesPanel({
   const locateInList = (id: string) => {
     const line = revealLine(id, true)
     if (!line) return
-    setListCollapsed(false)
     // 输入框里的无效原文也属于草稿，即使尚未写入 draft。
     if (!busy && !hasUnsavedInput()) void edit(line)
   }
@@ -463,7 +457,7 @@ export function SpectralLinesPanel({
 
   return (
     <div ref={workbench} style={visible ? undefined : { display: 'none' }}
-      className={`spectral-workbench ${listCollapsed ? 'list-collapsed' : ''}`} data-testid="spectral-lines-panel">
+      className="spectral-workbench" data-testid="spectral-lines-panel">
       <div className="surface spectral-actions" role="group" aria-label="谱线操作">
         {canWrite && !copying && <>
           <button className="secondary-button" onClick={beginCreate} disabled={busy || !collection || creating}>
@@ -485,8 +479,6 @@ export function SpectralLinesPanel({
           <button className="secondary-button" onClick={cancelEdit} disabled={busy || (!dirty && !invalidLine)}
             title="撤销本条谱线尚未确定的修改"><X size={14} />取消</button>
         </>}
-        {listCollapsed && <button className="secondary-button" aria-controls="method-spectral-list"
-          onClick={() => setListCollapsed(false)}><SlidersHorizontal size={14} />展开谱线清单</button>}
         <div className="method-actions">{methodActions}</div>
       </div>
       {message && (
@@ -502,22 +494,13 @@ export function SpectralLinesPanel({
         </div>
       )}
       <SpectralLineList
-        listCollapsed={listCollapsed}
         collection={collection}
         canWrite={canWrite}
-        toolsOpen={listToolsOpen}
-        onToggleTools={() => setListToolsOpen(open => !open)}
-        listActions={<div className="line-toolbar">
-          <button className="secondary-button spectral-list-toggle" aria-controls="method-spectral-list"
-            onClick={() => setListCollapsed(true)}>
-            <SlidersHorizontal size={14} />收起清单
-          </button>
-          {selected && !isBaseline && canWrite && !copying && <>
-            <button className="icon-button compact" title="上移" onClick={() => move(selected, -1)}
-              disabled={busy || movable[0]?.id === selected.id}><ChevronUp size={16} /></button>
-            <button className="icon-button compact" title="下移" onClick={() => move(selected, 1)}
-              disabled={busy || movable[movable.length - 1]?.id === selected.id}><ChevronDown size={16} /></button>
-          </>}
+        listActions={canWrite && !copying && <div className="line-toolbar" role="group" aria-label="调整谱线顺序">
+          <button className="icon-button compact" title="上移" onClick={() => selected && move(selected, -1)}
+            disabled={busy || !selected || isBaseline || creating || movable[0]?.id === selected.id}><ChevronUp size={16} /></button>
+          <button className="icon-button compact" title="下移" onClick={() => selected && move(selected, 1)}
+            disabled={busy || !selected || isBaseline || creating || movable[movable.length - 1]?.id === selected.id}><ChevronDown size={16} /></button>
         </div>}
         busy={busy || copying}
         sortBy={sortBy}

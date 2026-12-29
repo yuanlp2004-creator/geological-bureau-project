@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { reportSourceLabel, reportStatusLabel, runReportOutput } from '../src/pages/reports/reportPreviewActions.ts'
-import { selectablePermissions } from '../src/pages/auth/permissionChoices.ts'
 
 test('report summaries and details explain the source and status in Chinese', () => {
   assert.equal(reportSourceLabel({ source_run_ids: [7, 8] }), '2 个分析批次')
@@ -43,16 +42,4 @@ test('closing or switching during confirmation drops the output and a late downl
     confirm: async () => assert.fail('ready to output'), output: async () => { current = false; return 'PDF' },
   })
   assert.equal(lateDownload, undefined)
-})
-
-test('audit access is absent from new and retained desktop permission choices', () => {
-  assert.deepEqual(selectablePermissions(['audit.read', 'users.read'], ['audit.read', 'results.read']), ['users.read', 'results.read'])
-})
-
-test('new permission choices omit retired grants while an existing template can preserve the exact keys', () => {
-  const active = ['hardware-acquisition.read', 'hardware-acquisition.execute', 'mercury-calibration.read']
-  const retired = ['hardware-acquisition.write', 'mercury-calibration.execute', 'results.read', 'results.export']
-  assert.deepEqual(selectablePermissions([...active, ...retired]), active)
-  assert.deepEqual(selectablePermissions([...active, ...retired], retired), [...active, ...retired])
-  assert.ok(!selectablePermissions([], retired).includes('reports.export'))
 })

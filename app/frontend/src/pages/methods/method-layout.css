@@ -131,7 +131,7 @@
   grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
 }
 :root .app-shell .methods-page .spectral-workbench {
-  grid-template-columns: clamp(214px, 17vw, 248px) minmax(0, 1fr);
+  grid-template-columns: clamp(228px, 17vw, 248px) minmax(0, 1fr);
   gap: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -153,14 +153,8 @@
   position: sticky;
   top: 0;
   padding: 10px;
-  --line-index: 32px;
-  --line-element: 39px;
-}
-:root .app-shell .methods-page .spectral-list-surface[hidden] {
-  display: none;
-}
-:root .app-shell .methods-page .spectral-workbench.list-collapsed {
-  grid-template-columns: minmax(0, 1fr);
+  --line-index: 28px;
+  --line-element: 36px;
 }
 :root .app-shell .methods-page .spectral-actions {
   grid-column: 1 / -1;
@@ -182,10 +176,16 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
+.spectral-navigation {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
 .spectral-steps {
+  flex: 1;
+  min-width: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr auto 1fr 1fr;
-  gap: 2px;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto repeat(2, minmax(0, 1fr));
 }
 .spectral-position, .spectral-section-toggle, .spectral-follow {
   display: inline-flex;
@@ -197,10 +197,9 @@
   color: var(--ui-text);
   gap: 4px;
 }
-.spectral-position { min-width: 58px; font-size: 12px; font-weight: 600; border-radius: 5px; }
-.spectral-position:hover, .spectral-position[aria-expanded="true"] { background: var(--ui-selected); }
-:is(.spectral-position, .spectral-section-toggle) svg { color: var(--ui-muted); }
-:is(.spectral-position, .spectral-section-toggle)[aria-expanded="true"] svg { transform: rotate(180deg); }
+.spectral-position { min-width: 42px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.spectral-section-toggle svg { color: var(--ui-muted); }
+.spectral-section-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .spectral-action-separator { height: 18px; width: 1px; background: var(--ui-border); margin-inline: 5px; }
 :root .app-shell .methods-page :is(.spectral-actions, .spectral-steps) :is(.primary-button, .secondary-button) {
   min-height: 30px;
@@ -225,17 +224,14 @@
   background: var(--ui-selected);
 }
 :root .app-shell .methods-page .spectral-steps > .secondary-button { min-width: 0; padding-inline: 0; }
-.spectral-list-surface .line-toolbar { align-items: center; margin-top: 6px; flex-wrap: wrap; }
+.spectral-list-surface .line-toolbar { align-items: center; padding-left: 5px; border-left: 1px solid var(--ui-border); }
 :root .app-shell .methods-page .line-toolbar .icon-button.compact {
-  width: 28px;
-  min-width: 28px;
+  width: 24px;
+  min-width: 24px;
   height: 28px;
   min-height: 28px;
   padding: 3px;
 }
-.spectral-line-item-row:not(:has(input)) { grid-template-columns: minmax(0, 1fr); }
-.spectral-columns:not(:has(button)) { padding-left: 2px; }
-.spectral-columns > span:last-child { text-align: right; }
 
 .spectral-search-filters {
   display: grid;
@@ -305,7 +301,8 @@
 .spectral-batch-preview p { margin: 3px 0 0; }
 .spectral-columns {
   display: grid;
-  grid-template-columns: var(--line-index) var(--line-element) minmax(0, 1fr);
+  grid-template-columns: var(--line-index) max-content minmax(0, 1fr);
+  column-gap: 6px;
   align-items: center;
   margin-top: 10px;
   padding: 4px 4px 4px 22px;
@@ -316,6 +313,7 @@
 }
 .spectral-columns button {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   justify-content: center;
   gap: 2px;
@@ -346,11 +344,6 @@
 .spectral-list-surface:has(.spectral-batch-preview) .spectral-line-list {
   --list-reserve: 135px;
 }
-:root .app-shell .methods-page .spectral-list-toggle {
-  font-size: 12px;
-  min-height: 32px;
-  padding: 4px;
-}
 :root .app-shell .methods-page .spectral-workbench > .auth-error {
   grid-column: 1 / -1;
 }
@@ -371,20 +364,18 @@
 .spectral-line-card.active { font-weight: 600; }
 .spectral-line-card strong {
   display: grid;
-  grid-template-columns: var(--line-element) minmax(0, 1fr);
+  grid-template-columns: var(--line-element) auto minmax(0, 1fr);
+  column-gap: 2px;
   font-weight: inherit;
   align-items: center;
 }
-.spectral-line-card strong span:last-child { text-align: right; }
+.spectral-line-card strong span:last-of-type { grid-column: 3; text-align: right; }
 .spectral-line-card .line-number { font-size: 12px; color: var(--ui-muted); }
 .spectral-line-card.active .line-number { color: var(--ui-accent); }
-.spectral-line-card strong, .spectral-line-card .line-badges {
-  grid-column: 2;
-  grid-row: 1;
-}
 .spectral-line-card .line-badges {
-  justify-self: start;
-  margin-left: var(--line-element);
+  grid-area: 1 / 2;
+  white-space: nowrap;
+  font-weight: 400;
   color: var(--ui-muted);
   font-size: 11px;
 }

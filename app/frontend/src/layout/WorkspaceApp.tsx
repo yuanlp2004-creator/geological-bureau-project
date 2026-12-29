@@ -58,7 +58,7 @@ function readRefreshTarget(userId: number): RefreshTarget | null {
 export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }: {
   token: string
   user: AuthUser
-  onLogout: () => void
+  onLogout: (passwordResetFor?: string) => void
   onCurrentMethodObserved: (method: CurrentMethodState | null) => void
 }) {
   const theme = useTheme()
@@ -339,10 +339,10 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
     setTarget(current => (current.page === nextPage || (current.page === 'mercury-calibration' && nextPage === 'acquisition'))
       && (current.view !== view || current.key !== entry.key) ? { ...current, page: nextPage, key: entry.key, view } : current)
   }, [canLeave, entries])
-  const finishLogout = () => {
+  const finishLogout = (passwordResetFor?: string) => {
     hardwareLockStore.stopSession()
     deviceStatusStore.stopSession()
-    onLogout()
+    onLogout(passwordResetFor)
   }
   const handleLogout = () => {
     // A read-only account on the initial dashboard cannot stop another
@@ -436,7 +436,7 @@ export function WorkspaceApp({ token, user, onLogout, onCurrentMethodObserved }:
                       onMethodShortcutHandled: () => setMethodShortcut(null), switchBlockedReason, registerDirtyGuard, guardNavigation,
                       onSpectroscopyLockChange: updateSpectroscopyLock, onSettingsChange: setSettings, onCurrentMethodChange: updateCurrentMethod,
                       onViewSpectra: viewSpectrumFile, onCurrentRunChange: rememberAnalysis, reportSource, onReportSourceChange: setReportSource,
-                      onToast: showToast
+                      onToast: showToast, onOwnPasswordReset: () => finishLogout(user.username)
                     })}
                   </ScreenWidthContext.Provider>
                 </ConfirmationContext>

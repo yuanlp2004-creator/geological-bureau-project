@@ -32,7 +32,8 @@ class MethodService:
         self.validation = MethodValidator(database, self.repository, self.geometry)
         self.runtime = MethodRuntime(database, self.repository)
 
-    def bind_snapshots(self, connection: sqlite3.Connection) -> MethodSnapshotReader:
+    @staticmethod
+    def bind_snapshots(connection: sqlite3.Connection) -> MethodSnapshotReader:
         """Bind read operations to the caller's existing transaction; never commit."""
         return MethodSnapshotReader(connection)
 
@@ -45,10 +46,14 @@ class MethodService:
             theory = float(conditions['reference_wavelength_nm'])
             actual = float(conditions['actual_reference_wavelength_nm'])
             left, right = geometry.locate(theory), geometry.locate(actual)
-            if left is None or right is None or left.ccd_index != right.ccd_index:
-                raise MethodDomainError('reference_offset_outside_ccd', '实际与理论参考线必须位于同一 CCD')
-            return {'wavelength_delta_nm': actual - theory, 'point_delta': round(right.point) - round(left.point),
-                    'ccd_index': left.ccd_index}
+            if left is None:
+                raise MethodDomainError('reference_offset_outside_ccd', '基线波长超出 CCD 范围')
+            position = {'ccd_index': left.ccd_index, 'reference_point_index': round(left.point)}
+            if right is None or left.ccd_index != right.ccd_index:
+                message = '实际波长超出 CCD 范围' if right is None else '两个波长不在同一 CCD'
+                raise MethodDomainError('reference_offset_outside_ccd', message, details=position)
+            return {**position, 'wavelength_delta_nm': actual - theory,
+                    'point_delta': round(right.point) - position['reference_point_index']}
 
     def save_calibrated_positions(self, preview: dict, actor_user_id: int) -> dict:
         with self.database.write() as db:
@@ -276,6 +281,7 @@ class MethodService:
         if not work_type:
             raise MethodDomainError("work_type_required", "工作类型不能为空", fields=["work_type"])
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
             if self.repository._duplicate_name(db, name):
                 raise MethodDomainError("method_name_exists", "方法名称已存在", status_code=409)
             now = utc_now()
@@ -298,6 +304,7 @@ class MethodService:
 
     def update(self, method_id: int, payload: MethodUpdate, actor_user_id: int) -> dict[str, Any]:
         with self.database.write() as db:
+            db.execute("BEGIN IMMEDIATE")
             return self._update_in_transaction(db, method_id, payload, actor_user_id)
 
     @staticmethod

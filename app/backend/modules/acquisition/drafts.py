@@ -257,6 +257,7 @@ class AcquisitionDrafts:
 
     def _excitation(self, db, payload, sample, snapshot, source_task, capture_turn, turn_config, layout, selected):
         excitation = dict(payload.get("excitation_conditions") or {})
+        excitation.pop('_capture_profile', None)
         excitation.pop('capture_turn', None)
         if capture_turn:
             excitation['capture_turn'] = capture_turn

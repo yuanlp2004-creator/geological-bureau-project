@@ -8,7 +8,8 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
-from contextlib import closing
+from collections.abc import Iterable
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -178,10 +179,11 @@ class MaintenanceService:
         return actual
 
     def _record_operation(
-        self, operation: str, status: str, details: dict[str, Any], actor_user_id: int | None = None
+        self, operation: str, status: str, details: dict[str, Any], actor_user_id: int | None = None,
+        *, transaction: sqlite3.Connection | None = None,
     ) -> str:
         operation_id = str(uuid.uuid4())
-        with self.database.write() as connection:
+        with (self.database.write() if transaction is None else nullcontext(transaction)) as connection:
             connection.execute(
                 (
                     "INSERT INTO maintenance_operations(id, operation, status, details_json, "
@@ -257,6 +259,7 @@ class MaintenanceService:
         if target.exists():
             raise MaintenanceError("MAINTENANCE_BACKUP_PATH", "备份文件已存在", 409, {"path": str(target)})
         temporary = destination / f".{target.name}.{uuid.uuid4().hex}.tmp"
+        publishing = False
         try:
             with self.database.read() as source:
                 source.execute("BEGIN")
@@ -270,15 +273,25 @@ class MaintenanceService:
                     replica.close()
             verification = self._verify_path(temporary, source_snapshot)
             backup_hash = self._sha256(temporary)
+            snapshot = temporary.stat()
             created = utc_now()
             expires = (self._now() + timedelta(days=retention_days)).isoformat(timespec="milliseconds")
             backup_id = str(uuid.uuid4())
+            result = {
+                "id": backup_id,
+                "kind": "online",
+                "backup_path": str(target),
+                "created_at": created,
+                "retention_expires_at": expires,
+                "verification": verification,
+                "backup_sha256": backup_hash,
+                "byte_length": snapshot.st_size,
+            }
             with self.database.write() as connection:
                 # Serialize publication with retention, after the expensive checks.
                 connection.execute("BEGIN IMMEDIATE")
                 if target.exists() or target.is_symlink():
                     raise MaintenanceError("MAINTENANCE_BACKUP_PATH", "备份文件已存在", 409, {"path": str(target)})
-                temporary.rename(target)
                 connection.execute(
                     (
                         "INSERT INTO maintenance_backups(id, kind, source_path, backup_path, "
@@ -293,7 +306,7 @@ class MaintenanceService:
                         str(target),
                         "",  # Historical column. The live main file omits committed WAL data.
                         backup_hash,
-                        target.stat().st_size,
+                        snapshot.st_size,
                         verification["integrity"],
                         verification["foreign_keys"],
                         self._json(verification["entity_counts"]),
@@ -304,29 +317,31 @@ class MaintenanceService:
                         created,
                     ),
                 )
-            self._record_operation(
-                "backup",
-                "completed",
-                {"backup_id": backup_id, "path": str(target), "verification": verification},
-                actor_user_id,
-            )
-            return {
-                "id": backup_id,
-                "kind": "online",
-                "backup_path": str(target),
-                "created_at": created,
-                "retention_expires_at": expires,
-                "verification": verification,
-                "backup_sha256": backup_hash,
-                "byte_length": target.stat().st_size,
-            }
-        except MaintenanceError:
-            if temporary.exists():
-                temporary.unlink(missing_ok=True)
-            raise
-        except (OSError, sqlite3.DatabaseError) as exc:
-            temporary.unlink(missing_ok=True)
+                self._record_operation(
+                    "backup", "completed", {"backup_id": backup_id, "path": str(target), "verification": verification},
+                    actor_user_id, transaction=connection,
+                )
+                # Never replace a file created between the existence check and publication.
+                publishing = True
+                if os.name == "nt":
+                    temporary.rename(target)
+                else:
+                    os.link(temporary, target)
+            return result
+        except Exception as exc:
+            if publishing:
+                # A failure reported after COMMIT may still have persisted both records.
+                with self.database.read() as connection:
+                    if connection.execute("SELECT 1 FROM maintenance_backups WHERE id=?", (backup_id,)).fetchone():
+                        return result
+                if (target.is_file() and not target.is_symlink() and os.path.samestat(snapshot, target.stat())
+                        and self._sha256(target) == backup_hash):
+                    target.unlink()
+            if not isinstance(exc, (OSError, sqlite3.DatabaseError)):
+                raise
             raise MaintenanceError("MAINTENANCE_BACKUP_VERIFY", "在线备份失败", 422, {"reason": str(exc)}) from exc
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def verify_backup(self, backup_id: str) -> dict[str, Any]:
         with self.database.read() as connection:
@@ -398,15 +413,17 @@ class MaintenanceService:
         normalized = mode.upper()
         if normalized not in {"PASSIVE", "FULL", "RESTART", "TRUNCATE"}:
             raise MaintenanceError("MAINTENANCE_CHECKPOINT", "不支持的 WAL checkpoint 模式")
-        with self.database._write_lock, self.database.connect() as connection:
+        with self.database.write() as connection:
             result = [int(value) for value in connection.execute(f"PRAGMA wal_checkpoint({normalized})").fetchone()]
-        operation_id = self._record_operation(
-            "checkpoint", "completed", {"mode": normalized, "result": result}, actor_user_id
-        )
-        return {"operation_id": operation_id, "mode": normalized, "result": result}
+        busy, pages, written = result
+        remaining = max(0, pages - written)
+        status = "blocked" if busy or remaining or pages < 0 else "completed"
+        details = {"mode": normalized, "result": result, "remaining_pages": remaining, "busy": bool(busy)}
+        operation_id = self._record_operation("checkpoint", status, details, actor_user_id)
+        return {"operation_id": operation_id, "status": status, **details}
 
     def optimize(self, actor_user_id: int | None = None) -> dict[str, Any]:
-        with self.database._write_lock, self.database.connect() as connection:
+        with self.database.write() as connection:
             result = connection.execute("PRAGMA optimize").fetchall()
         operation_id = self._record_operation(
             "optimize", "completed", {"result": [list(row) for row in result]}, actor_user_id
@@ -493,15 +510,25 @@ class MaintenanceService:
         operation_id = self._record_operation("retention", "completed", details, actor_user_id)
         return {"operation_id": operation_id, **details}
 
+    def _remove_old_files(self, paths: Iterable[Path], cutoff: datetime) -> list[str]:
+        # Backups may live in the log or temp folder under a user-chosen name.
+        # Only retention() may remove them, after verifying ownership and expiry.
+        removed: list[str] = []
+        with self.database.write() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            backups = {Path(row[0]) for row in connection.execute("SELECT backup_path FROM maintenance_backups")}
+            for path in paths:
+                if (path.is_file() and not path.is_symlink() and path.resolve() not in backups
+                        and datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < cutoff):
+                    path.unlink(missing_ok=True)
+                    removed.append(str(path))
+        return removed
+
     def cleanup_logs(self, retention_days: int = 30, actor_user_id: int | None = None) -> dict[str, Any]:
         if not self.runtime_log_path:
             raise MaintenanceError("MAINTENANCE_LOG_PATH", "未配置运行日志路径")
         cutoff = self._now() - timedelta(days=max(1, retention_days))
-        removed: list[str] = []
-        for path in self.runtime_log_path.parent.glob(f"{self.runtime_log_path.name}.*"):
-            if path.is_file() and datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < cutoff:
-                path.unlink(missing_ok=True)
-                removed.append(str(path))
+        removed = self._remove_old_files(self.runtime_log_path.parent.glob(f"{self.runtime_log_path.name}.*"), cutoff)
         operation_id = self._record_operation(
             "logs", "completed", {"removed": removed, "retention_days": retention_days}, actor_user_id
         )
@@ -515,11 +542,7 @@ class MaintenanceService:
                 "removed": [],
             }
         cutoff = self._now() - timedelta(days=max(1, retention_days))
-        removed: list[str] = []
-        for path in root.iterdir():
-            if path.is_file() and datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < cutoff:
-                path.unlink(missing_ok=True)
-                removed.append(str(path))
+        removed = self._remove_old_files(root.iterdir(), cutoff)
         operation_id = self._record_operation(
             "temp", "completed", {"removed": removed, "retention_days": retention_days}, actor_user_id
         )

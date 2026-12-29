@@ -45,6 +45,8 @@ def _seed(
     copper_peak: float | tuple[float, ...] = 800.0,
     sample_names: tuple[str, ...] = ("S16-A", "S16-B"), with_neighbor_peaks: bool = False,
     missing_internal_line: bool = False, calculation_profile: str = "modern_v1",
+    copper_only: bool = False,
+    detector_overrides: dict[int, dict[int, float]] | None = None,
 ) -> tuple[int, list[int]]:
     database.initialize()
     with database.write() as db:
@@ -181,6 +183,8 @@ def _seed(
             conditions = {**MethodCondition().model_dump(mode="json"), **conditions}
         if missing_internal_line:
             lines = [line for line in lines if line["id"] != "IS"]
+        if copper_only:
+            lines = [line for line in lines if line["id"] in {"reference-baseline", "AL", "A-none"}]
         payload = {"payload_schema": "method-v2-lines", "conditions": conditions, "lines": lines}
         now = utc_now()
         method_id = db.execute(
@@ -241,6 +245,8 @@ def _seed(
                 for point in peak_points.values():
                     peak = point + shift
                     values[peak + 18:peak + 23] = [value * 1.2 for value in values[peak - 2:peak + 3]]
+            for point, value in (detector_overrides or {}).get(sample_index, {}).items():
+                values[point] = value
             blob = struct.pack(f"<{len(values)}f", *values)
             db.execute(
                 (
@@ -261,6 +267,20 @@ def _finish(service: AnalysisService, run: dict) -> dict:
             return current
         current = service.step(run["id"])
     raise AssertionError("analysis did not settle")
+
+
+def _simulate_pre_marker_measurements(patch):
+    """Write an earlier run without detector flags or saturation checks."""
+    from backend.modules.analysis import candidate, inputs, measurement_evidence, rules
+
+    def historical_measurement(*args, **kwargs):
+        result = candidate.calculate_candidate(*args, **kwargs)
+        result["intermediates"].pop("saturated", None)
+        return result
+
+    patch.setattr(inputs, "calculate_candidate", historical_measurement)
+    for module in (rules, candidate, measurement_evidence):
+        patch.setattr(module, "ADC_LIMIT", 65536)
 
 
 def test_spectrum_concentration_preview_fits_stored_points_for_bound_method(tmp_path: Path) -> None:

@@ -39,9 +39,24 @@ def test_reference_offset_and_theoretical_reset(tmp_path):
         actual = locator.wavelength_at(0, 402)
     offset = runtime.methods_service().reference_offset({**conditions, 'actual_reference_wavelength_nm': actual})
     assert offset['point_delta'] == 2 and offset['wavelength_delta_nm'] > 0
+    assert (offset['ccd_index'], offset['reference_point_index']) == (0, 400)
     changed = runtime.methods_service().update(method['id'], MethodUpdate(conditions={'reference_wavelength_nm': actual}), 1)
     assert changed['version']['conditions']['actual_reference_wavelength_nm'] == actual
     assert changed['published_version']['content_sha256'] == method['published_version']['content_sha256']
+
+
+def test_reference_point_matches_specdirect_and_survives_invalid_actual(tmp_path):
+    database = Database(tmp_path / 'reference.sqlite3')
+    database.initialize()
+    methods = MethodService(database)
+    # 旧版 1米2400靠门-1022，313.4111 nm 显示 (5,1191)。接口沿用从 0 开始的物理编号。
+    result = methods.reference_offset(dict(reference_wavelength_nm=313.4111, actual_reference_wavelength_nm=313.4211))
+    assert (result['ccd_index'], result['reference_point_index'], result['point_delta']) == (4, 1190, 2)
+    with pytest.raises(MethodDomainError, match='同一 CCD') as error:
+        methods.reference_offset(dict(reference_wavelength_nm=313.4111, actual_reference_wavelength_nm=253.65))
+    assert error.value.details == {'ccd_index': 4, 'reference_point_index': 1190}
+    with pytest.raises(MethodDomainError, match='超出 CCD 范围'):
+        methods.reference_offset(dict(reference_wavelength_nm=160, actual_reference_wavelength_nm=160))
 
 
 def test_existing_legacy_method_upgrade_preserves_source_and_published_version(tmp_path, legacy_sources):

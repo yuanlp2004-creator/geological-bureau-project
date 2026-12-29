@@ -1,5 +1,6 @@
 """In-memory ownership of the instrument shared by the runtime services."""
-from contextlib import nullcontext
+from collections import Counter
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 import threading
 
@@ -24,6 +25,7 @@ class DeviceOwnership:
     def __init__(self, exit_gate=None):
         self._lock = threading.Lock()
         self._current: DeviceUse | None = None
+        self._preparing_profiles: Counter[int] = Counter()
         self._stop_receipt = None
         self._exit_gate = exit_gate
 
@@ -126,6 +128,26 @@ class DeviceOwnership:
                     'transport': use.transport, 'port': use.port, 'state': use.state,
                     'last_error': use.error}
 
+    def hold_profile(self, profile_id):
+        # Simulators need no exclusive COM ownership. Pin just the parameters
+        # during preparation and while moving between sequence members.
+        with self._lock:
+            self._preparing_profiles[profile_id] += 1
+
+    def release_profile(self, profile_id):
+        with self._lock:
+            self._preparing_profiles[profile_id] -= 1
+            if not self._preparing_profiles[profile_id]:
+                del self._preparing_profiles[profile_id]
+
+    def profile_in_use(self, profile_id, *, allow_idle_alignment=False):
+        with self._lock:
+            if self._preparing_profiles[profile_id] > 0:
+                return True
+            use = self._current
+            return (use is not None and use.profile_id == profile_id and not (
+                allow_idle_alignment and use.owner == "alignment" and use.state == "connected"))
+
 
 class CaptureDevice:
     """Keep a serial reservation across adapter replacement and sequence gaps."""
@@ -153,13 +175,38 @@ class CaptureDevice:
     def current(self):
         return self.ownership.for_capture(self.owners)
 
+    @contextmanager
+    def startup(self, owner, profile, task_id, actor, *, sequence):
+        previous = self.adapters.get(task_id)
+        acquired = False
+        if not sequence:
+            _, acquired = self.reserve(owner, profile, task_id, actor)
+        self.ownership.hold_profile(profile['id'])
+        try:
+            yield
+        except Exception as exc:
+            # A simulator has no serial reservation, but its session starts
+            # before the task and audit transaction commits.
+            if acquired or self.adapters.get(task_id) is not previous:
+                self.close(task_id)
+            if isinstance(exc, DeviceError):
+                raise self.error(exc.code, exc.message, details=exc.details, status_code=exc.status_code) from exc
+            raise
+        finally:
+            self.ownership.release_profile(profile['id'])
+
     def for_task(self, task_id):
         return self.ownership.for_capture(self.owners, task_id)
 
-    def starting(self, task_id):
+    def starting(self, task_id, profile):
         use = self.for_task(task_id)
         if use is not None and use.cancel.is_set():
             raise self.error('capture_sequence_cancelled', '摄谱已停止', status_code=409)
+        if not profile["enabled"]:
+            raise self.error('device_profile_disabled', '设备档案已停用，不能开始采集', status_code=409)
+        if (profile['transport'] == 'serial') != (use is not None) or (
+                use is not None and (use.profile_id != profile['id'] or use.port != f"COM{profile['port']}")):
+            raise self.error('device_profile_changed', '设备档案与预留连接不一致，请核对设备', status_code=409)
         self.ownership.update(use, 'capturing')
 
     def request_stop(self, task_id):
@@ -230,13 +277,18 @@ class CaptureDevice:
             return start(task_id)
 
         def finish():
-            settle()
-            if use is not None:
-                self.ownership.release(use)
+            try:
+                settle()
+                if use is not None:
+                    self.ownership.release(use)
+            finally:
+                self.ownership.release_profile(profile['id'])
 
+        self.ownership.hold_profile(profile['id'])
         try:
             return runner.start(pending, start=start_member, ready=settle, finish=finish, **callbacks)
         except Exception:
+            self.ownership.release_profile(profile['id'])
             if use is not None and use.state != 'stop_unconfirmed' and use.task_id not in self.adapters:
                 if (not acquired and not use.cancel.is_set()
                         and callbacks['get_task'](use.task_id)['status'] == 'paused'):

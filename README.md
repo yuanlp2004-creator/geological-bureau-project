@@ -8,7 +8,7 @@ GeoSpectrum 是兼容 SpecDirect 2.0.2 业务流程和旧数据格式的 Windows
 
 双击项目根目录的 `GeoSpectrum.exe`。同目录的 `geospectrum-backend.exe` 会由主程序自动拉起和关闭，请勿单独移动或只复制其中之一。
 
-- 首次使用按界面提示创建本地管理员账户。
+- 桌面版使用本机账户登录。内置管理员用户名为 `spectrum`，全小写。已有同名个人账户沿用原密码和角色。请妥善保管交付凭据，日常操作使用个人账户。
 - 默认运行数据目录为 `%LOCALAPPDATA%\cn.geospectrum.desktop`（开发与测试请显式指定隔离 `SPECTRUM_DATA_DIR`）。
 - 仅用于操作练习时，可在「工具 → 设备连接」勾选「模拟设备（用于测试）」，详见 [应用开发说明](app/README.md#模拟信号)。
 - 通过 Git 获取源码后，按 [应用开发说明](app/README.md) 准备 Python / Node / Rust 环境并构建程序；配对 EXE 与本机旧版资料独立于 Git 源码分发。

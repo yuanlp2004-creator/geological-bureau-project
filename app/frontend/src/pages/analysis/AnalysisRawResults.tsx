@@ -38,7 +38,8 @@ export function AnalysisRawResults({
             .map((item) => {
               const review = item.intervention_id ? reviews.get(item.intervention_id) : undefined
               const search = item.intermediates?.search as { found?: boolean } | undefined
-              const invalid = item.intermediates?.invalid_internal_standard ? '无效内标'
+              const invalid = item.intermediates?.saturated ? '信号饱和'
+                : item.intermediates?.invalid_internal_standard ? '无效内标'
                 : search?.found === false ? '未找到有效峰' : null
               return (
                 <tr key={item.id}>

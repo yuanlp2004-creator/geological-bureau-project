@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { pointNumber, type CorrectionControls } from './StandardCurveWorkspace'
 import { type AnalysisRun } from '../../api'
 import type { AnalysisCurveLine, AnalysisQcGroup } from '../../api/analysis'
-import { NumericInput } from '../../components/NumericInput'
+import { NumericInput, reportInvalidNumericInput } from '../../components/NumericInput'
 
 // 父页面统一持有草稿、选中项和请求状态。
 type PanelProps = {
@@ -61,12 +61,13 @@ export function AnalysisStandards({
           </label>
           <label>
             给定含量 ({curveLine.unit}){' '}
-            <NumericInput min={0.000001} step="any" value={controlValue} onValueChange={setControlValue} />
+            <NumericInput min={0.000001} step="any" value={controlValue} onValueChange={setControlValue} retainInvalidText />
           </label>
           <button
             className="primary-button"
             disabled={busy || !canCurve || !currentFit || !control || controlValue <= 0}
-            onClick={() =>
+            onClick={event => {
+              if (!reportInvalidNumericInput(event.currentTarget.parentElement)) return
               curveAction(
                 curveLine.line_id,
                 {
@@ -79,7 +80,7 @@ export function AnalysisStandards({
                 },
                 '管理样适配已保存，请重新拟合并复核发布'
               )
-            }
+            }}
           >
             适配并保存标准强度
           </button>
