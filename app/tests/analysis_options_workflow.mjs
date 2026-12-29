@@ -213,13 +213,14 @@ export async function checkAnalysisOptions(page, checks, fixture, output) {
     const batch = host.getByLabel('选择分析批次')
     await batch.locator(`option[value="${fixture.grouped_run_id}"]`).waitFor({ state: 'attached' })
     if (await batch.inputValue() !== String(fixture.grouped_run_id)) await batch.selectOption(String(fixture.grouped_run_id))
-    const rows = host.locator('.analysis-sample-rail tbody tr')
-    await page.waitForFunction(() => [...document.querySelectorAll('.analysis-sample-rail tbody tr')]
-      .map(row => row.lastElementChild?.textContent).join(',') === '1,1,2,2')
+    const rows = host.locator('.analysis-sample-rail tbody tr[aria-selected]')
+    await rows.nth(3).getByTitle(/样品序号 2/).waitFor()
+    assert.deepEqual(await rows.locator('button[title*="样品序号 "]').evaluateAll(buttons =>
+      buttons.map(button => button.title.match(/样品序号 (\d+)/)?.[1])), ['1', '1', '2', '2'])
     assert.deepEqual(await rows.evaluateAll(items => items.map(row => row.dataset.sampleRole)),
       ['control', 'control', 'standard', 'standard'])
     assert.equal(requests, 0, 'the second task is correctly grouped and classified before opening any of its spectra')
-    checks.push('真实双任务同名重复草稿在首屏显示 1、1、2、2，管理样和标准样角色正确，未读取候选')
+    checks.push('真实双任务同名重复草稿的样号悬停显示序号 1、1、2、2，管理样和标准样角色正确，未读取候选')
     await plot.locator('svg.spectrum-plot > .plot-background').click({ button: 'right', position: { x: 10, y: 35 } })
     await page.getByRole('menuitem', { name: '分析操作', exact: true }).click()
     await page.getByRole('menuitem', { name: '校线结果' }).waitFor()

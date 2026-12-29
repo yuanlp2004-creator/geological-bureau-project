@@ -8,15 +8,17 @@
 .capture-measurement th, .capture-measurement td { padding: 2px 5px; text-align: left; }
 .capture-measurement tr[data-anomaly='true'] > td:last-child { color: var(--ui-danger); font-weight: 600; }
 
-:root .app-shell .legacy-capture-desk .capture-record-table .spectrum-concentration-toggle button {
+:root .app-shell :is(.legacy-capture-desk .capture-record-table, .analysis-sample-rail .legacy-view-table) .spectrum-concentration-toggle button {
+  display: flex;
   align-items: center;
   justify-content: center;
   color: var(--blue);
   border-radius: 4px;
 }
-:root .app-shell .legacy-capture-desk .capture-record-table .spectrum-concentration-toggle button:hover {
+:root .app-shell :is(.legacy-capture-desk .capture-record-table, .analysis-sample-rail .legacy-view-table) .spectrum-concentration-toggle button:hover {
   background: var(--ui-soft);
 }
+:root .app-shell .analysis-sample-rail .legacy-view-table .capture-concentration-detail > td,
 :root .app-shell .spectroscopy-workbench[data-stage='capture'][data-mode] .legacy-capture-desk .capture-record-table .capture-concentration-detail > td {
   padding: 0;
   white-space: normal;

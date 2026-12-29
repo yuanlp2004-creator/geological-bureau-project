@@ -1,6 +1,6 @@
 import { runPageAction } from '../../layout/runPageAction'
 import { displayLines } from '../../components/spectrumLineOrder'
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, saveFile, type AcquisitionTask, type AnalysisRun, type SpectrumRecord } from '../../api'
 import { printAnalysisSpectrum, previewDailyCalibration, saveDailyCalibration, type AnalysisRepeatDefaults, type AnalysisSampleNumber, type AnalysisSampleOption, type AnalysisSpectrum, type CalibrationPreview, type ManualAnalysisPoints, type MeasurementCalibration } from '../../api/analysis'
 import { latestMeasurementResult } from '../../api/analysis'
@@ -12,6 +12,7 @@ import { LegacyViewingDesk } from '../../components/LegacyViewingDesk'
 import { useSampleManagement, type ManageSamples } from '../../components/useSampleManagement'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
 import { CompensationNotice, SampleNumber } from '../../components/SampleCompensation'
+import { CompletedSampleConcentrations, useSampleConcentrationRows } from '../../components/SampleConcentrationRows'
 import { analysisSampleLabel } from './analysisSampleNames'
 import { SpectrumPointDetails } from '../../components/SpectrumPointDetails'
 import { formatSpectrumTime } from '../../components/dateFormat'
@@ -31,6 +32,7 @@ type Props = {
   token: string; run: AnalysisRun | null; canReadMethods: boolean; canSaveMethod: boolean; canPrint: boolean; canExecute: boolean
   busy: boolean; switchingRun: boolean; railCollapsed: boolean; paused: boolean; reviewOpen: boolean
   revision: number
+  canReadConcentrations: boolean
   onManageSamples?: ManageSamples
   initialSampleId?: number
   sampleSources?: AnalysisSampleOption[]
@@ -62,7 +64,7 @@ function projectWavelengths(band: AnalysisSpectrum['bands'][number] | undefined,
   return band.mean_points.map((_, point) => stepToWavelength(left + point + offset, reference.coefficients))
 }
 
-// FmViewSingle/FmDockAwareSam: retain the original two tool rows and sample table.
+// FmViewSingle/FmDockAwareSam: retain the original two tool rows.
 export function AnalysisDesk(p: Props) {
   const { token, run, onToast, onObservationReady, readObservation } = p
   const fixed = useFixedSpectrumView()
@@ -111,6 +113,8 @@ export function AnalysisDesk(p: Props) {
   const qcByPosition = useMemo(() => new Map(qcGroups?.flatMap(group =>
     group.members.map(member => [member.sample_position, group] as const))), [qcGroups])
   const samplePositionById = new Map(run?.samples.map(item => [item.acquisition_sample_id, item.position]))
+  const concentrations = useSampleConcentrationRows(id =>
+    p.canReadConcentrations && !p.railCollapsed && samplePositionById.has(id))
   const taskIdFor = (id: number) => {
     const position = samplePositionById.get(id)
     return runSources.get(id)?.task_id ?? optionSources.get(id)?.acquisition_task_id ?? activeTaskSources.get(id)?.task_id
@@ -563,18 +567,24 @@ export function AnalysisDesk(p: Props) {
             onClick={() => { if (run) void p.onSaveSampleNames(recordIds, null) }} />
           <SpectroscopyToolButton icon={recordLocked ? 'record-unlock' : 'record-lock'} label={recordLocked ? '解锁谱带记录' : '锁定谱带记录'} aria-pressed={recordLocked} disabled={!canLockRecord} onClick={() => setRecordLocked(value => !value)} />
         </div>
-        <div className="legacy-view-table-wrap"><table className="legacy-view-table"><colgroup><col style={{ width: 18 }} /><col style={{ width: 46 }} /><col /><col style={{ width: 57 }} /></colgroup>
-          <thead><tr><th className="row-indicator" /><th>记录号</th><th>样品编号</th><th>样品序号</th></tr></thead>
+        <div className="legacy-view-table-wrap" ref={concentrations.list}><table className="legacy-view-table"><colgroup><col style={{ width: 18 }} /><col style={{ width: 46 }} /><col /><col style={{ width: 40 }} /></colgroup>
+          <thead><tr><th className="row-indicator" /><th>记录号</th><th>样品编号</th><th>含量</th></tr></thead>
           <tbody>{run?.samples.map(item => {
+            const id = item.acquisition_sample_id
             const label = analysisSampleLabel(run, item.position)
-            const role = resolveSampleSemanticRole({ name: item.sample_name, methodStandardNames, ...roleEvidenceFor(item.acquisition_sample_id) })
-            return <tr key={item.id} {...management.rowProps(item.acquisition_sample_id)} aria-selected={sample === item.position} data-sample-role={role} onClick={() => chooseSample(item.position)}>
-              <td className="row-indicator">{sample === item.position && <RowSelectionArrow />}</td><td>{item.position + 1}</td>
-              <td><button disabled={sampleNavigationLocked}
-                title={role === 'neutral' ? label : `${label} · ${sampleRoleLabels[role]}`}>
-                <SampleNumber notice={item.compensation_notice}>{label}</SampleNumber></button></td>
-              <td>{item.sample_name ? groupNumbers.get(item.position) : '?'}</td>
-            </tr>
+            const role = resolveSampleSemanticRole({ name: item.sample_name, methodStandardNames, ...roleEvidenceFor(id) })
+            const number = item.sample_name ? groupNumbers.get(item.position) : '?'
+            const title = [label, `样品序号 ${number}`, role !== 'neutral' && sampleRoleLabels[role]].filter(Boolean).join(' · ')
+            return <Fragment key={item.id}>
+              <tr {...management.rowProps(id)} aria-selected={sample === item.position} data-sample-role={role} onClick={() => chooseSample(item.position)}>
+                <td className="row-indicator">{sample === item.position && <RowSelectionArrow />}</td><td>{item.position + 1}</td>
+                <td><button disabled={sampleNavigationLocked} title={title}>
+                  <SampleNumber notice={item.compensation_notice}>{label}</SampleNumber></button></td>
+                <td className="spectrum-concentration-toggle">{p.canReadConcentrations && concentrations.toggle(id, item.position + 1)}</td>
+              </tr>
+              {concentrations.detail(id, <CompletedSampleConcentrations key={`${id}:${refresh}:${p.revision}`} token={token} name={label}
+                sample={{ id, task_id: taskIdFor(id), method_version_id: run.method_version_id }} />)}
+            </Fragment>
           })}</tbody>
         </table></div>
         <div className="legacy-view-footer">{formatSpectrumTime(source?.measure_time, source?.kind) || '测量时间未记录'}</div>

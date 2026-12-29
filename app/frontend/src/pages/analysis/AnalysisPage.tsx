@@ -53,6 +53,7 @@ function AnalysisWorkspace({
   onViewChange,
   canExecute,
   canManageSamples,
+  canReadConcentrations,
   canIntervene,
   canQuality,
   canCurve,
@@ -537,6 +538,7 @@ function AnalysisWorkspace({
       </section>
       {!manager && runsFailure}
       <AnalysisDesk key={selected?.id ?? 'empty'} token={token} run={selected} canReadMethods={canReadMethods}
+        canReadConcentrations={canReadConcentrations}
         canSaveMethod={canSaveMethod} canPrint={canPrint} canExecute={canExecute}
         information={information}
         revision={spectrumRevision}

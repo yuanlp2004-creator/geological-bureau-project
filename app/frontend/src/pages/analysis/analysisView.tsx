@@ -9,6 +9,7 @@ export type Props = WorkbenchIdentity & {
   navigationId: number
   onViewChange: (view: AnalysisView) => void
   canManageSamples: boolean
+  canReadConcentrations: boolean
   canExecute: boolean
   canIntervene: boolean
   canQuality: boolean

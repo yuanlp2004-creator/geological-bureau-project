@@ -124,7 +124,7 @@ export async function checkLegacyAnalysisLayout(page,result,output){
  assert.equal(await cell(1).innerText(),'核对编号1');await page.unroute(createPattern,fail)
  await names.getByRole('button',{name:'确定',exact:true}).click();await names.waitFor({state:'hidden'});await waitForSpectrumInk(plot);run=await current()
  assert.ok(run.samples.every(s=>s.sample_name.startsWith('核对编号')));assert.deepEqual(await call(page,`/api/v1/analyses/runs/${original.id}`),original)
- await host.getByRole('button',{name:'清除样品编号',exact:true}).click();await page.waitForFunction(()=>[...document.querySelectorAll('.analysis-sample-rail tbody tr')].every(row=>row.lastElementChild.textContent==='?'))
+ await host.getByRole('button',{name:'清除样品编号',exact:true}).click();await page.waitForFunction(count=>document.querySelectorAll('.analysis-sample-rail button[title*="样品序号 ?"]').length===count,run.samples.length)
  run=await current();assert.ok(run.samples.every(s=>s.sample_name===''));assert.equal(await top.getByRole('button',{name:'开始测量',exact:true}).isDisabled(),true)
  assert.ok(await host.getByRole('button',{name:'锁定谱带记录',exact:true}).isDisabled())
  await host.getByRole('button',{name:'录入列表样品编号',exact:true}).click()

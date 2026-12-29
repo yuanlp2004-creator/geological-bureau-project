@@ -177,6 +177,7 @@ export const workspacePages: Record<Page, PageRegistration> = {
           {...identity} token={token} initialView={initialView} explicitInitialView={target.explicitView && initialView !== 'raw'}
           navigationId={target.navigationId} onViewChange={onAnalysisViewChange} canExecute={user.permissions.includes('analysis.execute')}
           canManageSamples={user.permissions.includes('acquisition.write')}
+          canReadConcentrations={user.permissions.includes('acquisition.read') && user.permissions.includes('analysis.read')}
           canIntervene={user.permissions.includes('analysis.intervene')} canQuality={user.permissions.includes('analysis.quality')}
           canCurve={user.permissions.includes('analysis.curve')} canPrint={user.permissions.includes('analysis.print')}
           canReadReports={user.permissions.includes('reports.read')} canWriteReports={user.permissions.includes('reports.write')}
