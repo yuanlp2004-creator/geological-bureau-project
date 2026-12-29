@@ -48,6 +48,8 @@ test('an invalid internal standard cannot be waived like a repeatability warning
   assert.equal(qcGroupBlocksPublishing(group), true)
   group.warnings = [{ code: 'analysis_qc_peak_missing' }]
   assert.equal(qcGroupBlocksPublishing(group), true)
+  group.warnings = [{ code: 'analysis_qc_peak_review' }]
+  assert.equal(qcGroupBlocksPublishing(group), true)
   group.warnings = [{ code: 'analysis_capture_saturated' }]
   assert.equal(qcGroupBlocksPublishing(group), true)
 })

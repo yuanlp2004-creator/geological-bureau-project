@@ -64,7 +64,7 @@ const RecordRow = memo(function RecordRow({ record, index, selected, listed, loc
        <SampleNumber notice={record.compensation_notice}>{label}</SampleNumber>}</button></td>
     {!band&&<td className="spectrum-concentration-toggle">{hasConcentrationPreview(record) &&
       <button type="button" aria-label={`记录 ${recordNumber} 的元素浓度`} aria-expanded={expanded}
-        aria-controls={expanded ? panelId : undefined} title="元素浓度" onClick={event => {
+        aria-controls={expanded ? panelId : undefined} title="按记录估算元素浓度，查看时的临时移线仅用于观察" onClick={event => {
           event.stopPropagation()
           toggle(expanded ? null : record.id)
         }} />}</td>}

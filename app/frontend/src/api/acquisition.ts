@@ -114,10 +114,12 @@ export const acquisitionApi = {
   createEvaporationSession: (token: string, payload: PreliminaryCaptureCreate) => request<AcquisitionTask>('/api/v1/acquisitions/evaporation-sessions', {
     method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }),
   sampleContext: (token: string) => request<SampleAcquisitionContext>('/api/v1/acquisitions/sample-context', { headers: { Authorization: `Bearer ${token}` } }),
-  createSampleSession: (token: string, name: string, monitoring?: AcquisitionMonitoringOptions, confirmedExistingTaskId?: number, unnamed = false) =>
+  createSampleSession: (token: string, name: string, monitoring?: AcquisitionMonitoringOptions,
+    confirmedExistingTaskId?: number, unnamed = false, replaceManifestSha256?: string) =>
     request<AcquisitionTask>('/api/v1/acquisitions/sample-sessions', {
       method: 'POST', timeoutMs: connectionTestTimeoutMs, headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({
-        name, ...monitoring, confirmed_existing_task_id: confirmedExistingTaskId, naming_mode: unnamed ? 'post' : undefined
+        name, ...monitoring, confirmed_existing_task_id: confirmedExistingTaskId, naming_mode: unnamed ? 'post' : undefined,
+        replace_manifest_sha256: replaceManifestSha256
       }) }),
   saveEvaporationDefaults: (token: string, payload: import('./system').PreliminaryConditions) =>
     request<import('./system').PreliminaryConditions>('/api/v1/acquisitions/defaults', {
@@ -161,7 +163,7 @@ export const acquisitionApi = {
       headers: { Authorization: `Bearer ${token}` }, signal
     }),
   acquisitionTasks: (token: string, taskKind?: AcquisitionTask['task_kind'], includeDiscarded = true,
-    page?: { limit: number; offset: number; search?: string; sampleSessionId?: string; signal?: AbortSignal }) => {
+    page?: { limit: number; offset: number; search?: string; sampleSessionId?: string; groupByQueue?: boolean; queueId?: number; signal?: AbortSignal }) => {
     const params = new URLSearchParams()
     if (taskKind) params.set('task_kind', taskKind)
     if (!includeDiscarded) params.set('include_discarded', 'false')
@@ -170,6 +172,8 @@ export const acquisitionApi = {
       params.set('offset', String(page.offset))
       if (page.search) params.set('search', page.search)
       if (page.sampleSessionId) params.set('sample_session_id', page.sampleSessionId)
+      else if (page.queueId != null) params.set('queue_id', String(page.queueId))
+      else if (page.groupByQueue) params.set('group_by_queue', 'true')
     }
     return request<AcquisitionTask[]>(`/api/v1/acquisitions/tasks${params.size ? `?${params}` : ''}`, {
       headers: { Authorization: `Bearer ${token}` }, signal: page?.signal

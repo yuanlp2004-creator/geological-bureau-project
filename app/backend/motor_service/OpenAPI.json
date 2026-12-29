@@ -1,0 +1,1580 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RtuMotor 电机控制 API",
+    "description": "单轴电机 API。默认不连接硬件；需要 Bearer token。MMS 位置以字符串返回。",
+    "version": "1.6.3"
+  },
+  "paths": {
+    "/api/v1/motors/capture/acquire": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Acquire",
+        "operationId": "acquire_api_v1_motors_capture_acquire_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/capture/heartbeat": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Heartbeat",
+        "operationId": "heartbeat_api_v1_motors_capture_heartbeat_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/capture/release": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Release",
+        "operationId": "release_api_v1_motors_capture_release_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/capture/acknowledge": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Acknowledge",
+        "operationId": "acknowledge_api_v1_motors_capture_acknowledge_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/options": {
+      "get": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Options",
+        "operationId": "options_api_v1_motors_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/ports": {
+      "get": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Ports",
+        "operationId": "ports_api_v1_motors_ports_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/bluetooth/scan": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Scan Bluetooth",
+        "operationId": "scan_bluetooth_api_v1_motors_bluetooth_scan_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/debug/bluetooth-manager": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Bluetooth Manager",
+        "operationId": "bluetooth_manager_api_v1_motors_debug_bluetooth_manager_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/operations/{operation_id}": {
+      "get": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Operation",
+        "operationId": "operation_api_v1_motors_operations__operation_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Operation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/motors/parameters": {
+      "get": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Parameters Read",
+        "operationId": "parameters_read_api_v1_motors_parameters_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Parameters",
+        "operationId": "parameters_api_v1_motors_parameters_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorParameters"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/status": {
+      "get": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Status",
+        "operationId": "status_api_v1_motors_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/connect": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Connect",
+        "operationId": "connect_api_v1_motors_connect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorProfile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/disconnect": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Disconnect",
+        "operationId": "disconnect_api_v1_motors_disconnect_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/refresh": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Refresh",
+        "operationId": "refresh_api_v1_motors_refresh_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/move": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Move",
+        "operationId": "move_api_v1_motors_move_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorMove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/jog": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Jog",
+        "operationId": "jog_api_v1_motors_jog_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorJog"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/stop": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Stop",
+        "operationId": "stop_api_v1_motors_stop_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/control/{action}": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Control",
+        "operationId": "control_api_v1_motors_control__action__post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "enable",
+                "free",
+                "pause",
+                "resume",
+                "restart_flag"
+              ],
+              "type": "string",
+              "title": "Action"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/motors/coordinate": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Coordinate",
+        "operationId": "coordinate_api_v1_motors_coordinate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorCoordinate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/save-restart": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Save Restart",
+        "operationId": "save_restart_api_v1_motors_save_restart_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/diagnostics": {
+      "get": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Diagnostics",
+        "operationId": "diagnostics_api_v1_motors_diagnostics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/registers/{name}": {
+      "get": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Read Register",
+        "operationId": "read_register_api_v1_motors_registers__name__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/motors/move-native": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Move Native",
+        "operationId": "move_native_api_v1_motors_move_native_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorNativeMove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/coordinate-native": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Coordinate Native",
+        "operationId": "coordinate_native_api_v1_motors_coordinate_native_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorNativeCoordinate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/coordinate/offset-to-zero": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Offset To Zero",
+        "operationId": "offset_to_zero_api_v1_motors_coordinate_offset_to_zero_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorReferenceNote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/home/confirm-released": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Confirm Home Released",
+        "operationId": "confirm_home_released_api_v1_motors_home_confirm_released_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorHomeConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/pulse-length": {
+      "patch": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Pulse Length",
+        "operationId": "pulse_length_api_v1_motors_pulse_length_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotorPulseLength"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/pause": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Pause",
+        "operationId": "pause_api_v1_motors_pause_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/motors/resume": {
+      "post": {
+        "tags": [
+          "motors"
+        ],
+        "summary": "Resume",
+        "operationId": "resume_api_v1_motors_resume_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CaptureRequest": {
+        "properties": {
+          "owner": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Owner"
+          }
+        },
+        "type": "object",
+        "required": [
+          "owner"
+        ],
+        "title": "CaptureRequest"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "MotorCoordinate": {
+        "properties": {
+          "angle_deg": {
+            "type": "number",
+            "title": "Angle Deg",
+            "default": 0
+          },
+          "reference_note": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference_note"
+        ],
+        "title": "MotorCoordinate"
+      },
+      "MotorHomeConfirmation": {
+        "properties": {
+          "reference_note": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference Note"
+          },
+          "release_pulses": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Release Pulses"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference_note",
+          "release_pulses"
+        ],
+        "title": "MotorHomeConfirmation"
+      },
+      "MotorJog": {
+        "properties": {
+          "delta_deg": {
+            "type": "number",
+            "title": "Delta Deg"
+          },
+          "correlation_id": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Correlation Id",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "delta_deg"
+        ],
+        "title": "MotorJog"
+      },
+      "MotorMove": {
+        "properties": {
+          "angle_deg": {
+            "type": "number",
+            "title": "Angle Deg"
+          },
+          "correlation_id": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Correlation Id",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "angle_deg"
+        ],
+        "title": "MotorMove"
+      },
+      "MotorNativeCoordinate": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "enum": [
+              "pulse",
+              "mms"
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,18})$",
+            "title": "Value",
+            "description": "Exact signed integer as a decimal string; no JSON floating-point conversion"
+          },
+          "correlation_id": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Correlation Id",
+            "default": ""
+          },
+          "reference_note": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "unit",
+          "value",
+          "reference_note"
+        ],
+        "title": "MotorNativeCoordinate"
+      },
+      "MotorNativeMove": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "enum": [
+              "pulse",
+              "mms"
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,18})$",
+            "title": "Value",
+            "description": "Exact signed integer as a decimal string; no JSON floating-point conversion"
+          },
+          "correlation_id": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Correlation Id",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "unit",
+          "value"
+        ],
+        "title": "MotorNativeMove"
+      },
+      "MotorParameters": {
+        "properties": {
+          "current_set": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 20.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Set"
+          },
+          "current_low": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 30.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Low"
+          },
+          "velocity_set": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Velocity Set"
+          },
+          "velocity_start": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Velocity Start"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MotorParameters"
+      },
+      "MotorProfile": {
+        "properties": {
+          "transport": {
+            "type": "string",
+            "enum": [
+              "simulator",
+              "serial"
+            ],
+            "title": "Transport",
+            "default": "simulator"
+          },
+          "serial_link": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "usb",
+              "bluetooth",
+              "ble_direct"
+            ],
+            "title": "Serial Link",
+            "default": "auto"
+          },
+          "bluetooth_address": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9A-F]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bluetooth Address"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^COM[1-9][0-9]{0,2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "address": {
+            "type": "integer",
+            "maximum": 247.0,
+            "minimum": 1.0,
+            "title": "Address",
+            "default": 1
+          },
+          "baud_rate": {
+            "type": "integer",
+            "enum": [
+              9600,
+              19200,
+              38400,
+              57600,
+              115200
+            ],
+            "title": "Baud Rate",
+            "default": 19200
+          },
+          "response_timeout_s": {
+            "type": "number",
+            "maximum": 5.0,
+            "minimum": 0.02,
+            "title": "Response Timeout S",
+            "default": 0.2
+          },
+          "resolution": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 1.0,
+            "title": "Resolution",
+            "default": 76800
+          },
+          "motor_teeth": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Motor Teeth",
+            "default": 100
+          },
+          "pulses_per_motor_rev": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Pulses Per Motor Rev",
+            "default": 256000
+          },
+          "gear_ratio": {
+            "type": "number",
+            "maximum": 100000.0,
+            "minimum": 1e-06,
+            "title": "Gear Ratio",
+            "default": 1.0
+          },
+          "direction": {
+            "type": "integer",
+            "enum": [
+              -1,
+              1
+            ],
+            "title": "Direction",
+            "default": 1
+          },
+          "zero_pulse": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Zero Pulse",
+            "default": 0
+          },
+          "min_angle_deg": {
+            "type": "number",
+            "maximum": 360.0,
+            "minimum": -360.0,
+            "title": "Min Angle Deg",
+            "default": 0
+          },
+          "max_angle_deg": {
+            "type": "number",
+            "maximum": 360.0,
+            "minimum": -360.0,
+            "title": "Max Angle Deg",
+            "default": 90
+          },
+          "backlash_pulses": {
+            "type": "integer",
+            "maximum": 3200.0,
+            "minimum": 0.0,
+            "title": "Backlash Pulses",
+            "default": 0
+          },
+          "reverse_policy": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "local_backlash",
+              "via_zero"
+            ],
+            "title": "Reverse Policy",
+            "default": "direct"
+          },
+          "home_confirmation": {
+            "type": "string",
+            "enum": [
+              "unconfigured",
+              "operator"
+            ],
+            "title": "Home Confirmation",
+            "default": "unconfigured"
+          },
+          "home_release_pulses": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Home Release Pulses",
+            "default": 1000
+          },
+          "move_timeout_s": {
+            "type": "number",
+            "maximum": 300.0,
+            "minimum": 0.1,
+            "title": "Move Timeout S",
+            "default": 30
+          },
+          "stop_timeout_s": {
+            "type": "number",
+            "maximum": 30.0,
+            "minimum": 0.1,
+            "title": "Stop Timeout S",
+            "default": 3
+          },
+          "poll_interval_s": {
+            "type": "number",
+            "maximum": 2.0,
+            "minimum": 0.02,
+            "title": "Poll Interval S",
+            "default": 0.1
+          },
+          "settle_time_s": {
+            "type": "number",
+            "maximum": 10.0,
+            "minimum": 0.05,
+            "title": "Settle Time S",
+            "default": 0.2
+          },
+          "calibration_id": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Calibration Id",
+            "default": ""
+          },
+          "motion_verified": {
+            "type": "boolean",
+            "title": "Motion Verified",
+            "default": false
+          },
+          "status_max_age_s": {
+            "type": "number",
+            "maximum": 30.0,
+            "minimum": 0.5,
+            "title": "Status Max Age S",
+            "default": 3
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MotorProfile"
+      },
+      "MotorPulseLength": {
+        "properties": {
+          "reference_note": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference Note"
+          },
+          "pulse_length": {
+            "type": "integer",
+            "maximum": 3840000.0,
+            "minimum": 1.0,
+            "title": "Pulse Length"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference_note",
+          "pulse_length"
+        ],
+        "title": "MotorPulseLength"
+      },
+      "MotorReferenceNote": {
+        "properties": {
+          "reference_note": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reference_note"
+        ],
+        "title": "MotorReferenceNote"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

@@ -7,7 +7,6 @@ import { ApiError } from '../../api/client'
 import type { AcquisitionIntervention, AcquisitionMonitoringOptions } from '../../api/acquisition'
 import { reportInvalidNumericInput } from '../../components/NumericInput'
 import { useConfirmation } from '../../components/ActionConfirmation'
-import { repeatNotices } from '../../components/SampleCompensation'
 import { PageFileActions } from '../../components/PageFileActions'
 import { EMPTY_POINTS, Props } from './acquisitionView'
 import type { ManageSamples } from '../../components/useSampleManagement'
@@ -24,7 +23,7 @@ import { usePreliminaryConditions } from './usePreliminaryConditions'
 import { SampleAcquisitionMonitor } from './SampleAcquisitionMonitor'
 import { useSpectroscopySession, type SpectroscopyMode } from './spectroscopySession'
 import { SpectroscopyTaskDialog } from './SpectroscopyTaskDialog'
-import { captureTaskPresentation, SpectroscopyTaskList } from './SpectroscopyTaskList'
+import { acquisitionTaskRow, SpectroscopyTaskList } from './SpectroscopyTaskList'
 import { acquireHardwareOperation, hardwareLockStore, useHardwareStopRetry } from '../../stores/hardwareLockStore'
 
 function nextTaskName(method: string, tasks: AcquisitionTask[]) {
@@ -150,7 +149,9 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
       setTasks(current => current.filter(task => !removed.has(task.id)))
       setSelected(current => current && removed.has(current.id) ? null : current)
       onToast(`${title}任务已删除`)
-      await load(tasks.length === 1 && historyPage.offset ? historyPage.offset - taskPageSize : historyPage.offset, historyPage.search)
+      const { queue, offset, search } = historyPage
+      if (queue && tasks.length === 1 && !offset && !search) await load(queue.returnOffset, queue.returnSearch)
+      else await load(tasks.length === 1 && offset ? offset - taskPageSize : offset, search, queue)
     } finally {
       setBusy(false)
     }
@@ -195,21 +196,36 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
     const task = tasks.find(item => item.id === id)
     if (!task || busy || loading || runningTask && runningTask.id !== id) return
     let members: AcquisitionTask[] = []
+    let freshOptions: typeof options = null
     return run.choose({
       id, profileId: !isSample && ['draft', 'between_repeats'].includes(task.status) && !task.position_controlled ? task.device_profile_id : undefined,
       async read() {
-        members = await history.sessionMembers(task)
-        return isSample ? api.acquisitionTask(token, id, true) : members.find(item => item.id === id) ?? task
+        if (!isSample) return task
+        const [detail, session, fresh] = await Promise.all([
+          api.acquisitionTask(token, id, true), history.sessionMembers(task),
+          task.queue_id != null ? api.acquisitionOptions(token) : null
+        ])
+        members = session
+        freshOptions = fresh
+        return detail
       },
       check: isSample ? undefined : history.needsConnection,
       checked: rememberDraftCheck,
       accept(current) {
-        if (members.length) {
-          const ids = new Set(members.map(member => member.id))
-          setTasks(current => [...members, ...current.filter(item => !ids.has(item.id))])
+        if (isSample) {
+          const resumeId = current.queue_progress?.resume_task_id
+          if (!historyPage.queue && task.queue_progress?.resume_task_id === id && resumeId !== id) {
+            onToast('队列进度已变化，正在刷新列表，请重新选择继续摄谱')
+            void load(historyPage.offset, historyPage.search)
+            return
+          }
+          const restored = new Map(members.map(member => [member.id, member]))
+          restored.set(current.id, current)
+          setTasks(previous => [...restored.values(), ...previous.filter(item => !restored.has(item.id))])
+          if (freshOptions) setOptions(freshOptions)
+          sample.restoreTask(current, freshOptions?.queues.find(queue => queue.id === current.queue_id))
         }
         setSelected(current)
-        if (isSample) sample.restoreTask(current)
         setScreen('capture')
       }
     })
@@ -283,14 +299,21 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
           next = await api.createSampleSession(token, taskName, monitoring, undefined, temporarySample)
         } catch (error) {
           if (!(error instanceof ApiError) || error.code !== 'sample_session_number_exists') throw error
-          const existingId = (error.details as { task_id?: unknown } | undefined)?.task_id
+          const { task_id: existingId, replace_filename: filename, replace_manifest_sha256: hash } =
+            (error.details ?? {}) as { task_id?: unknown; replace_filename?: unknown; replace_manifest_sha256?: unknown }
           if (typeof existingId !== 'number') throw error
+          const replacement = typeof filename === 'string' && filename && typeof hash === 'string' && hash
           hardwareLockStore.completeOperation(operation)
-          if (!await confirm({ title: '摄谱编号已存在', message: '使用该编号创建独立任务？原任务和已保存的谱带会保留。',
-            confirmLabel: '创建独立任务', cancelLabel: '返回' })) return
+          if (!await confirm({
+            title: '摄谱编号已存在',
+            message: replacement
+              ? `新建批次将替换同名工作文件「${filename}」，原批次记录仍保留在数据库中。是否继续？`
+              : '使用该编号创建独立任务？原任务和已保存的谱带会保留。',
+            confirmLabel: replacement ? '替换并新建' : '创建独立任务', cancelLabel: '返回',
+          })) return
           operation = acquireHardwareOperation({ owner, kind: 'capture_create' }, onToast)
           if (!operation) return
-          next = await api.createSampleSession(token, taskName, monitoring, existingId, temporarySample)
+          next = await api.createSampleSession(token, taskName, monitoring, existingId, temporarySample, replacement || undefined)
         }
       } else {
         next = await api.createEvaporationSession(token, preliminary.payload(taskName))
@@ -362,7 +385,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
               onClick={() => isSample ? void chooseCaptureSample(existingNext ? `task:${existingNext.id}` : `queue:${nextItem?.id}`) : void openCreate()}>
               {isSample ? '下一样品' : '新一轮摄谱'}</button>}
         </> : <>
-          <button type="button" className="secondary-button" onClick={() => void load(historyPage.offset, historyPage.search)} disabled={loading || busy}>
+          <button type="button" className="secondary-button" onClick={() => void load(historyPage.offset, historyPage.search, historyPage.queue)} disabled={loading || busy}>
             <RefreshCw size={15} className={loading ? 'spin' : ''} />刷新
           </button>
           <button type="button" className="primary-button" disabled={!canWrite || busy || loading || Boolean(runningTask)}
@@ -381,14 +404,10 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
           name={taskName} onName={setTaskName} {...preliminary.fields} />}
       </SpectroscopyTaskDialog>
       {sample.editor}
-      {screen === 'tasks' && <SpectroscopyTaskList title={title} busy={busy || loading} runningId={runningTask?.id}
-        history={isSample ? { ...historyPage, load } : undefined}
-        tasks={groupedCaptureTasks(tasks.filter(item => item.sample_kind !== 'preheat')).map(item => ({ id: item.id, name: item.name,
-          notice: isSample ? repeatNotices(item.samples) : undefined,
-          ...captureTaskPresentation(item, `${item.sample_name || (isSample ? '未命名样品' : '蒸发实验')} · ${item.completed_repeats}/${item.repeat_count} 重复`, tasks),
-          completed: item.capture_turns?.length ? item.capture_turns.every(turn => turn.status === 'completed') : item.status === 'completed',
-          openLabel: isSample ? item.status === 'completed' ? '打开工作台'
-            : item.status === 'between_repeats' ? '继续摄谱' : undefined : undefined }))}
+      {screen === 'tasks' && <SpectroscopyTaskList key={historyPage.queue?.id ?? 'all'} title={title} busy={busy || loading} runningId={runningTask?.id}
+        history={isSample ? { ...historyPage, load, loading, error: history.listError } : undefined}
+        tasks={groupedCaptureTasks(tasks.filter(item => item.sample_kind !== 'preheat'))
+          .map(item => acquisitionTaskRow(item, tasks, !historyPage.queue, canWrite && canExecute))}
         onView={onViewSpectra ? id => {
           const turn = tasks.find(task => task.id === id)?.capture_turn
           onViewSpectra(!isSample && turn?.multiple && turn.group ? `evaporation:${turn.group}` : `task:${id}`)
@@ -403,6 +422,7 @@ export function AcquisitionWorkspace({ token, canWrite, canExecute, onToast, tas
             token={token} canExport={canExport} canReadSpectra={canReadSpectra} canReadAnalysis={canReadAnalysis} canReadMethods={canReadMethods} canWrite={canWrite}
             onToast={onToast} finish={() => setScreen('tasks')}
             formalTask={formalTask} hasQueuedSample={Boolean(pending || nextUnnamed || canRepeatStopped || canContinueEvaporation)}
+            sampleReady={sample.sampleReady}
             onChooseTurnTask={id => void chooseEvaporationTurn(id)} onShowFormalTask={() => { if (formalTask) void chooseCaptureSample(`task:${formalTask.id}`) }}
             sampleInput={isSample ? sample.input : <label><span>蒸发谱带名:</span>
               {band.input('蒸发谱带名', busy || loading, canExecute && !runningTask, formalTask?.sample_name ?? '')}

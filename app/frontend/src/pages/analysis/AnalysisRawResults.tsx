@@ -38,6 +38,7 @@ export function AnalysisRawResults({
             .map((item) => {
               const review = item.intervention_id ? reviews.get(item.intervention_id) : undefined
               const search = item.intermediates?.search as { found?: boolean } | undefined
+              const fallback = item.intermediates?.peak_fallback
               const invalid = item.intermediates?.saturated ? '信号饱和'
                 : item.intermediates?.invalid_internal_standard ? '无效内标'
                 : search?.found === false ? '未找到有效峰' : null
@@ -57,7 +58,9 @@ export function AnalysisRawResults({
                   <td>{item.gaussian_sigma?.toFixed(4) ?? '—'}</td>
                   <td>{item.gaussian_area?.toFixed(3) ?? '—'}</td>
                   <td>
-                    {invalid ? <strong className="danger">{invalid} · 仅供复核</strong>
+                    {typeof fallback === 'string' && !item.intermediates?.saturated
+                      ? <strong className="review-value" title={fallback}>{item.quantitative_signal.toFixed(5)}</strong>
+                      : invalid ? <strong className="danger">{invalid} · 仅供复核</strong>
                       : <strong>{item.quantitative_signal.toFixed(5)}</strong>}
                   </td>
                 </tr>

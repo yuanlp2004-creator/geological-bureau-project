@@ -316,11 +316,12 @@ test('capture list retries only a timed-out GET once and cancels superseded read
     return exports
   }
   const { acquisitionApi } = loadModule('api/acquisition.ts', { './client': client, './devices': {} })
-  const { loadAcquisitionList } = loadModule('pages/acquisition/acquisitionHistory.ts', { '../../api': { api: acquisitionApi } })
+  const { loadAcquisitionList, acquisitionHistory } = loadModule('pages/acquisition/acquisitionHistory.ts', { '../../api': { api: acquisitionApi } })
   const load = () => loadAcquisitionList('session', 'sample', 50, 'ES', controller.signal)
   const [, result] = await load()
   assert.equal(result.tasks[0].id, 26)
-  const tasks = '/api/v1/acquisitions/tasks?task_kind=sample&include_discarded=false&limit=51&offset=50&search=ES'
+  const base = '/api/v1/acquisitions/tasks?task_kind=sample&include_discarded=false&limit='
+  const tasks = base + '51&offset=50&search=ES&group_by_queue=true'
   const options = '/api/v1/acquisitions/options'
   assert.deepEqual(calls, [options, tasks, tasks])
   assert.deepEqual(timers, [8000, 8000, 8000])
@@ -328,6 +329,9 @@ test('capture list retries only a timed-out GET once and cancels superseded read
   fault = 'options'
   assert.equal((await load())[1].tasks[0].id, 26)
   assert.deepEqual(calls, [options, tasks, options])
+  await acquisitionHistory('session', 'sample', 0, '', { queue: { id: 8 } })
+  await acquisitionHistory('session', 'sample', 0, '', { sampleSessionId: 'batch26' })
+  assert.deepEqual(calls.slice(-2), [base + '51&offset=0&queue_id=8', base + '200&offset=0&sample_session_id=batch26'])
   calls.length = 0
   fault = 'persistent'
   await assert.rejects(load(), { name: 'TimeoutError' })

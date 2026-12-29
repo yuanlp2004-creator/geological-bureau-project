@@ -18,6 +18,13 @@ function nextQueuedSample(queue: SampleQueue | undefined, task: AcquisitionTask 
   if (!queue || !task || queue.id !== task.queue_id) return
   const current = queue.items.findIndex(item => item.id === task.queue_item_id)
   if (current < 0) return
+  // Only the queue's resume task may supply the next row. An older batch can
+  // still be opened to review its own spectra without silently appending to it.
+  if (task.queue_progress) {
+    const { resume_task_id, next_item_id } = task.queue_progress
+    if (resume_task_id !== task.id || next_item_id == null || next_item_id === task.queue_item_id) return
+    return queue.items.find(item => item.id === next_item_id && !item.spectrum_hash && item.repeats > 0)
+  }
   return queue.items.find((item, index) => index > current && !item.spectrum_hash && item.repeats > 0)
 }
 
@@ -82,7 +89,8 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
         item.id === selected.queue_item_id && item.spectrum_hash === selected.result_sha256 && item.spectrum_hash)) return
       const row = nextQueuedSample(queue, selected)
       if (row) setPreparedRow({ sourceId: selected.id, row })
-      else onToast('已到样品编号表尾部')
+      else onToast(queue.items.some(item => !item.spectrum_hash && item.repeats > 0)
+        ? '队列还有未完成的样品，请返回任务列表核对' : '已到样品编号表尾部')
     }).catch((error) => { if (live) onToast(error instanceof Error ? error.message : '刷新待测样品失败') })
     return () => { live = false }
   }, [selected?.id, selected?.status, selected?.queue_id, selected?.queue_item_id, selected?.active_capture_id,
@@ -108,6 +116,8 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
     : pendingSamples.some(row => row.id === preview.id && row.queue_id === preview.queue_id
       && row.pre_name === preview.pre_name && row.post_name === preview.post_name && row.repeats === preview.repeats))
     ? preview : undefined
+  const sampleReady = isSample && !inputCleared && selected?.sample_kind !== 'preheat'
+    && Boolean(pending || !preview && inputTask?.status === 'draft' && inputTask.queue_item_id != null)
   const inputValue = pending ? (previewDraft ? `task:${previewDraft.id}` : `queue:${pending.id}`)
     : !inputCleared && inputTask ? `task:${inputTask.id}` : ''
   const alreadyRetried = Boolean(isSample && sessionId && formalTask && availableTasks.some(item =>
@@ -196,12 +206,12 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
     setPreparedRow(null)
     setSampleChoice('selected')
   }
-  function restoreTask(task: AcquisitionTask) {
+  function restoreTask(task: AcquisitionTask, queue?: SampleQueue) {
     setSampleChoice('selected')
     setCaptureQueueId(null)
-    const queue = options?.queues.find(item => item.id === task.queue_id)
-    const acquired = task.status === 'completed' && task.result_sha256 && queue?.items.some(item =>
-      item.id === task.queue_item_id && item.spectrum_hash === task.result_sha256)
+    const acquired = task.status === 'completed' && task.active_capture_id == null
+      && task.completed_repeats === task.repeat_count && task.result_sha256 && queue?.items.some(item =>
+        item.id === task.queue_item_id && item.spectrum_hash === task.result_sha256)
     const pending = acquired ? nextQueuedSample(queue, task) : undefined
     setPreparedRow(pending ? { sourceId: task.id, row: pending } : null)
   }
@@ -262,7 +272,7 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
     </SpectroscopyTaskDialog>
   )
   const input = <>
-    <label><span>{pending ? '待测样号:' : <SampleNumber notice={!inputCleared && inputTask
+    <label><span>{sampleReady ? '待测样号:' : <SampleNumber notice={!inputCleared && inputTask
       ? repeatNotices(inputTask.samples) : undefined}>样品编号:</SampleNumber>}</span>
       <select aria-label="样品编号" value={inputValue} title={pending ? '核对待测样号并装样，点击试样摄谱开始'
           : nextUnnamed ? '点击试样摄谱采集临时样品，可在摄谱后补录样号' : undefined}
@@ -290,7 +300,7 @@ export function useSampleSelection({ token, history, screen, formalTask, active,
 
   return {
     input, toolbar, editor, sampleEditorBusy, sampleEditorOpen, openSampleEditor, inputQueue, sampleRecords,
-    canRepeatStopped, pending, nextUnnamed, nextItem, existingNext, preview, inputCleared, clearedAfterTaskId,
+    canRepeatStopped, pending, sampleReady, nextUnnamed, nextItem, existingNext, preview, inputCleared, clearedAfterTaskId,
     sessionId, alreadyRetried, reset, selectDraft, restoreTask, refreshChangedQueue, chooseCaptureSample
   }
 }

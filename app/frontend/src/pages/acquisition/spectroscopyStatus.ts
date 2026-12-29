@@ -2,6 +2,8 @@ export type SpectroscopyStatusTone = 'neutral' | 'ready' | 'running' | 'burn' | 
 
 const statuses = {
   idle: { label: '空闲', tone: 'neutral' },
+  ready_to_capture: { label: '待测', tone: 'ready' },
+  queue_pending: { label: '未完成', tone: 'warning' },
   positioned: { label: '转角已定位', tone: 'ready' },
   positioning: { label: '正在定位转角', tone: 'running' },
   countdown: { label: '倒计时', tone: 'running' },

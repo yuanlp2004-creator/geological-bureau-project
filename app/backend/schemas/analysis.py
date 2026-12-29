@@ -14,6 +14,23 @@ class AnalysisIntensityOutputRequest(SettingsIntensityOutput):
 ManualAnalysisPoints = dict[str, Annotated[int, Field(strict=True, ge=0)]]
 
 
+class PreviewTurnCenters(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    turn_index: int = Field(strict=True, ge=0)
+    positions: ManualAnalysisPoints = Field(max_length=2000)
+
+
+class ConcentrationPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    turns: list[PreviewTurnCenters] = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode='after')
+    def distinct_turns(self):
+        if len({item.turn_index for item in self.turns}) != len(self.turns):
+            raise ValueError('同一转角只能指定一组谱线中心')
+        return self
+
+
 class AnalysisCalibrationSearchRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     search_points: ManualAnalysisPoints = Field(min_length=1)
@@ -116,6 +133,7 @@ class AnalysisQcDecision(BaseModel):
     qc_snapshot_id: int | None = Field(default=None, ge=1)
     line_id: str = Field(min_length=1, max_length=100)
     action: Literal["accept", "exclude", "restore"]
+    confirm_peak_fallback: bool = False
     line_result_id: int | None = Field(default=None, ge=1)
     reason: str = Field(min_length=1, max_length=500)
 

@@ -196,6 +196,10 @@ class ReportService:
             runs.append(run_item)
             snapshot = inputs.latest_results(run_id)
             qc = snapshot.quality
+            if qc and qc.get("pending_peak_review"):
+                raise ReportError("report_peak_review_required",
+                                  "存在峰值未达标的参考值，请先在数据检查中逐条确认采用或剔除",
+                                  409, {"run_id": run_id})
             qc_status = "通过" if qc and bool(qc["publishable"]) else ("未通过" if qc else "未质控")
             if snapshot.merge_id is None:
                 raise ReportError(
@@ -255,7 +259,7 @@ class ReportService:
                             "unit": units.get(line_id, ""),
                             "curve_snapshot_id": int(value["curve_snapshot_id"]),
                             "calculation_profile": run["calculation_profile"],
-                            "qc_status": qc_status,
+                            "qc_status": "峰值未达标（已人工确认）" if value.get("peak_fallback") else qc_status,
                             "analysis_run_id": int(run_id),
                             "line_id": line_id,
                             "merge_snapshot_id": snapshot.merge_id,

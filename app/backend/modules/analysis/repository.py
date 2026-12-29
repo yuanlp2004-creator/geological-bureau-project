@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 from .rules import _operational_lines, _analysis_lines, _base_curve_points, _qc_group_publishable, method_baseline
-from .rules import _measurement_flags, _measurement_warnings, internal_standard_diagnostic
+from .rules import (_measurement_flags, _measurement_warnings, blocking_measurement_warning,
+                    internal_standard_diagnostic, reviewed_peak_notes)
 from .measurement_evidence import measurement_details
 
 import json
@@ -94,19 +95,38 @@ class AnalysisRepository:
         if measurements is None:
             measurements = measurement_details(db, row["run_id"])
         invalid = {key: flags for key, item in measurements.items() if (flags := _measurement_flags(item))}
+        # A snapshot alone cannot authorize a reading. Check the recorded
+        # individual decision even for historical curve snapshots.
+        reviews = {d["id"]: d["line_result_id"] for d in db.execute(
+            "SELECT id,line_result_id FROM analysis_qc_decisions WHERE run_id=? AND action='accept' "
+            "AND line_result_id IS NOT NULL AND actor_user_id IS NOT NULL AND length(trim(reason))>0", (row["run_id"],)
+        )} if invalid else {}
         for group in groups if invalid else ():
             changed = False
             for member in group["members"]:
-                flags = invalid.get(member["line_result_id"])
+                result_id = member["line_result_id"]
+                flags = invalid.get(result_id)
+                if flags:
+                    fallback = measurements[result_id].get("peak_fallback") if not flags.get("saturated") else None
+                    confirmed = bool(fallback and member["included"] and member.get("peak_confirmed")
+                                     and member.get("peak_fallback") == fallback
+                                     and reviews.get(member.get("last_decision_id")) == result_id)
+                    if fallback != member.get("peak_fallback") or confirmed != bool(member.get("peak_confirmed")):
+                        member.pop("peak_fallback", None)
+                        member.pop("peak_confirmed", None)
+                        if fallback:
+                            member.update(peak_fallback=fallback, peak_confirmed=confirmed)
+                        changed |= member["included"]
                 if flags and not flags.items() <= member.items():
                     member.update(flags)
                     reason = measurements[member["line_result_id"]].get("invalid_internal_standard")
                     if isinstance(reason, str):
                         member["internal_error"] = reason
                     changed |= member["included"]
-            if changed:
+            if changed or (_measurement_warnings(group["members"]) and not blocking_measurement_warning(group)):
                 group["statistics"] = repeat_statistics([m["value"] for m in group["members"]
-                                                        if m["included"] and not invalid.get(m["line_result_id"])])
+                                                        if m["included"] and (not invalid.get(m["line_result_id"])
+                                                                              or m.get("peak_confirmed"))])
                 group["warnings"] = _measurement_warnings(group["members"])
                 group["warning_accepted"] = False
         # 旧快照可能沿用了剔除或恢复前的确认。当前视图依据不可变决定重新识别该状态。
@@ -282,6 +302,7 @@ class AnalysisRepository:
                 "eligible": eligible_reference(group) and calculated is not None,
                 "reference_value": current.get(sample_key(group), None if name in ambiguous else remembered.get(name, target)),
                 "intensity": signal, "calculated_value": calculated,
+                **reviewed_peak_notes(group),
                 **curve_range_status(fit, signal, coordinate, calculated),
             })
         return rows

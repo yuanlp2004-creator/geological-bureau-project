@@ -5,11 +5,11 @@ import json
 from typing import Any
 
 from .algorithms import evaluate_curve
-from .candidate import calculate_candidate, validate_internal_standard
+from .candidate import calculate_candidate, peak_fallback_reason, validate_internal_standard
 from .curve_range import curve_range_status
 from .curves import published_line_curves
 from .errors import AnalysisError
-from .inputs import calculation_profile
+from .inputs import AnalysisInputs, calculation_profile
 from .rules import _operational_lines, quantitation_error
 from ..methods import MethodDomainError
 from ..spectral_lines import exposure_interval
@@ -38,6 +38,7 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
     curves = published_line_curves(db, version.version_id, profile)
     for position, sample in enumerate(snapshot["samples"]):
         bands = {(band.get('turn_index', 0), band['ccd_index']): band for band in sample['bands']}
+        centers = AcquisitionService.saved_line_positions(db, sample['id'])
         # 每个重复独立维护基准偏移和内标结果；不能沿用另一个样品的修正值。
         turn_offsets, prior = {}, {}
         for line_position, line in enumerate(lines):
@@ -73,20 +74,23 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
                         turn_index=internal_location['turn_index'] if internal_location else None)['points']
                     line_prior[str(internal['id'])] = calculate_candidate(internal, lines, position, lines.index(internal),
                         internal_ccd, internal_point, values,
-                        turn_offsets.get(internal_location['turn_index'] if internal_location else 0, {}), prior, profile, None)
+                        turn_offsets.get(internal_location['turn_index'] if internal_location else 0, {}), prior, profile, None,
+                        search_center=AnalysisInputs._saved_point(centers, internal['id'], internal_ccd, internal_location))
                 candidate = calculate_candidate(line, lines, position, line_position, ccd, expected,
-                                                points, offsets, line_prior, profile, None)
+                                                points, offsets, line_prior, profile, None,
+                                                search_center=AnalysisInputs._saved_point(centers, line['id'], ccd, location))
                 # 先保存所有操作谱线的候选，后面的分析线才能引用已算内标及定位偏移。
                 prior[str(line["id"])] = candidate
                 offsets[str(line["id"])] = candidate["peak_position"] - candidate["corrected_expected_position"]
                 row.update({key: candidate[key] for key in ("peak_position", "peak_height", "background", "net_signal", "quantitative_signal")})
                 row.update({"burn_count": band["burn_count"], "dark_count": band["dark_count"], "message": "未发布对应标准曲线"})
-                if error := quantitation_error(candidate["intermediates"]):
+                error = quantitation_error(candidate["intermediates"])
+                if error and error["code"] != "analysis_qc_peak_missing":
                     raise AnalysisError(error["code"], error["message"])
                 curve = curves.get(str(line["id"]))
                 if curve:
                     internal_result = candidate if line.get("internal_standard_mode") == "background" else line_prior.get(str(line.get("internal_standard_line_id")))
-                    validate_internal_standard(line, internal_result, profile)
+                    weak_internal = validate_internal_standard(line, internal_result, profile, allow_peak_fallback=True)
                     fit = json.loads(curve["fit_json"])
                     row["concentration"] = evaluate_curve(fit, candidate["quantitative_signal"], curve["coordinate_type"])
                     row.update(curve_range_status(fit, candidate["quantitative_signal"], curve["coordinate_type"], row["concentration"]))
@@ -94,6 +98,9 @@ def measurement_results(db, methods, snapshot: dict[str, Any]) -> dict[str, Any]
                     row["message"] = "当前测量" if sample["complete"] else "采集中，暗帧与区间尚未完成"
                     if row.get("range_label"):
                         row["message"] += f" · {row['range_label']}（估计值）"
+                    if reason := peak_fallback_reason(line, lines, candidate, weak_internal):
+                        row["peak_fallback"] = reason
+                        row["message"] = f"{reason} · 参考含量 · {row['message']}"
             except (AnalysisError, AcquisitionError) as exc:
                 row["message"] = exc.message
             # 定位线和内标线参与计算，但页面只展示分析线；单线失败以行消息呈现。

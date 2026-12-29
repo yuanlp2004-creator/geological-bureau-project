@@ -1,4 +1,4 @@
-"""Calibration, fixed capture points and angle boundaries on disposable spectra."""
+"""Calibration, saved search centers and angle boundaries on disposable spectra."""
 
 import hashlib
 import json
@@ -52,7 +52,7 @@ def test_partial_evaporation_is_observable_but_cannot_substitute_for_another_ang
     assert missing.value.code == 'analysis_sample_turn_incomplete'
 
 
-def test_selected_sample_calibration_wins_and_other_samples_retain_their_own_saved_points(method_client):
+def test_selected_sample_calibration_wins_and_other_samples_search_from_their_saved_centers(method_client):
     client, runtime, headers = method_client
     database = runtime.database
     version, ids = _seed(database, complete_conditions=True)
@@ -64,28 +64,56 @@ def test_selected_sample_calibration_wins_and_other_samples_retain_their_own_sav
                 task = db.execute('SELECT task_id FROM acquisition_samples WHERE id=?', (sample,)).fetchone()[0]
                 CaptureObservation(acq, db, task, 0).save_positions(0, new, old, None)
 
-    save({CU: 901}, {})
-    assert analysis.concentration_preview(version, sample_id=ids[1])['rows'][0]['point_index'] == 901
+    centers = {REF: 502, 'AL': 602, CU: 901}
+    save(centers, {})
+    preview = analysis.concentration_preview(version, sample_id=ids[1])['rows'][0]
+    assert (preview['expected_point_index'], preview['point_index'], preview['peak_found']) == (901, 902, True)
     run = client.post('/api/v1/analyses/runs', headers=headers, json={
         'acquisition_sample_ids': ids, 'method_version_id': version}).raise_for_status().json()
     assert run['input_snapshot']['samples'][1]['saved_line_positions'][CU]['point_index'] == 901
-    save({}, {CU: 901})
+    save({}, centers)
     assert analysis.concentration_preview(version, sample_id=ids[1])['rows'][0]['point_index'] == 902
     url = f"/api/v1/analyses/runs/{run['id']}"
     receipt = operator_calibration(client, url, headers)
+    # A fine adjustment before F9 is still a center, unlike a slow-mode accept.
+    receipt['manual_points'] = {CU: 899}
     rejected = client.post(url + '/spectra/0/calibration', headers=headers, json={'mode': 'measured', 'scope': 'all'})
     assert rejected.status_code == 409 and rejected.json()['detail']['code'] == 'analysis_calibration_positions_required'
     assert runtime.methods_service().get(run['method_id'])['latest_version'] == run['method_version']
     started = client.post(url + '/start', headers=headers, json={'calibration': receipt}).raise_for_status().json()
     anchor = started['measurement_calibration']['positions'][CU]
-    assert anchor['measured_point'] == 902 and anchor['saved_capture_points'] == {'1': 901}
+    assert anchor['measured_point'] == 899 and anchor['saved_capture_points'] == {'1': 901}
     while started['status'] == 'running':
         started = analysis.step(run['id'])
     assert started['status'] == 'completed'
     rows = [row for row in started['line_results'] if row['line_id'] == CU]
-    assert [(row['peak_position'], row['intermediates']['position_source']) for row in rows] == [
-        (902, 'calibration'), (901, 'saved_capture')]
-    assert [row['quantitative_signal'] for row in rows] == pytest.approx([790, 800 / 3 - 10])
+    assert [(row['expected_position'], row['peak_position'], row['intermediates']['position_source']) for row in rows] == [
+        (899, 902, 'calibration'), (901, 902, 'saved_capture')]
+    assert rows[1]['intermediates']['saved_capture_position'] == 901
+    assert [row['quantitative_signal'] for row in rows] == pytest.approx([790, 790])
+
+
+@pytest.mark.parametrize('profile', ['modern_v1', 'legacy_2_0_2'])
+def test_inherited_centers_follow_only_the_current_reference_and_positioning_residuals(tmp_path, profile):
+    from tests.test_s16_analysis import _finish
+
+    database = Database(tmp_path / 'inherited.sqlite3')
+    version, (sample,) = _seed(database, complete_conditions=True, sample_names=('A1',), calculation_profile=profile)
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    acq, analysis = runtime.acquisition_service(), runtime.analysis_service()
+    with database.write() as db:
+        task = db.execute('SELECT task_id FROM acquisition_samples WHERE id=?', (sample,)).fetchone()[0]
+        CaptureObservation(acq, db, task, 0).save_positions(0, {REF: 501, 'AL': 600, 'IS': 698, CU: 897}, {}, None)
+    # Reference 501→502 moves the positioning center to 601. Its peak at 602
+    # contributes just one more point to copper's center. 902 is then in range.
+    preview = analysis.concentration_preview(version, sample_id=sample)['rows'][0]
+    assert (preview['expected_point_index'], preview['point_index'], preview['peak_found']) == (899, 902, True)
+    run = _finish(analysis, analysis.create_run({'acquisition_sample_ids': [sample], 'calculation_profile': profile}))
+    results = {row['line_id']: row for row in run['line_results']}
+    for line_id, center, peak in [(REF, 501, 502), ('AL', 601, 602), ('IS', 699, 702), (CU, 899, 902)]:
+        line = results[line_id]
+        assert (line['intermediates']['corrected_expected_position'], line['peak_position']) == (center, peak)
+        assert line['intermediates']['search']['found']
 
 
 @pytest.mark.parametrize('profile', ['modern_v1', 'legacy_2_0_2'])
@@ -297,6 +325,9 @@ def test_f5_and_f6_include_both_edges_and_keep_first_positive_maximum(tmp_path, 
     f6 = service.calibration_preview(rid, 0, measurement_passes=1, search_points={REF: 500})
     ref = next(line for line in f6['positions'] if line['line_id'] == REF)
     assert (ref['found'], ref['measured_point']) == (row['found'], row['measured_point'])
+    service.start(rid)
+    measured = service.step(rid)['line_results'][0]
+    assert (measured['intermediates']['search']['found'], measured['peak_position']) == (row['found'], row['measured_point'])
 
 
 def test_saved_reference_offset_is_applied_once_before_f5_and_f6(tmp_path):

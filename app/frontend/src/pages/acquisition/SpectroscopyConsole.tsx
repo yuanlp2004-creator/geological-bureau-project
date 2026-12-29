@@ -21,7 +21,7 @@ type Props = SpectroscopyStatusInput & {
   ccd: number; ccdIndices: number[]; onCcdChange: (ccd: number) => void; hash?: string
   children: (detailDock: HTMLElement | null) => ReactNode
   bandTitle?: string; showRepeats?: boolean
-  showSimulationTransport?: boolean; commandShortcuts?: boolean
+  showSimulationTransport?: boolean; commandShortcuts?: boolean; sampleReady?: boolean
   context?: ReactNode; turnPages?: ReactNode; singleTurn?: Command; monitoring?: ReactNode
 }
 
@@ -57,12 +57,21 @@ export function SpectroscopyConsole(props: Props) {
   const [captureLocked, setCaptureLocked] = useState(false)
   const captureButton = useRef<HTMLButtonElement>(null)
   const commandGroup = useRef<HTMLDivElement>(null)
-  const resolved = resolveSpectroscopyStatus(props)
+  // The completed task still owns the saved plot and its raw status. The
+  // caption describes the pending sample that will be measured on the next click.
+  const resolved = resolveSpectroscopyStatus(props.sampleReady && !props.positioning
+    ? { status: 'ready_to_capture' } : props)
   const timing = props.timingTask && capturePhaseTiming(props.timingTask, resolved.key)
   const running = Boolean(props.status && ['countdown', 'pre_excitation', 'burn', 'dark', 'paused', 'stopping'].includes(props.status))
   const keepControls = running || resolved.key === 'positioning' || props.status === 'between_repeats'
     || props.stop.enabled || Boolean(props.stop.required)
   const rightOpen = rightExpanded || keepControls
+  useLayoutEffect(() => {
+    if (props.commandShortcuts && (props.sampleReady || props.status === 'between_repeats')) {
+      setLeftOpen(true)
+      setRightExpanded(true)
+    }
+  }, [props.commandShortcuts, props.sampleReady, props.status])
   const shortcutsActive = Boolean(props.commandShortcuts && rightOpen && !menu.target)
   useButtonShortcuts(commandGroup, shortcutsActive)
   useLayoutEffect(() => {

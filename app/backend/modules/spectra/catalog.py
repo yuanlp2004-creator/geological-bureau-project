@@ -44,12 +44,23 @@ class SpectrumCatalog:
                         record.update(file_group_key='prepared:' + collection['id'], file_group_name=collection['name'])
                     elif row['turn_group'] is not None:
                         record.update(file_group_key='evaporation:' + row['turn_group'], turn_index=row['turn_index'])
+                    elif row['sample_file_group'].startswith('session:'):
+                        record['file_group_key'] = row['sample_file_group']
                 elif row['format'] == 'dispersion':
                     record['task_name'] = row['task_name']
                 record.update(_json(row['summary'], {}))
                 records.append(record)
             for sample_id, message in AcquisitionService.sample_compensations(db, list(sample_rows)).items():
                 sample_rows[sample_id]['compensation_notice'] = message
+            if sample_rows and group.startswith(('session:', 'task:')):
+                # The repeat counter starts over at each queue row. The viewer
+                # must use the same batch-wide numbers as the numbering dialog.
+                session = next(iter(sample_rows.values())).get('file_group_key', '')
+                if session.startswith('session:'):
+                    by_id = {record['id']: record for record in sample_rows.values()}
+                    for entry in self._session_numbers(db, session[8:], limit=-1):
+                        if (record := by_id.get(entry['record_id'])) is not None:
+                            record['sample_no'] = max(0, entry['sample_no'])
             return records
 
     @staticmethod
@@ -75,13 +86,14 @@ class SpectrumCatalog:
         branches = []
         candidates = []
         page = limit is not None
+        session_page = page and group.startswith('session:')
         params = {'term': term, 'angle': angle_deg, 'group': group, 'limit': limit, 'offset': offset}
         if page:
             params['source_limit'] = min(offset + limit, 2**63 - 1)
             params['offset'] = min(offset, 2**63 - 1)
 
         def add(source, prefix, rank, *, where=(), summary, **fields):
-            if group.startswith('raw:') and prefix != 'raw':
+            if (group.startswith('raw:') and prefix != 'raw') or (session_page and prefix != 'sample'):
                 return
             record_kind = 'raw' if prefix == 'dispersion' else prefix
             columns = {
@@ -89,13 +101,13 @@ class SpectrumCatalog:
                 'format': 'format', 'source_sha256': 'source_sha256', 'file_key': f"'{record_kind}:' || source_sha256",
                 'task_id': 'NULL', 'task_name': 'NULL', 'task_kind': 'NULL', 'file_group_name': 'NULL',
                 'sample_name': 'sample_name', 'sample_names': 'NULL', 'band_name': 'NULL', 'angle': 'NULL',
-                'collection': 'NULL', 'turn_group': 'NULL', 'turn_index': 'NULL',
+                'collection': 'NULL', 'turn_group': 'NULL', 'turn_index': 'NULL', 'sample_file_group': 'NULL',
             } | fields
             output = ['id', 'sort_id', 'kind', 'rank', 'format', 'source_sha256',
                       'task_id', 'task_name', 'task_kind']
             if page:
                 columns['summary'] = summary
-                output += ['sample_name', 'band_name', 'angle', 'collection', 'turn_group', 'turn_index', 'summary']
+                output += ['sample_name', 'band_name', 'angle', 'collection', 'turn_group', 'turn_index', 'sample_file_group', 'summary']
             else:
                 output += ['file_key', 'file_group_name']
             filters = list(where)
@@ -119,7 +131,7 @@ class SpectrumCatalog:
                 filters.append(f'({keys})')
             fields_sql = ', '.join(f'{columns[key]} AS {key}' for key in output)
             restriction = ' WHERE ' + ' AND '.join(filters) if filters else ''
-            if page:
+            if page and not session_page:
                 # Keep the merge narrow. Reading details_json can traverse every
                 # overflow page of a full-time band even when no BLOB is returned.
                 candidates.append(f"""SELECT * FROM (
@@ -167,7 +179,8 @@ class SpectrumCatalog:
                 sample_name='sample_name',
                 task_kind='task_kind', file_group_name=prepared_name,
                 collection=collection, turn_group=turn_group, turn_index="json_extract(capture_turn_json, '$.turn_index')",
-                file_key=f"coalesce({prepared_key}, 'evaporation:' || {turn_group}, 'task:' || task_id)",
+                file_key=f"coalesce({prepared_key}, 'evaporation:' || {turn_group}, sample_file_group)",
+                sample_file_group='sample_file_group',
                 band_name=f"""CASE WHEN capture_turn_json IS NOT NULL
                     THEN catalog_turn_name(coalesce(capture_band_name, nullif(sample_name, ''), task_name), {angle})
                     ELSE capture_band_name END""",
@@ -201,6 +214,10 @@ class SpectrumCatalog:
                     'dark', json(iif(dark_frame_count > 0, 'true', 'false'))))""")
         if not branches:
             return ()
+        if session_page:
+            # Each task restarts its repeat index. Page the batch in the same
+            # persisted order as sample numbering, including manual insertions.
+            return db.execute(branches[0] + ' ORDER BY sample.sort_time, sample.sort_slot LIMIT :limit OFFSET :offset', params)
         order = ' ORDER BY sort_id DESC, kind, rank'
         statement = ' UNION ALL '.join(branches) + order
         if page:
@@ -219,17 +236,21 @@ class SpectrumCatalog:
         return hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
     @staticmethod
-    def _session_numbers(db, identifier: str, *, task=False) -> list[dict]:
+    def _session_numbers(db, identifier: str, *, task=False, limit=1001) -> list[dict]:
         from ..acquisition import AcquisitionService
 
         # A capture session may span many tasks. Keep acquisition order even if a later
         # queue row was prepared first. Never infer batch membership from a display name.
         index = AcquisitionService.spectrum_index_sql(sample_session=not task)
         restriction = "WHERE sample.task_id=:task_id AND sample.task_kind='sample'" if task else ''
+        session, separator, _ = identifier.partition(':')
+        if not task and separator:
+            restriction = 'WHERE sample.sample_file_group=:file_group'
         rows = db.execute(f"""SELECT sample.id, sample.task_id, sample.queue_item_id, sample.sample_name,
                 sample.number_position, sample.number_group, sample.capture_name
             FROM ({index}) sample {restriction}
-            ORDER BY sample.sort_time,sample.sort_slot LIMIT 1001""", {'sample_session_id': identifier, 'task_id': identifier})
+            ORDER BY sample.sort_time,sample.sort_slot LIMIT :limit""",
+            {'sample_session_id': session, 'file_group': 'session:' + identifier, 'task_id': identifier, 'limit': limit})
         sequence = {}
         records = []
         for row in rows:

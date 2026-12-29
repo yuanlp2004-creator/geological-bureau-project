@@ -46,7 +46,7 @@ export type AnalysisCurvePoint = Contract.AnalysisCurvePoint
 export type AnalysisCurveSnapshot = Contract.AnalysisCurveSnapshot
 export type AnalysisCurveLine = Contract.AnalysisCurveLine
 export type AnalysisValueRange = Pick<Contract.AnalysisMergedValue,
-  'range_label' | 'range_status' | 'content_status' | 'range_limited' | 'range_min' | 'range_max'>
+  'range_label' | 'range_status' | 'content_status' | 'range_limited' | 'range_min' | 'range_max' | 'peak_fallback'>
 // The desk can display a historical selection before its exposure interval is available.
 type SpectrumResponse = DeclaredFields<Contract.AnalysisSpectrumResponse>
 export type AnalysisSpectrum = Omit<SpectrumResponse, 'exposure_interval'> & Partial<Pick<SpectrumResponse, 'exposure_interval'>>
@@ -155,6 +155,7 @@ export const analysisApi = {
       qc_snapshot_id?: number
       line_id: string
       action: 'accept' | 'exclude' | 'restore'
+      confirm_peak_fallback?: boolean
       line_result_id?: number | null
       reason: string
     }

@@ -90,7 +90,7 @@ def _preview(service, db, run, payload, lines, sample_position, scope, measureme
             expected += service.inputs.reference_shift(db, sample['acquisition_sample_id'], lines, locator, location)
         candidate = calculate_candidate(locating, lines, sample_position, index, stored.ccd_index,
                                         expected, values, offsets, prior, run['calculation_profile'], None,
-                                        fixed_position=saved_point)
+                                        search_center=saved_point)
         prior[str(line['id'])] = candidate
         offsets[str(line['id'])] = candidate['peak_position'] - candidate['corrected_expected_position']
         positions.append({**row, 'measured_wavelength_nm': locator.wavelength_at(stored.ccd_index, candidate['peak_position']),

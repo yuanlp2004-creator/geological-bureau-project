@@ -66,6 +66,24 @@ test('deep links by task resolve the actual source without silently opening the 
   assert.equal(result.requestedId, 'raw:6')
 })
 
+test('session files retain batch order across repeated queue rows and old task links still focus their record', async () => {
+  const key = 'session:abc:7:full_interval'
+  const records = [1, 2, 4, 3].map(id => ({
+    ...row(id, key), kind: 'sample', id: 'sample:' + id, repeat_index: id === 2 ? 1 : 0,
+  }))
+  const service = {
+    spectrumFiles: async () => [{ key, record_count: records.length }],
+    spectrumRecords: async (_token, _kind, _angle, _offset, _query, _scope, group) =>
+      group === key ? records.slice() : records.slice(0, 2),
+  }
+  for (const fileGroup of [key, 'task:1']) {
+    const result = await read(service, { fileGroup, recordId: 'sample:2' })
+    assert.equal(result.group, key)
+    assert.deepEqual(result.records, records)
+    assert.equal(spectrumSelection(initialSelection, { type: 'catalog', ...result }).selectedId, 'sample:2')
+  }
+})
+
 test('restore and refresh retain surviving records only, limiting exposure and resetting a missing priority', () => {
   const records = [row(1), row(2)]
   const restore = { ...initialSelection, selectedId: 'raw:2', overlayIds: ['raw:1', 'raw:3'], priorityId: 'raw:3',

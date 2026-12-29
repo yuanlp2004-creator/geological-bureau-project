@@ -31,6 +31,7 @@ class SampleSessionCreate(AcquisitionMonitoringOptions):
     name: str = Field(min_length=1, max_length=120)
     naming_mode: Literal['pre_recorded', 'post'] = 'pre_recorded'
     confirmed_existing_task_id: int | None = Field(default=None, ge=1, strict=True)
+    replace_manifest_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
     @field_validator('name')
     @classmethod

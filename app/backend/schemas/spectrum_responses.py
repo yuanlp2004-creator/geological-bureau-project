@@ -247,6 +247,7 @@ class SpectrumConcentrationRow(AnalysisCurveRange):
     raw_intensity: JsonNumber | None
     quantitative_signal: JsonNumber | None = None
     peak_found: bool | None
+    peak_fallback: str = None
     code: str | None
     curve_source: Literal["published", "method_standards"] | None
     message: str | None

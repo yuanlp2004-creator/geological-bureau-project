@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import tempfile
 from threading import Lock
+from uuid import uuid4
 
 from .audit import existing_actor_id, record_event
 from .db import Database, utc_now
@@ -15,7 +16,7 @@ from .errors import DomainError
 from .modules.legacy_migration import OPEN_RULES as LEGACY_OPEN_RULES, file_family
 from .schemas.system import RuntimeEventCreate
 from .services import AppService
-from .work_storage import WORK_FOLDER, ensure_work_folder
+from .work_storage import WORK_FOLDER, ensure_work_folder, _checked_stat
 
 
 OPEN_RULES = {
@@ -35,6 +36,7 @@ _FORMATS = {
     "method": ("方法", ".mtd"), "dispersion": ("色散", ".wdt"), "evaporation": ("蒸发", ".edt"),
 }
 _FAILED = "work_files.failed."
+_BATCH = "work_files.batch."
 _log = logging.getLogger(__name__)
 
 
@@ -63,18 +65,27 @@ def _put(db, key, value):
                (key, json.dumps(value, ensure_ascii=False), utc_now()))
 
 
-def _publish(directory: Path, stem: str, ext: str | None, writer) -> Path:
-    # Never replace an existing file, including one created after the dialog closed.
+def _safe_name(name):
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name or "").strip(" .")[:120].rstrip(" .")
+
+
+def _publish(directory: Path, stem: str, ext: str, writer, *, previous: Path | None = None) -> Path:
+    # Only a validated sample batch may replace its own earlier snapshot.
+    before = _checked_stat(previous) if previous else None
     fd, name = tempfile.mkstemp(dir=directory, prefix=".gs-", suffix=".tmp")
     os.close(fd)
     stage = Path(name)
     try:
-        # Samples derive the extension from the same snapshot as the written bands.
-        written_ext = writer(stage)
-        if ext is None:
-            ext = written_ext
+        writer(stage)
         with stage.open("r+b") as file:
             os.fsync(file.fileno())
+        if previous:
+            after = _checked_stat(previous)
+            if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns):
+                raise DomainError("sample_work_file_changed", "样品文件在保存期间发生变化，请核对后重新保存")
+            stage.replace(previous)
+            return previous
         for index in range(1, 10001):
             target = directory / (stem + (f" ({index})" if index > 1 else "") + ext)
             try:
@@ -140,17 +151,132 @@ class WorkFiles:
         except Exception:
             _log.exception("Unable to record work file operation %s #%s", kind, source_id)
 
+    def replacement_details(self, task, method):
+        from .modules.acquisition import sample_target
+
+        target = sample_target(task)
+        if (not target or task["method_id"] != method["id"] or task["method_version"] != method["version"]
+                or task["status"] not in {"draft", "completed", "failed", "stopped", "between_repeats"}):
+            return {}
+        group, ext = target
+        with self.database.read() as db:
+            row = db.execute("SELECT value_json FROM app_settings WHERE key=?", (_BATCH + group,)).fetchone()
+        binding = json.loads(row[0]) if row else {}
+        filename = task["name"] + ext
+        if binding.get("filename") != filename or not (self.default / filename).is_file():
+            return {}
+        return {"replace_filename": filename, "replace_manifest_sha256": binding["manifest_sha256"]}
+
+    def begin_sample(self, create_task, actor, *, previous_task=None, replace_hash=None):
+        """Publish the empty file and bind its name before allowing a first shot."""
+        from .modules.acquisition import AcquisitionError, sample_target, start_sample_archive
+
+        previous = backup = path = None
+        with self._lock:
+            try:
+                ensure_work_folder(self.default)
+                with self.database.write() as db:
+                    task = create_task(db)
+                    group, ext = sample_target(task)
+                    stem = task["name"]
+                    if Path(stem + ext).is_reserved() or Path(stem).name != stem:
+                        raise AcquisitionError("sample_work_file_name", "该编号不能用作样品文件名，请换一个编号")
+                    binding = {}
+                    if replace_hash:
+                        old = sample_target(previous_task) if previous_task else None
+                        row = db.execute("SELECT value_json FROM app_settings WHERE key=?",
+                                         (_BATCH + old[0],)).fetchone() if old else None
+                        current = json.loads(row[0]) if row else {}
+                        if (current.get("manifest_sha256") != replace_hash
+                                or Path(current["filename"]) != Path(stem + ext)
+                                or previous_task["name"].casefold() != stem.casefold()
+                                or previous_task["method_version_id"] != task["method_version_id"]):
+                            raise AcquisitionError("sample_work_file_changed", "原批次已变化，请重新确认", status_code=409)
+                        previous = self.default / current["filename"]
+                        _checked_stat(previous)
+                        backup = self.default / f".gs-{uuid4().hex}.tmp"
+                        os.link(previous, backup)
+                        # A later resumption of the older task must never append to the new batch.
+                        _put(db, _BATCH + old[0], {"replaced": True})
+
+                    def write(stage):
+                        binding["manifest_sha256"] = start_sample_archive(stage, group, previous, replace_hash)
+
+                    path = _publish(self.default, stem, ext, write, previous=previous)
+                    binding["filename"] = path.name
+                    _put(db, _BATCH + group, binding)
+                    record_event(db, actor, "work_file.create", "sample", task["id"],
+                                 {"path": str(path), "replaced": previous is not None})
+                return task
+            except Exception as exc:
+                if path:
+                    if backup:
+                        backup.replace(path)
+                    else:
+                        path.unlink(missing_ok=True)
+                if isinstance(exc, (OSError, ValueError)) and not isinstance(exc, DomainError):
+                    raise AcquisitionError("sample_work_file_create", "无法创建样品文件，请检查文件夹、磁盘空间和权限") from exc
+                raise
+            finally:
+                if backup:
+                    backup.unlink(missing_ok=True)
+
+    def _sample_batch(self, source_id):
+        from .modules.acquisition import SampleQueries, write_sample_batch
+
+        with self.database.read() as db:
+            db.execute("BEGIN")
+            members = SampleQueries(db).work_file_members(source_id)
+            if not members:
+                raise DomainError("sample_work_file_unavailable", "当前库没有对应的完整样品")
+            first = members[0]
+            group = first["file_group"]
+            key = _BATCH + group
+            ext = ".cmt" if first["storage_mode"] == "full_interval" else ".cdt"
+            stem = _safe_name(first["task_name"]) if group.startswith("session:") else ""
+            if not stem or Path(stem + ext).is_reserved():
+                label = _safe_name(first["sample_name_original"])
+                stem = f"样品-{first['id']:06d}" + (f"-{label}" if label else "")
+            row = db.execute("SELECT value_json FROM app_settings WHERE key=?", (key,)).fetchone()
+            binding = json.loads(row[0]) if row else {}
+            filename = binding.get("filename")
+            if not row:
+                # Continue the first auto-saved v1 measurement after an upgrade.
+                # Never adopt a file based on the sample name alone.
+                old = db.execute(
+                    "SELECT json_extract(details_json,'$.path') FROM audit_events WHERE action='work_file.save' "
+                    "AND target_type='sample' AND target_id=? ORDER BY id DESC LIMIT 1", (first["id"],)
+                ).fetchone()
+                if old and old[0] and Path(old[0]).suffix.lower() == ext:
+                    filename = Path(old[0]).name
+            previous = None
+            if filename:
+                target = self.default / filename
+                if target.parent != self.default or target.suffix.lower() != ext or target.name != filename:
+                    raise DomainError("sample_work_file_path", "原样品文件路径无效")
+                if target.exists():
+                    previous = target
+                else:
+                    stem = target.stem
+
+            def write(stage):
+                binding["manifest_sha256"] = write_sample_batch(
+                    self.database, db, members, stage, previous, binding.get("manifest_sha256"))
+
+            path = _publish(self.default, stem, ext, write, previous=previous)
+            binding["filename"] = path.name
+            return path, key, binding, [row["id"] for row in members]
+
     def _save(self, kind, source_id, actor, name):
         label, ext = _FORMATS[kind]
-        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name or "").strip(" .")[:64]
+        safe_name = _safe_name(name)[:64]
         stem = f"{label}-{source_id:06d}" + (f"-{safe_name}" if safe_name else "")
         key = f"{_FAILED}{kind}.{source_id}"
         try:
             directory = self.default
             ensure_work_folder(directory)
             if kind == "sample":
-                from .modules.acquisition import write_sample
-                path = _publish(directory, stem, ext, lambda p: write_sample(self.database, source_id, p))
+                path, batch_key, binding, sample_ids = self._sample_batch(source_id)
             elif kind == "dispersion":
                 from .modules.dispersion import write_dispersion
                 path = _publish(directory, stem, ext, lambda p: write_dispersion(self.database, source_id, p))
@@ -175,16 +301,26 @@ class WorkFiles:
             severity = "error"
         else:
             with self.database.write() as db:
-                db.execute("DELETE FROM app_settings WHERE key=?", (key,))
-                record_event(db, existing_actor_id(db, actor), "work_file.save", kind, source_id, {"path": str(path)})
+                details = {"path": str(path)}
+                if kind == "sample":
+                    _put(db, batch_key, binding)
+                    db.execute("DELETE FROM app_settings WHERE key IN (SELECT ? || value FROM json_each(?))",
+                               (_FAILED + "sample.", json.dumps(sample_ids)))
+                    details["record_count"] = len(sample_ids)
+                else:
+                    db.execute("DELETE FROM app_settings WHERE key=?", (key,))
+                record_event(db, existing_actor_id(db, actor), "work_file.save", kind, source_id, details)
             message = f"已保存{label}文件　{path.name}"
             severity = "info"
         self.service.append_event(RuntimeEventCreate(category="export", severity=severity, message=message[:500]))
+        return sample_ids if kind == "sample" and severity == "info" else ()
 
     def retry(self, actor: int) -> dict:
         with self._lock:
+            saved = set()
             for item in self._pending(retry=True):
-                self._save(item["kind"], item["source_id"], actor, item["name"])
+                if item["kind"] != "sample" or item["source_id"] not in saved:
+                    saved.update(self._save(item["kind"], item["source_id"], actor, item["name"]) or ())
         return self.status()
 
     def open(self, text: str, purpose: str, actor: int, permissions) -> dict:
@@ -232,6 +368,9 @@ class WorkFiles:
             from .modules.analysis import open_analysis
             result = open_analysis(self.database, path, kind, actor)
             source_id = result["run_id"]
+        details = {"path": str(path), "purpose": purpose}
+        if kind == "sample" and "file_group" in result:
+            details.update(file_group=result["file_group"], sample_ids=result["sample_ids"], task_ids=result["task_ids"])
         with self.database.write() as db:
-            record_event(db, actor, "work_file.open", kind, source_id, {"path": str(path), "purpose": purpose})
+            record_event(db, actor, "work_file.open", kind, source_id, details)
         return result

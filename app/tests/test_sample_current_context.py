@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.config import AppConfig
 from backend.main import create_app
+from backend.modules.acquisition import open_sample
 from backend.upgrade import prepare_database_upgrade
 from backend.modules.devices import DeviceError
 from backend.modules.devices.service import DeviceService
@@ -129,8 +130,18 @@ def test_queue_repeat_owner_blocks_another_session_and_old_draft_until_explicit_
     sessions = '/acquisitions/sample-sessions'
     original = call(sessions, {'name': '保留原始重复'})
     other = call(sessions, {'name': '较早准备的草稿'})
+    batch = runtime.work_files.default / '保留原始重复.cdt'
+    blank = runtime.work_files.default / '较早准备的草稿.cdt'
+    assert batch.is_file() and blank.is_file()
+    empty = blank.read_bytes()
     pending = _one_repeat(call, original)
     assert pending['status'] == 'between_repeats'
+    captured = [pending['samples'][0]['id']]
+    def check_batch():
+        assert set(runtime.work_files.default.iterdir()) == {batch, blank}
+        assert blank.read_bytes() == empty
+        assert open_sample(runtime.database, batch, None)['sample_ids'] == captured
+    check_batch()
     path = f"/acquisitions/tasks/{original['id']}"
     for url, body in [(sessions, {'name': '另测'}), (f"/acquisitions/tasks/{other['id']}/start", {})]:
         blocked = client.post('/api/v1' + url, headers=headers, json=body)
@@ -140,15 +151,29 @@ def test_queue_repeat_owner_blocks_another_session_and_old_draft_until_explicit_
     assert call(path + '/stop', {})['status'] == 'between_repeats'
     continued = _one_repeat(call, pending)
     assert continued['completed_repeats'] == 2
+    captured.append(continued['samples'][-1]['id'])
+    check_batch()
     retry = call(path + '/retest', {})
     assert retry['status'] == 'draft' and retry['samples'] == [] and retry['queue_item_id'] == queue['items'][0]['id']
     assert call(path)['status'] == 'stopped' and call(path)['samples'] == continued['samples']
+    check_batch()
     assert not call('/sample-queues/current')['items'][0]['spectrum_hash']
     assert client.post('/api/v1' + path + '/start', headers=headers).status_code == 409
     for _ in range(3):
         retry = _one_repeat(call, retry)
+        captured.append(retry['samples'][-1]['id'])
+        check_batch()
     assert retry['status'] == 'completed' and retry['completed_repeats'] == 3
     assert call('/sample-queues/current')['items'][0]['spectrum_hash'] == retry['result_sha256']
+    row = queue['items'][1]
+    following = call(f"/acquisitions/tasks/{retry['id']}/queue-sample", {
+        'queue_id': queue['id'], 'queue_item_id': row['id'], 'sample_name': row['pre_name'], 'repeat_count': row['repeats'],
+    })
+    for _ in range(row['repeats']):
+        following = _one_repeat(call, following)
+        captured.append(following['samples'][-1]['id'])
+        check_batch()
+    assert call('/sample-queues/current')['status'] == 'completed'
 
 
 def test_legacy_partial_queue_conflict_can_stop_without_overwriting_winner(client_state):
@@ -491,6 +516,44 @@ def test_duplicate_sample_number_requires_confirmation_of_latest_match(client_st
     assert len(call('/acquisitions/tasks')) == 2
 
 
+def test_numbered_file_replacement_requires_confirmation_of_current_contents(client_state):
+    client, runtime, headers, call, _ = client_state
+    select_context(call)
+    url = '/acquisitions/sample-sessions'
+    params = {'name': '批号', 'naming_mode': 'post'}
+    original = call(url, params)
+    [path] = runtime.work_files.default.iterdir()
+    assert path.name == '批号.cdt'
+    def conflict(body):
+        result = client.post('/api/v1' + url, headers=headers, json=body)
+        assert result.status_code == 409
+        return result.json()['detail']
+
+    def confirmed():
+        details = conflict(params)['details']
+        assert details['replace_filename'] == path.name and details['task_id'] == original['id']
+        return dict(params, confirmed_existing_task_id=original['id'],
+                    replace_manifest_sha256=details['replace_manifest_sha256'])
+
+    initial = path.read_bytes()
+    stale = confirmed()
+    assert path.read_bytes() == initial
+    done = _one_repeat(call, original)
+    recorded = path.read_bytes()
+    assert recorded != initial
+    assert conflict(stale)['code'] == 'sample_work_file_changed'
+    assert path.read_bytes() == recorded and len(call('/acquisitions/tasks')) == 1
+    new = call(url, confirmed())
+    assert path.read_bytes() != recorded and list(path.parent.iterdir()) == [path]
+    empty = client.post('/api/v1/settings/open-work-file', headers=headers,
+                        json={'purpose': 'analysis', 'path': str(path)})
+    assert empty.status_code == 422 and empty.json()['detail']['code'] == 'sample_work_file_empty'
+    new = _one_repeat(call, new)
+    assert open_sample(runtime.database, path, None)['sample_ids'] == [new['samples'][0]['id']]
+    assert call(f"/acquisitions/tasks/{original['id']}")['samples'] == done['samples']
+    assert list(path.parent.iterdir()) == [path]
+
+
 def test_sample_sessions_own_their_drafts_even_with_matching_names_and_queue(client_state):
     client, _, headers, call, _ = client_state
     _, queue = select_context(call)
@@ -614,7 +677,11 @@ def test_retest_preserves_exact_queue_method_and_monitoring_without_starting(cli
     for key in ('method_id', 'method_version', 'method_version_id', 'queue_id', 'queue_item_id', 'sample_name',
                 'repeat_count', 'ccd_indices', 'turns', 'monitoring', 'device_profile_id', 'name_length'):
         assert draft[key] == original[key], key
-    assert call(endpoint) == stopped and service.frames(original['id'], evidence=True, include_points=True) == frames
+    # Only the live queue summary advances when a new retry is prepared.
+    assert stopped['queue_progress']['task_count'] == 1 and stopped['queue_progress']['resume_task_id'] is None
+    assert call(endpoint) == {**stopped, 'queue_progress': {
+        **stopped['queue_progress'], 'task_count': 2, 'resume_task_id': draft['id']}}
+    assert service.frames(original['id'], evidence=True, include_points=True) == frames
     assert not service.frames(draft['id'], evidence=True)
     with runtime.database.write() as db:
         SampleQueueService(runtime.database).attach_acquisition(queue['id'], queue['items'][0]['id'], 'a' * 64,

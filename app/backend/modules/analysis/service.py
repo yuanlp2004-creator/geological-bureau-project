@@ -695,7 +695,7 @@ class AnalysisService:
             db.execute("BEGIN")
             return measurement_results(db, self.methods, snapshot)
 
-    def completed_sample_concentrations(self, sample_id: int) -> dict:
+    def completed_sample_concentrations(self, sample_id: int, *, centers: dict[int, dict[str, int]] | None = None) -> dict:
         """Use the saved complete exposure of one repeat, never an instantaneous or provisional frame."""
         from ..acquisition import AcquisitionService
         from .concentration_preview import acquired_source, calculate_preview
@@ -706,11 +706,14 @@ class AnalysisService:
             if not sample or sample["task_kind"] != "sample" or sample["discarded_at"]:
                 raise AnalysisError("analysis_capture_unavailable", "请选择已完成且未丢弃的样品摄谱记录")
             # The same eligibility, version, turn completeness and band digest checks as an analysis run.
-            _, version, _, _, _, _ = self.inputs.prepare_run(
+            _, version, lines, _, samples, _ = self.inputs.prepare_run(
                 db, {"sample_names": [sample["sample_name"] or ""]}, [sample_id],
             )
-            source = acquired_source(db, self.methods, version, sample_id)
-            result = calculate_preview(db, version, *source)
+            locate, values_for, saved = acquired_source(db, self.methods, version, sample_id)
+            if centers:
+                from .concentration_preview import preview_centers
+                saved = preview_centers(lines, samples[0]["bands"], locate, saved, centers)
+            result = calculate_preview(db, version, locate, values_for, saved)
             count = sum(row["concentration"] is not None for row in result["rows"])
             status = "unavailable" if not count else "available" if count == len(result["rows"]) else "partial"
             return {**result, "record_id": f"sample:{sample_id}", "method_version_id": version.version_id,

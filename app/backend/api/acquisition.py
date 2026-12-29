@@ -71,7 +71,20 @@ def create_sample_session(payload: SampleSessionCreate,
         position_controlled = context['position_controlled']
         if profile['transport'] == 'serial' and 'acquisition.execute' not in session.permissions:
             raise HTTPException(status_code=403, detail='permission denied')
-        service.check_session_number(payload.name, payload.confirmed_existing_task_id)
+        try:
+            service.check_session_number(payload.name, payload.confirmed_existing_task_id)
+        except AcquisitionError as error:
+            if error.code == 'sample_session_number_exists':
+                existing = service.get_task(error.details['task_id'])
+                error.details.update(runtime.work_files.replacement_details(existing, context['method']))
+            raise
+        previous = None
+        if payload.replace_manifest_sha256:
+            if payload.confirmed_existing_task_id:
+                previous = service.get_task(payload.confirmed_existing_task_id)
+            if not previous or runtime.work_files.replacement_details(previous, context['method']).get(
+                    'replace_manifest_sha256') != payload.replace_manifest_sha256:
+                raise AcquisitionError('sample_work_file_changed', '原批次已变化，请重新确认', status_code=409)
         devices = runtime.devices_service()
         with devices.capture_session('sample-acquisition', profile['id'], session.user_id,
                                      position_controlled=position_controlled):
@@ -81,13 +94,17 @@ def create_sample_session(payload: SampleSessionCreate,
                 'queue_id': context['queue']['id'], 'queue_item_id': context['item']['id'],
                 'management_sample': context['item']['name'].upper().startswith('D'),
             } if payload.naming_mode == 'pre_recorded' else {'repeat_count': 1}
-            task = service.create_task({
-                **payload.model_dump(exclude={'name', 'confirmed_existing_task_id'}),
+            fields = {
+                **payload.model_dump(exclude={'confirmed_existing_task_id', 'replace_manifest_sha256'}),
                 'task_kind': 'sample', 'name': payload.name,
                 'method_id': context['method']['id'], 'method_version': context['method']['version'],
                 'device_profile_id': profile['id'],
                 **sample,
-            }, session.user_id, check_session_number=True, confirmed_existing_task_id=payload.confirmed_existing_task_id)
+            }
+            task = runtime.work_files.begin_sample(
+                lambda db: service.create_task(fields, session.user_id, connection=db, check_session_number=True,
+                                               confirmed_existing_task_id=payload.confirmed_existing_task_id),
+                session.user_id, previous_task=previous, replace_hash=payload.replace_manifest_sha256)
         return runtime.messages.task(task, source='acquisition', category='acquisition')
 
 
@@ -112,6 +129,8 @@ def list_acquisition_tasks(
     offset: int = Query(default=0, ge=0, le=2147483647),
     search: str | None = Query(default=None, max_length=120),
     sample_session_id: str | None = Query(default=None, pattern='^[a-f0-9]{32}$'),
+    queue_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
+    group_by_queue: bool = Query(default=False),
     task_kind: Literal["sample", "evaporation"] | None = Query(default=None),
     include_discarded: bool = Query(default=True),
     _: Session = Depends(require_permission("acquisition.read")),
@@ -121,6 +140,7 @@ def list_acquisition_tasks(
     return runtime.acquisition_service().list_tasks(
         limit, task_kind=task_kind, include_discarded=include_discarded,
         offset=offset, search=search, sample_session_id=sample_session_id,
+        queue_id=queue_id, group_by_queue=group_by_queue,
     )
 
 

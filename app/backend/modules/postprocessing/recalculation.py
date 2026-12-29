@@ -269,6 +269,9 @@ class RecalculationService:
                 **(intensity["reference"] if intensity else {}),
                 **({"intensity_references": references} if references else {}),
                 **({"signal_validation": _SIGNAL_VALIDATION} if sample_inputs else {}),
+                # Raw samples with saved centers must be searched again. Keep historical intensity files intact.
+                **({"saved_position_mode": "search_center"} if not intensity and any(
+                    facts["saved_line_positions"] for facts in sample_inputs.values()) else {}),
                 "recalculation_revision": 4 if any(key.startswith("result:") for key in source_ids) else 2,
                 # A saved curve may predate extrapolation. Do not reuse a capped batch for a new calculation.
                 **({"curve_evaluation": "unbounded_v1"} if profile == "legacy_2_0_2" else {}),

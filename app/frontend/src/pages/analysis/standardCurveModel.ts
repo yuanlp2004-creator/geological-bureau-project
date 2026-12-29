@@ -13,6 +13,7 @@ export function qcHasInvalidInternalStandard(group: AnalysisQcGroup) {
 
 export function blockingMeasurementWarning(group: AnalysisQcGroup) {
   return group.warnings.find(warning => warning.code === 'analysis_qc_internal_standard_invalid'
+    || warning.code === 'analysis_qc_peak_review'
     || warning.code === 'analysis_qc_peak_missing' || warning.code === 'analysis_capture_saturated')
 }
 

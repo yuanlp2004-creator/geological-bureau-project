@@ -93,6 +93,7 @@ class AnalysisSpectrumBand(OpenResponse):
 
 class AnalysisSpectrumLine(OpenResponse):
     id: str
+    source_line_id: str | None = None
     element: str
     line_type: str | None = None
     wavelength_nm: JsonNumber
@@ -272,6 +273,8 @@ class AnalysisMessage(OpenResponse):
 
 
 class AnalysisQcMember(OpenResponse):
+    peak_fallback: str = None
+    peak_confirmed: bool = None
     invalid_internal_standard: bool = None
     invalid_peak: bool = None
     saturated: bool = None
@@ -386,6 +389,7 @@ class AnalysisCurveRange(OpenResponse):
 
 
 class AnalysisCurveSamplePreview(AnalysisCurveRange):
+    peak_fallback: str = None
     sample_name: str
     intensity: float | None
     calculated_value: float | None
@@ -503,6 +507,7 @@ class AnalysisCurveResult(AnalysisCurveRange):
 
 
 class AnalysisMergedValue(AnalysisCurveRange):
+    peak_fallback: str = None
     element: str
     line_id: str
     curve_snapshot_id: int

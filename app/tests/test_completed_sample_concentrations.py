@@ -61,7 +61,9 @@ def test_completed_sample_api_uses_only_verified_final_data(tmp_path):
         version, samples = _seed(runtime.database, complete_conditions=True, internal_peak=70,
                                  copper_standards=_standards())
         url = f"/api/v1/analyses/completed-samples/{samples[0]}/concentrations"
+        turn = {"turn_index": 0, "positions": {"reference-baseline": 502, "AL": 602, "A-none": 899}}
         assert client.get(url).status_code == 401
+        assert client.post(url, json={"turns": [turn]}).status_code == 401
         assert client.post("/api/v1/auth/bootstrap", json=ADMIN).is_success
         login(client)
         response = client.get(url)
@@ -73,15 +75,30 @@ def test_completed_sample_api_uses_only_verified_final_data(tmp_path):
         assert value["rows"][0]["concentration"] == pytest.approx(79)
         assert value["rows"][1]["concentration"] is None and "标准点不足" in value["rows"][1]["message"]
         assert "内标 Fe" in value["rows"][2]["message"]
+        trial = client.post(url, json={"turns": [turn]}).raise_for_status().json()["rows"][0]
+        assert (trial["expected_point_index"], trial["point_index"], trial["raw_intensity"]) == (899, 902, 800)
+        assert trial["peak_found"] and trial["concentration"] == pytest.approx(79)
+        shifted = {**turn, "positions": {"A-none": 850}}
+        missing = client.post(url, json={"turns": [shifted]}).raise_for_status().json()["rows"][0]
+        assert not missing["peak_found"] and missing["peak_fallback"] == "分析线峰值未达标"
+        # The baseline correction (+2) still applies to the trial center.
+        assert missing["expected_point_index"] == missing["point_index"] == 852
+        assert missing["concentration"] is not None
+        for bad in ([turn, turn], [{**turn, "turn_index": 4}], [{**turn, "positions": {"bad": 899}}],
+                    [{**turn, "positions": {"A-none": 99999}}], [{**turn, "positions": {"A-none": True}}]):
+            assert client.post(url, json={"turns": bad}).status_code == 422
+        assert client.get(url).json() == value
         assert not runtime.analysis_service().list_runs()
         with runtime.database.write() as db:
             db.execute("UPDATE acquisition_samples SET finalized=0 WHERE id=?", (samples[0],))
         assert client.get(url).status_code == 409
+        assert client.post(url, json={"turns": [turn]}).status_code == 409
         role = client.post("/api/v1/roles", json={"name": "只读摄谱", "permission_keys": ["acquisition.read"]})
         user = {"username": "captureonly", "password": "correct-horse"}
         assert client.post("/api/v1/users", json={**user, "role_ids": [role.json()["id"]]}).is_success
         login(client, user)
         assert client.get(url).status_code == 403
+        assert client.post(url, json={"turns": [turn]}).status_code == 403
 
 
 def test_no_usable_curve_never_yields_a_zero_placeholder(tmp_path):

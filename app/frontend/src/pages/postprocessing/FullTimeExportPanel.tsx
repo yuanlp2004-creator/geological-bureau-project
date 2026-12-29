@@ -71,7 +71,7 @@ export function FullTimeExportPanel({ actionsTarget, token, canExport, onToast }
   }
 
   return <section className="surface report-export" onChangeCapture={clear}>
-    <OutputFileActions catalog={catalog} target={actionsTarget} disabled={busy} onChoose={clear} onRefresh={clear} />
+    <OutputFileActions catalog={catalog} target={actionsTarget} disabled={busy} onChoose={clear} onRefresh={clear} onToast={onToast} />
     <div className="surface-heading"><h2>全时数据</h2></div>
     <div className="report-export-form" ref={fields}>
       <OutputSourceSelect catalog={catalog} disabled={busy} field={feedback.field('source_id')} />

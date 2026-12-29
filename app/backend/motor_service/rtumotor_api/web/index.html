@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电机连接与调试 · GeoSpectrum</title><link rel="stylesheet" href="panel.css"><script src="panel.js" defer></script></head>
+<body>
+<header><a class="brand" href="./"><span class="mark">G</span><span>GeoSpectrum <small>MOTOR LAB / 电机调试台</small></span></a><div class="header-right"><span id="mode-badge" class="badge">未连接</span><span class="dot" id="state-dot"></span><strong id="state-label">等待服务授权</strong></div></header>
+<main>
+<section class="intro"><div><p class="eyebrow">INSTRUMENT WORKBENCH</p><h1>蓝牙连接与电机控制</h1><p class="muted">独立调试 · 参数读回 · 运动诊断。关闭本窗口不会停止电机或结束摄谱，需要停机时请使用“停止运动”。</p></div><button id="stop" class="danger big" disabled>■ 停止运动</button></section>
+<section class="card auth"><div><h2>服务授权</h2><p class="muted">使用独立电机服务的调试令牌。默认文件：MotorApiResearch/StandaloneMotorApi/runtime/api-key.txt（自定义配置以实际文件为准）。</p></div><div class="inline"><input id="token" type="password" autocomplete="off" placeholder="粘贴访问令牌，仅保留在本页内存" aria-label="访问令牌"><button id="authorize" class="primary">连接服务</button></div></section>
+<div id="notice" class="notice" role="status">默认从模拟器开始。真实蓝牙连接默认只读。</div>
+<div class="actions"><span id="capture-owner" class="muted">电机未被摄谱占用</span><button id="release-capture" disabled>确认结束的摄谱控制权</button></div>
+<div class="workspace">
+<div class="left-column">
+<section class="card"><div class="card-head"><h2><span class="section-number">01</span> 通信连接</h2><span class="subtle">AgeMotion · 8E1</span></div>
+<fieldset id="profile-fields"><div class="grid2">
+<label>连接方式<select id="link"><option value="simulator">模拟器 · 离线调试</option><option value="ble_direct">蓝牙直连 · CH914x</option><option value="bluetooth">兼容模式 · 蓝牙虚拟串口</option></select></label>
+<label id="ble-row" hidden>蓝牙设备<select id="ble-device"><option value="">请先搜索蓝牙设备</option></select></label>
+<label id="port-row" hidden>主机串口<input id="port" list="ports" placeholder="选择或输入COM端口"><datalist id="ports"></datalist></label>
+<label>驱动器站号<input id="address" type="number" min="1" max="247" value="1"></label>
+<label>波特率<select id="baud"><option>9600</option><option selected>19200</option><option>38400</option><option>57600</option><option>115200</option></select></label>
+</div>
+<details><summary>机械配置与运动许可</summary><div class="grid2 spaced">
+<label>真实电机齿数<input id="teeth" type="number" value="100" min="1"></label><label>单齿分辨率 · MMS<input id="resolution" type="number" value="76800" min="1"></label>
+<label>每圈脉冲数<select id="ppr"><option>256000</option><option>384000</option></select></label><label>传动比 · 电机圈/光栅圈<input id="gear" type="number" value="1" step="0.000001" min="0.000001"></label>
+<label>工作区正方向<select id="direction"><option value="1">+1 · 坐标递增</option><option value="-1">−1 · 坐标递减</option></select></label><label>逻辑零点坐标 · 脉冲<input id="zero" type="number" value="0" step="1"></label>
+<label>最大工作角度 · °<input id="max-angle" type="number" value="90" min="0.001" max="360" step="0.001"></label><label>稳定等待 · 秒<input id="settle" type="number" value="0.2" step="0.05" min="0.05" max="10"></label>
+<label>运动总超时 · 秒<input id="timeout" type="number" value="30" min="0.1" max="300" step="0.1"></label><label>标定记录编号<input id="calibration" placeholder="真实运动需填写"></label>
+</div><label class="check"><input type="checkbox" id="verified">已核实真机机构、方向、零点流程及限位，允许写入</label><p class="muted">开机退让1000脉冲；反向定位经过已有逻辑零点。传动比与角度范围须按真机确认。</p></details></fieldset>
+<div class="actions"><button id="scan-ble" hidden>搜索蓝牙设备</button><button id="ble-manager" hidden>蓝牙设备管理…</button><button id="scan" hidden>刷新串口</button><button id="connect" class="primary">连接驱动器</button><button id="disconnect" disabled>断开</button></div>
+<p id="port-note" class="muted">模拟器不连接真实设备。需要连接电机时请选择蓝牙直连。</p></section>
+<section class="card"><div class="card-head"><h2><span class="section-number">02</span> 驱动参数</h2><button id="read-params" disabled>读取参数</button></div>
+<div class="metrics small"><div><span>峰值电流</span><strong id="current-a">—</strong></div><div><span>运行转速 · 换算</span><strong id="rpm">—</strong></div><div><span>单脉冲长度</span><strong id="pulse-length">—</strong></div></div>
+<p id="parameter-source" class="muted">尚未读取。机械齿数由现场确认，不能由驱动器自动识别。</p>
+<div class="grid2 spaced"><label>设定峰值电流 · A<input id="current-set" type="number" step="0.01" min="0.2" max="1" disabled></label><label>静止电流比例 · %<input id="current-low" type="number" min="30" max="100" disabled></label><label>运行速度 · 原始整数<input id="velocity-set" type="number" min="1" max="1000" disabled></label><label>启动速度 · 原始整数<input id="velocity-start" type="number" min="1" max="50" disabled></label></div>
+<div class="actions"><button id="apply-params" disabled>写入所填参数并读回</button><span class="muted">连接时不自动写入默认参数</span></div>
+<details><summary>全部读回参数</summary><div id="parameters" class="parameter-list"><p class="muted">连接后显示</p></div></details></section>
+</div>
+<div class="right-column">
+<section class="card control-card"><div class="card-head"><h2><span class="section-number">03</span> 电机控制</h2><span id="reference" class="badge">参考未确认</span></div>
+<div class="metrics"><div><span>驱动器估算角度 · °</span><strong id="angle">—</strong></div><div><span>目标角度 · °</span><strong id="target-angle">—</strong></div><div><span>状态阶段</span><strong id="phase">—</strong></div></div>
+<p id="connection-evidence" class="muted">尚无设备应答。开环坐标不能证明实际光栅角度或未失步。</p>
+<div class="coordinate"><span>当前位置 <b id="position">—</b> MMS</span><span>目标位置 <b id="position-set">—</b> MMS</span></div>
+<div class="move-row"><label>目标角度 · °<input id="target" type="number" value="5" step="0.001"></label><button id="move" class="primary" disabled>定位到目标 →</button><button id="return-zero" disabled>回逻辑零点</button></div>
+<div class="jog-row"><button id="jog-minus" class="arrow" disabled>−</button><label>增量角度 · °<input id="jog-step" type="number" value="0.1" min="0.000001" step="0.01"></label><button id="jog-plus" class="arrow" disabled>+</button><div class="jog-caption">角度减小时自动经过逻辑零点</div></div>
+<div class="actions"><button id="pause" disabled>Ⅱ 暂停</button><button id="resume" disabled>▶ 继续</button><button id="enable" disabled>使能</button><button id="free" disabled>释放电机</button><button id="refresh" disabled>主动读取状态</button></div>
+<div class="home-strip"><div><strong>开机零点确认</strong><p class="muted">现场完成到挡板、退让1000脉冲并停稳后确认。此按钮只建立坐标，不执行退让。</p></div><button id="confirm-home" disabled>确认退让并建立零点</button></div>
+<details><summary>原生坐标调试</summary><div class="move-row"><label>精确目标 · 十进制整数<input id="native-value" value="1000" inputmode="numeric"></label><label>单位<select id="native-unit"><option value="pulse">脉冲</option><option value="mms">MMS</option></select></label><button id="move-native" disabled>原生绝对定位</button></div><p class="muted">仍执行范围、零点、反向路径和总超时检查。</p></details>
+</section>
+<section class="card"><div class="card-head"><h2><span class="section-number">04</span> 运动过程与诊断</h2><span id="task-id" class="subtle">无任务</span></div><div class="timeline"><div><span>01 指令提交</span><b id="time-command">—</b></div><div><span>02 指令应答</span><b id="time-ack">—</b></div><div><span>03 观测到位</span><b id="time-arrive">—</b></div><div><span>04 软件稳定等待完成</span><b id="time-settle">—</b></div></div><p id="timing-note" class="muted">主机观测时间，未与曝光硬件时钟同步；稳定等待不等于光学稳定实测。</p><div class="diagnostic-meta"><span id="sample-age">尚无状态读数</span><span id="waypoint">—</span></div><p id="driver-diagnostic" class="muted">设备状态未知</p><div class="move-row"><label>只读工程诊断<select id="diagnostic-register"><option value="driver_name">驱动器型号</option><option value="driver_date">生产日期</option><option value="driver_number">驱动器编号</option><option value="port">端口原始电平</option><option value="port_config">端口配置</option><option value="input_type">方向与输入配置</option><option value="cpu_temperature">驱动器温度</option><option value="bus_watchdog_ms">总线看门狗</option></select></label><button id="read-register" disabled>读取所选项目</button></div><pre id="register-result">未读取</pre><div id="log" class="log" aria-live="polite">等待操作…</div><details><summary>原始状态与报文</summary><button id="diagnostics">读取最后报文</button><pre id="raw">{}</pre></details></section>
+</div></div><footer>控制界面与主程序复用同一电机API会话 · 关闭页面不会停止或断开电机 · 无自动寻挡板动作</footer>
+</main>
+<dialog id="confirmation"><form method="dialog"><h2 id="confirm-title">确认操作</h2><p id="confirm-description"></p>
+<label>操作依据 / 备注<input id="reference-note" autocomplete="off"></label>
+<p id="modal-evidence" class="muted" role="status" hidden></p>
+<div class="actions"><button value="cancel">取消</button><button id="modal-refresh" type="button" hidden>重新读取状态</button><button id="confirm-ok" value="ok" class="primary">确认执行</button><button id="modal-stop" type="button" class="danger">停止运动</button></div></form></dialog>
+</body></html>

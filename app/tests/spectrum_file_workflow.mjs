@@ -38,6 +38,8 @@ async function checkConcentrationPreview(page, viewer, method, line) {
         { element: 'Cr', concentration: -12.34, range_status: 'below', range_limited: false, code: 'analysis_curve_out_of_range' },
         { element: 'Al', concentration: -0.000001, range_status: 'below', range_limited: false },
         { element: 'Co', concentration: 1.25e30, range_status: 'above', range_limited: false },
+        { element: 'B', concentration: 15.635, peak_found: false, peak_fallback: '分析线峰值未达标', code: 'analysis_peak_fallback' },
+        { element: 'Au', concentration: 0.38, peak_fallback: '内标 Ge 327.2409 nm，峰值未达标', code: 'analysis_peak_fallback' },
       ))
       case 3:
         await stale.promise
@@ -58,18 +60,26 @@ async function checkConcentrationPreview(page, viewer, method, line) {
     const lines = panel.getByRole('listitem')
     assert.deepEqual(await lines.allTextContents(), [
       'Cu4.00 ug/g', 'Fe 248.327 nm信号高于上限（封顶）', 'Fe 259.94 nm信号低于下限（限低）',
-      'Zn4.00 ug/g含量高于上限（估计值）', 'Ni4.00 ug/g含量低于下限（估计值）', 'Mn未检出峰', 'Pb内标无效', 'Ag标准点不足',
-      'Sn183.75 ug/g信号高于上限（估计值）', 'Cr-12.34 ug/g信号低于下限（估计值）', 'Al-1.00000e-6 ug/g信号低于下限（估计值）',
-      'Co1.25000e+30 ug/g信号高于上限（估计值）',
+      'Zn4.00 ug/g', 'Ni4.00 ug/g', 'Mn未检出峰', 'Pb内标无效', 'Ag标准点不足',
+      'Sn183.75 ug/g', 'Cr-12.34 ug/g', 'Al-1.00000e-6 ug/g', 'Co1.25000e+30 ug/g',
+      'B15.64 ug/g', 'Au0.38 ug/g',
     ])
     assert.match(await lines.nth(1).getAttribute('title'), /定量信号 120.*范围 0 – 100.*按旧版规则封顶的兼容值 99\.00 ug\/g，仅供参考/s)
     assert.match(await lines.nth(2).getAttribute('title'), /按旧版规则限低的兼容值 4\.00 ug\/g/)
     assert.match(await lines.nth(5).getAttribute('aria-label'), /未达到方法阈值/)
     assert.match(await lines.nth(6).getAttribute('title'), /内标净强度不足/)
+    assert.match(await lines.nth(3).getAttribute('title'), /含量高于上限（估计值）/)
+    assert.match(await lines.nth(4).getAttribute('title'), /含量低于下限（估计值）/)
+    assert.match(await lines.nth(12).getAttribute('title'), /分析线峰值未达标/)
+    assert.match(await lines.nth(13).getAttribute('aria-label'), /内标 Ge.*未达标/)
     assert.match(await lines.nth(8).getAttribute('title'), /183\.75 ug\/g.*定量信号 120.*范围 0 – 100.*超出标定范围.*含量高于上限/s)
     for (const size of [{ width: 1060, height: 680 }, { width: 1440, height: 900 }]) {
       await page.setViewportSize(size)
       await setWorkspaceTheme(page, size.width === 1060 ? 'light' : 'dark')
+      const yellow = size.width === 1060 ? 'rgb(255, 235, 128)' : 'rgb(101, 83, 19)'
+      assert.equal(await lines.first().locator('.review-value').count(), 0)
+      assert.deepEqual(await panel.locator('.review-value').evaluateAll(nodes =>
+        nodes.map(node => getComputedStyle(node).backgroundColor)), Array(8).fill(yellow))
       assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
       assert.ok(await lines.evaluateAll(rows => rows.every(row => row.scrollWidth <= row.clientWidth + 1)))
       assert.equal(await panel.evaluate(node => new Set([node, node.querySelector('.spectrum-concentration-warning'),
@@ -107,8 +117,11 @@ async function checkConcentrationPreview(page, viewer, method, line) {
   const real = await reply
   const body = await real.json()
   assert.equal(real.status(), 200)
-  assert.equal(body.rows[0].code, 'analysis_frame_peak_missing')
-  await panel.getByText('未检出峰').waitFor()
+  assert.equal(body.rows[0].peak_found, false)
+  assert.equal(body.rows[0].code, 'analysis_curve_points_insufficient')
+  assert.equal(body.rows[0].concentration, null)
+  assert.match(body.rows[0].message, /峰值未达标.*标准点不足/)
+  await panel.getByText('标准点不足').waitFor()
   const reason = await panel.getByRole('listitem').getAttribute('title')
   assert.ok(reason.includes(body.method_name) && reason.includes(body.rows[0].message))
   if (process.env.API_BROWSER_OUTPUT) await viewer.locator('.spectrum-records').screenshot({

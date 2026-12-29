@@ -1,5 +1,5 @@
 from __future__ import annotations
-from .candidate import calculate_candidate, validate_internal_standard
+from .candidate import calculate_candidate, peak_fallback_reason, validate_internal_standard
 import json
 import sqlite3
 from typing import Any
@@ -152,10 +152,10 @@ class AnalysisInputs:
         calibration = json.loads(run['measurement_calibration_json'] or '{}')
         alignment = calibration.get('positions', {})
         anchor = self._aligned_point(alignment, line['id'], ccd_index, location, None)
-        # The operator checked this sample's exact coordinates. Other samples
-        # inherit search centres, except where their own frozen points exist.
+        # The current F5/F6 preview supersedes the capture center only on the
+        # calibrated sample. Both are centers for a fresh quantitative search.
         checked = sample_position == calibration.get('sample_position') and anchor is not None
-        fixed = anchor if checked else saved_point
+        search_center = anchor if checked else saved_point
         if anchor is not None:
             expected_float = anchor
         elif run['calculation_profile'] == 'legacy_2_0_2' and line.get('line_type') != 'baseline':
@@ -223,10 +223,11 @@ class AnalysisInputs:
                 internal_anchor = self._aligned_point(alignment, internal['id'], internal_ccd, internal_location, None)
                 if internal_anchor is not None:
                     internal_point = internal_anchor
-                # 新区间须重新积分、寻峰。已校线样品从当前内标中心搜索，不能再钉回摄谱旧点。
-                internal_fixed = None
+                # 不同曝光区间使用自己的谱带，从当前内标中心重新寻峰。
+                internal_center = None
                 if internal_anchor is None or sample_position != calibration.get('sample_position'):
-                    internal_fixed = self._saved_point(saved_positions, internal['id'], internal_ccd, internal_location)
+                    internal_center = self._saved_point(saved_positions, internal.get('source_line_id', internal['id']),
+                                                        internal_ccd, internal_location)
                 internal_turn = internal_location['turn_index'] if internal_location else None
                 try:
                     internal_values = AcquisitionService.interval_band(db, sample['acquisition_sample_id'], internal_ccd, interval,
@@ -235,7 +236,7 @@ class AnalysisInputs:
                     raise AnalysisError(exc.code, exc.message, details=exc.details) from exc
                 prior_results[str(internal['id'])] = calculate_candidate(internal, lines, sample_position, line_position,
                     internal_ccd, internal_point, internal_values, turn_offsets.get(internal_turn, {}), prior_results,
-                    run['calculation_profile'], None, fixed_position=internal_fixed)
+                    run['calculation_profile'], None, search_center=internal_center)
         offsets = turn_offsets.get(location['turn_index'] if location else None, {})
         internal_id = str(line.get("internal_standard_line_id"))
         needs_internal = line["line_type"] == "analysis" and line.get("internal_standard_mode") == "line"
@@ -246,7 +247,7 @@ class AnalysisInputs:
         # before writing the candidate so neither QC nor recalculation can use the raw signal.
         measured_line = {**line, "internal_standard_mode": "none"} if missing else line
         candidate = calculate_candidate(measured_line, lines, sample_position, line_position, ccd_index, expected_float, values,
-            offsets, prior_results, run["calculation_profile"], forced_position, fixed_position=fixed)
+            offsets, prior_results, run["calculation_profile"], forced_position, search_center=search_center)
         if line['line_type'] in {'baseline', 'positioning'}:
             # Inspect the selected exposure against the method, independent of F5/F6,
             # previously saved points and any manual choice in this checkpoint.
@@ -266,7 +267,14 @@ class AnalysisInputs:
             internal = (candidate if line.get("internal_standard_mode") == "background"
                         else None if missing else prior_results.get(internal_id))
             try:
-                validate_internal_standard(line, internal, run["calculation_profile"])
+                weak_internal = validate_internal_standard(line, internal, run["calculation_profile"],
+                                                           allow_peak_fallback=True)
+                reason = peak_fallback_reason(line, lines, candidate, weak_internal)
+                if reason:
+                    candidate["intermediates"]["peak_fallback"] = reason
+                if weak_internal:
+                    candidate["intermediates"]["invalid_internal_standard"] = internal_standard_diagnostic(
+                        line, lines, "内标峰值未达标")
             except AnalysisError as exc:
                 # Keep the measured values for review. QC must not use a compatibility
                 # floor or a failed peak search as a valid denominator.

@@ -15,6 +15,7 @@ from .compensation import compensation_notices, describe_frame
 from .monitoring import DEFAULT_MONITORING_THRESHOLDS, evaluate_ccd_window
 from .monitoring_repository import attempt_key, get_monitoring_state, monitoring_config
 from .repository import AcquisitionRepository
+from .samples import SampleQueries
 from .values import AcquisitionError
 
 
@@ -417,6 +418,7 @@ class CaptureRecords:
             s.sample_name AS capture_name, s.sample_name_original, n.number_position, n.number_group,
             {SLOT_TIME_SQL} AS sort_time,slot.id AS sort_slot,
             t.name AS task_name, t.task_kind, t.method_id, t.method_version,
+            {SampleQueries.FILE_GROUP_SQL} AS sample_file_group,
             json_extract(t.excitation_condition_json, '$.band_name') AS capture_band_name,
             (SELECT json_group_array(json_object('turn_index', b.turn_index, 'angle_deg', b.angle_deg,
                 'ccd_index', b.ccd_index, 'storage_mode', b.storage_mode))

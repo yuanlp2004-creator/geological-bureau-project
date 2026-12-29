@@ -78,7 +78,7 @@ def measurement_details(db: sqlite3.Connection, run_id: int, rows=None) -> dict[
         line = by_id.get(row["line_id"], {})
         evidence = details[row["id"]]
         if (row["line_type"] != "analysis" or line.get("internal_standard_mode") != "line"
-                or evidence.get("invalid_internal_standard")):
+                or (evidence.get("invalid_internal_standard") and not evidence.get("peak_fallback"))):
             continue
         internal = internals.get((row["sample_position"], str(line.get("internal_standard_line_id"))))
         if internal is None:
@@ -96,5 +96,6 @@ def measurement_details(db: sqlite3.Connection, run_id: int, rows=None) -> dict[
         else:
             invalid = measured.get("saturated")
         if invalid:
+            evidence.pop("peak_fallback", None)
             evidence["invalid_internal_standard"] = internal_standard_diagnostic(line, lines, INTERNAL_SATURATION)
     return details

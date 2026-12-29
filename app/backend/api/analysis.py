@@ -23,6 +23,7 @@ from ..schemas.analysis import (
     AnalysisMergeRequest,
     AnalysisCalibrationRequest,
     AnalysisCalibrationSearchRequest,
+    ConcentrationPreviewRequest,
     AnalysisTimeSeriesRequest,
     AnalysisIntensityOutputRequest,
     AnalysisSpectrumPrintRequest,
@@ -62,6 +63,18 @@ def completed_sample_concentrations(sample_id: int,
                                     *, runtime: Runtime = Depends(get_runtime)) -> dict:
     with translate_errors(AnalysisError, MethodDomainError):
         return runtime.analysis_service().completed_sample_concentrations(sample_id)
+
+
+@router.post("/api/v1/analyses/completed-samples/{sample_id}/concentrations", tags=["analysis"],
+             response_model=CompletedSampleConcentrations, response_model_exclude_unset=True)
+def preview_sample_concentrations(sample_id: int, payload: ConcentrationPreviewRequest,
+                                  _: Session = Depends(require_permission("acquisition.read")),
+                                  analysis: Session = Depends(require_permission("analysis.read")),
+                                  *, runtime: Runtime = Depends(get_runtime)) -> dict:
+    """按当前校线中心试算，不写入样品或分析记录。"""
+    with translate_errors(AnalysisError, MethodDomainError):
+        return runtime.analysis_service().completed_sample_concentrations(
+            sample_id, centers={item.turn_index: item.positions for item in payload.turns})
 
 
 RunStatus = Literal["draft", "running", "paused", "completed", "cancelled", "failed"]

@@ -46,15 +46,19 @@ type SampleIdentity = { id: number } & (
   | { task_id?: number | null; method_version_id: number; repeat_index?: never }
 )
 
-export function CompletedSampleConcentrations({ token, sample, name, inherited }: {
-  token: string; sample: SampleIdentity; name: string; inherited?: boolean
+export type PreviewTurnCenters = { turn_index: number; positions: Record<string, number> }
+
+export function CompletedSampleConcentrations({ token, sample, name, inherited, centers }: {
+  token: string; sample: SampleIdentity; name: string; inherited?: boolean; centers?: PreviewTurnCenters[]
 }) {
   const [result, setResult] = useState<Result | string>()
   const { id, task_id, repeat_index, method_version_id } = sample
+  const body = centers?.length ? JSON.stringify({ turns: centers }) : undefined
   useEffect(() => {
     const abort = new AbortController()
     setResult(undefined)
-    void request<Result>(`/api/v1/analyses/completed-samples/${id}/concentrations`, {
+    const estimate = () => request<Result>(`/api/v1/analyses/completed-samples/${id}/concentrations`, {
+      ...(body && { method: 'POST', body }),
       headers: { Authorization: `Bearer ${token}` }, signal: abort.signal,
     }).then(data => {
       if (abort.signal.aborted) return
@@ -66,13 +70,16 @@ export function CompletedSampleConcentrations({ token, sample, name, inherited }
     }).catch(error => {
       if (!abort.signal.aborted) setResult(error instanceof Error ? error.message : '读取样品含量失败')
     })
-    return () => abort.abort()
-  }, [token, id, task_id, repeat_index, method_version_id])
+    // Coalesce repeated Ctrl+arrow nudges. Saving or switching samples cancels the pending preview.
+    const timer = body ? window.setTimeout(estimate, 120) : undefined
+    if (!body) void estimate()
+    return () => { window.clearTimeout(timer); abort.abort() }
+  }, [token, id, task_id, repeat_index, method_version_id, body])
   const repeat = typeof result === 'object' ? result.repeat_index : repeat_index
   const caption = repeat == null ? name : `${name} · 第 ${repeat + 1} 次`
   return <section className="spectrum-concentration-panel capture-concentrations" aria-label="已完成样品含量" aria-live="polite">
-    <header title={`${caption}，按摄谱保存的位置估算，正式结果以样品分析的合并结果为准`}>
-      {caption}{inherited && ' · 已沿用校正'}
+    <header title={`${caption}，按${body ? '当前调整的' : '摄谱保存或方法默认的'}中心在扫描范围内寻峰。正式结果以样品分析的合并结果为准`}>
+      {caption}{body ? ' · 临时校线' : inherited && ' · 已沿用校正'}
     </header>
     {!result ? <span>正在计算含量…</span> : typeof result === 'string'
       ? <span className="spectrum-concentration-error">{result}</span>

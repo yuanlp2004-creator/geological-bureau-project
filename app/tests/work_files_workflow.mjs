@@ -54,7 +54,7 @@ export async function checkWorkFiles(page, checks, data, output) {
   const result = entries.find(file => file.endsWith('.dat'))
   const samples = entries.filter(file => file.endsWith('.cdt'))
   const intervals = entries.filter(file => file.endsWith('.cmt'))
-  assert.ok(strength && result && samples.length === 2 && intervals.length === 2)
+  assert.ok(strength && result && samples.length === 2 && intervals.length === 1)
   await navigate(page, 'tools', '软件设置', '#device-panel-device')
   const form = page.getByRole('form', { name: '数据保存位置' })
   await form.getByRole('status').waitFor()
@@ -91,11 +91,17 @@ export async function checkWorkFiles(page, checks, data, output) {
     return opened
   }
   await navigate(page, 'analysis-tests', '谱图查看', '[data-testid="spectrum-viewer-page"]')
-  await open('spectra', samples[0])
+  const averaged = await open('spectra', samples[0])
+  assert.deepEqual(averaged.sample_ids, [1, 2, 3])
   const current = page.locator('.spectrum-record-row[aria-current="true"]')
   await current.filter({ hasText: 'S1' }).waitFor({ timeout: 10000 })
+  assert.equal(await page.locator('.spectrum-record-row').count(), 3)
+  const interval = await open('spectra', intervals[0])
+  assert.equal(interval.sample_ids.length, 2)
+  await current.filter({ hasText: 'CMT-TEST' }).waitFor({ timeout: 10000 })
+  assert.equal(await page.locator('.spectrum-record-row').count(), 2)
   for (const index of [1, 0]) {
-    await open('spectra', intervals[index])
+    await page.locator(`.spectrum-record-row[data-index="${index}"] td:nth-child(3) button`).click()
     await page.locator(`.spectrum-record-row[data-index="${index}"][aria-current="true"]`)
       .filter({ hasText: 'CMT-TEST' }).waitFor({ timeout: 10000 })
   }
@@ -134,9 +140,10 @@ export async function checkWorkFiles(page, checks, data, output) {
     }
   }
   await page.getByRole('tab', { name: '全时数据', exact: true }).click()
-  const full = await open('full-time', intervals[1])
+  const full = await open('full-time', intervals[0])
+  assert.deepEqual(full.sample_ids, interval.sample_ids)
   assert.equal(await page.locator('.output-source-selector select:visible').inputValue(), 'task:' + full.task_id)
-  checks.push('谱图查看按 CDT 和 CMT 定位样品及指定重复，全时数据选中 CMT 关联批次')
+  checks.push('单个 CDT 打开三次重复，单个 CMT 浏览两次重复，全时数据选中同一批次')
   await navigate(page, 'analysis-tests', '样品分析', '.analysis-workbench')
   const original = new URL('../../Spec Source/Bin/DATA/AgBSn最大值-20S_20261203_0041.cdt', import.meta.url)
   const old = path.join(data, '旧版样品.CDT')
@@ -146,7 +153,7 @@ export async function checkWorkFiles(page, checks, data, output) {
   await open('analysis', samples.join('\n'))
   const response = await created
   assert.equal(response.status(), 201, await response.text())
-  assert.deepEqual(response.request().postDataJSON().acquisition_sample_ids, [1, 4])
+  assert.deepEqual(response.request().postDataJSON().acquisition_sample_ids, [1, 2, 3, 4, 5, 6])
   page.off('request', track)
   assert.deepEqual(migrations, [])
   checks.push('单一数据保存位置、新版 CDT 多选、PDT 强度重算及 Excel、DAT 报告 PDF，损坏 PDT 和新旧混选均未发起旧版迁移')

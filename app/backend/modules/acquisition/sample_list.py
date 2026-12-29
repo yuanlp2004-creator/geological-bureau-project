@@ -1,5 +1,6 @@
 """Shared presentation order for the capture list, numbering and analysis selection."""
 from ...db import utc_now
+from .samples import SampleQueries
 from .values import AcquisitionError, _json
 
 
@@ -12,9 +13,13 @@ def require_visible(db, sample_ids):
         raise AcquisitionError('sample_list_hidden', '样品已从列表移除，不能继续修改', status_code=409)
 
 
-def ordered_slots(db, version_id=None):
+def ordered_slots(db, version_id=None, *, file_group=None):
     # Reassign slots, not timestamps. A partial reorder keeps unrelated rows in place.
     where = ' AND t.method_version_id=?' if version_id is not None else ''
+    params = [] if version_id is None else [version_id]
+    if file_group is not None:
+        where += f' AND {SampleQueries.FILE_GROUP_SQL}=?'
+        params.append(file_group)
     return db.execute("""
         SELECT s.id,t.method_version_id,slot.id AS slot,t.id AS task_id,
                json_extract(t.excitation_condition_json,'$.sample_session_id') AS session_id
@@ -26,8 +31,7 @@ def ordered_slots(db, version_id=None):
           AND t.discarded_at IS NULL AND l.hidden_at IS NULL
           AND NOT coalesce(json_extract(t.excitation_condition_json,'$.capture_turn.multiple'),0)
           AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id)
-        """ + where + f" ORDER BY {SLOT_TIME_SQL}, slot.id",
-        () if version_id is None else (version_id,))
+        """ + where + f" ORDER BY {SLOT_TIME_SQL}, slot.id", params)
 
 
 def sample_order(db, version_id=None):

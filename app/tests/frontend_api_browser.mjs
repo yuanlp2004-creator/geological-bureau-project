@@ -379,6 +379,10 @@ try {
     const { checkSampleEntryDialog } = await import('./sample_entry_dialog_workflow.mjs')
     await checkSampleEntryDialog(page, checks)
   }
+  if (process.argv.includes('--queue-continuation')) {
+    const { checkQueueContinuation } = await import('./queue_continuation_workflow.mjs')
+    await checkQueueContinuation(page, checks, output)
+  }
   if (process.argv.includes('--capture-continuation')) {
     const { checkCaptureContinuation } = await import('./capture_continuation_workflow.mjs')
     const { checkPreliminaryContinuation } = await import('./preliminary_continuation_workflow.mjs')

@@ -629,7 +629,7 @@ function SpectrumViewer({ token, onToast, onClose, actionsTarget, viewing = 'spe
         onSample={viewing !== 'spectra' ? undefined : sample => {
           if (!sample.task_id || !sample.sample_ids[0]) throw new Error('未找到样品文件对应的采集记录')
           setPreview(null)
-          changeFile(`task:${sample.task_id}`, undefined, `sample:${sample.sample_ids[0]}`)
+          changeFile(sample.file_group ?? `task:${sample.task_id}`, undefined, `sample:${sample.sample_ids[0]}`)
           if (sample.warning) onToast(sample.warning)
         }} onOpened={(result,path)=>{
         setPreview(current => current?.source_sha256 === result.source_sha256 ? current : null)

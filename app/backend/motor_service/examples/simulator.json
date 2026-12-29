@@ -1,0 +1,10 @@
+{
+  "transport": "simulator",
+  "min_angle_deg": 0,
+  "max_angle_deg": 90,
+  "backlash_pulses": 0,
+  "reverse_policy": "via_zero",
+  "home_release_pulses": 1000,
+  "poll_interval_s": 0.1,
+  "settle_time_s": 0.2
+}

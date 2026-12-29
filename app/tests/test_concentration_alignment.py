@@ -132,11 +132,37 @@ def preview(monkeypatch):
     points[13], points[36], points[64] = 1500, 510, 1010
     positions = {"reference-baseline": (0, 0, 10), "IS": (1, 1, 36), "A": (1, 1, 64)}
 
-    def run(*, observe_frame=False, values_for=lambda *_: points):
+    def run(*, observe_frame=False, values_for=lambda *_: points, centers=None):
         return calculate_preview(None, version, lambda item: positions[item["id"]], values_for,
-                                 observe_frame=observe_frame)["rows"][0]
+                                 centers, observe_frame=observe_frame)["rows"][0]
 
     return run, points, conditions, line
+
+
+@pytest.mark.parametrize("profile", ["legacy_2_0_2", "modern_v1"])
+def test_saved_tin_and_internal_centers_search_each_exposure_without_pinning_a_valley(preview, profile):
+    run, points, conditions, line = preview
+    conditions["calculation_profile"] = profile
+    line.update(lower_peak=418.03, scan_width_points=9, exposure_start_frame=3, exposure_end_frame=4)
+    centers = {key: {"ccd_index": 1, "turn_index": 1, "point_index": index}
+               for key, index in (("IS", 34), ("A", 1147))}
+    values = [10.0] * 1200
+    values[36], values[1147], values[1150] = 510, 380.03, 1035.41
+
+    def measure():
+        return run(centers=centers, values_for=lambda _turn, _ccd, span: values if span == (3, 4) else points)
+
+    row = measure()
+    assert row["expected_point_index"] == 1147 and row["point_index"] == 1150
+    assert row["peak_found"] and row["raw_intensity"] == pytest.approx(1035.41)
+    assert row["concentration"] == pytest.approx(10 * (1035.41 - 10) / (510 - 10))
+    # An out-of-window peak and a low center do not constitute a detection.
+    values[1150], values[1154] = 10, 1035.41
+    missing = measure()
+    assert missing["point_index"] == 1147 and not missing["peak_found"]
+    assert missing["code"] == "analysis_peak_fallback" and missing["peak_fallback"] == "分析线峰值未达标"
+    assert missing["concentration"] == pytest.approx(10 * (380.03 - 10) / (510 - 10))
+    assert missing["range_status"] == "below" and "人工确认" in missing["message"]
 
 
 def test_turn_drift_does_not_cross_turns_and_legacy_extrapolation_is_visible(preview):
@@ -161,8 +187,15 @@ def test_invalid_internal_and_missing_analysis_peak_are_distinct(preview, profil
     conditions["calculation_profile"] = profile
     points[36] = 210  # Positive net signal, but below the peak threshold.
     missing = run()
-    assert missing["code"] == "analysis_frame_internal_peak_missing" and missing["peak_found"]
-    assert missing["raw_intensity"] == 1010 and missing["concentration"] is None
+    assert missing["code"] == "analysis_peak_fallback" and missing["peak_found"]
+    assert missing["raw_intensity"] == 1010 and missing["concentration"] == pytest.approx(50)
+    assert missing["peak_fallback"].startswith("内标") and missing["range_status"] == "above"
+    assert run(observe_frame=True)["code"] == "analysis_frame_internal_peak_missing"
+    points[64] = 210
+    both = run()
+    assert not both["peak_found"] and both["concentration"] == pytest.approx(10)
+    assert "分析线" in both["peak_fallback"] and "内标" in both["peak_fallback"]
+    points[64] = 1010
     points[36] = 510
     points[43:50] = [600] * 7
     weak = run()
@@ -170,7 +203,7 @@ def test_invalid_internal_and_missing_analysis_peak_are_distinct(preview, profil
     assert run(observe_frame=True)["code"] is None
     points[64] = 210
     own = run()
-    assert own["code"] == "analysis_frame_peak_missing" and not own["peak_found"]
+    assert own["code"] == "analysis_internal_standard_missing" and not own["peak_found"]
     assert own["raw_intensity"] == 210 and own["concentration"] is None
     points[64] = 1010
     line["internal_standard_mode"] = "background"

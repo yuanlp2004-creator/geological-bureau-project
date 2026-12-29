@@ -85,9 +85,10 @@ def observe_frame(database, methods, acquisition, task_id, repeat_index, turn_in
             return acquisition.interval_band(db, selected['sample_id'], index, (start, end),
                                              turn_index=line_turn if turns else None, allow_single_frame=True)['points']
 
+        centers = acquisition.saved_line_positions(db, selected['sample_id']) if selected.get('sample_id') else {}
         try:
-            observed = calculate_preview(db, version, locate, frame_values, observe_frame=True)
-            preview = calculate_preview(db, version, locate, estimate_values)
+            observed = calculate_preview(db, version, locate, frame_values, centers, observe_frame=True)
+            preview = calculate_preview(db, version, locate, estimate_values, centers)
         except AnalysisError as exc:
             return result | {'message': exc.message}
     estimates = {row['line_id']: row for row in preview['rows']}

@@ -146,6 +146,11 @@
 .spectrum-concentration-warning { display:block; color:var(--ui-warning,#895719); font-weight:600; }
 .spectrum-concentration-error { color:var(--ui-danger,#a53636); font-weight:600; }
 :root[data-theme='dark'] .spectrum-concentration-warning { color:var(--ui-warning,#f0cc91); }
+:root .review-value {
+  padding: 1px 4px; border-radius: 3px; font-weight: 600;
+  background: #ffeb80; color: #493900;
+}
+:root[data-theme='dark'] .review-value { background: #655313; color: #fff29a; }
 :root[data-theme='dark'] .spectrum-concentration-error { color:var(--ui-danger,#ffb4b0); }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools { flex-wrap:wrap; }
 :root .app-shell .legacy-viewing-page .legacy-view-center .inspector-tools .inspector-icon-button { flex:0 0 22px; width:22px; min-width:22px; height:24px; min-height:24px; padding:3px; }

@@ -75,7 +75,9 @@ class QualityService:
                 value = float(row["quantitative_signal"])
                 details = measurements[row["line_result_id"]]
                 flags = _measurement_flags(details)
-                if included and not flags:
+                fallback = details.get("peak_fallback") if flags and not flags.get("saturated") else None
+                confirmed = bool(fallback and decision and decision["action"] == "accept" and decision["actor_user_id"])
+                if included and (not flags or confirmed):
                     included_values.append(value)
                 member_payload.append(
                     {
@@ -85,6 +87,7 @@ class QualityService:
                         "value": value,
                         "included": included,
                         **flags,
+                        **({"peak_fallback": fallback, "peak_confirmed": confirmed} if fallback else {}),
                         **({"internal_error": details["invalid_internal_standard"]}
                            if isinstance(details.get("invalid_internal_standard"), str) else {}),
                         "source_sha256": row["source_sha256"],
@@ -215,13 +218,30 @@ class QualityService:
                 raise AnalysisError("analysis_qc_group_not_found", "重复质控组不存在", status_code=404)
             before: bool | None = None
             after: bool | None = None
-            if action == "accept":
+            confirm_peak = request.get("confirm_peak_fallback", False)
+            if confirm_peak:
+                member = next((m for m in group["members"] if m["line_result_id"] == line_result_id), None)
+                if (action != "accept" or not member or not member["included"] or not member.get("peak_fallback")
+                        or member.get("peak_confirmed") or not reason or not self.repository._actor(db, actor_user_id)):
+                    raise AnalysisError("analysis_peak_review_invalid", "请选择一条待复核的参考值并确认采用")
+                snapshot = self.repository._latest_qc(db, run_id)
+                if (request.get("qc_snapshot_id") != snapshot["id"]
+                        or group not in self.repository._line_qc_groups(snapshot, line_id)):
+                    raise AnalysisError("analysis_qc_review_changed", "测量已变化，请重新读取并复核")
+                # A member-scoped acceptance is independent of group ID/RSD warnings.
+                before = after = True
+            elif action == "accept":
                 if line_result_id is not None:
                     raise AnalysisError(
                         "analysis_qc_accept_scope_invalid", "接受提示是组级操作，不能指定重复记录", status_code=422
                     )
                 if errors := _measurement_warnings(group["members"]):
-                    raise AnalysisError(errors[0]["code"], errors[0]["message"])
+                    code = errors[0]["code"]
+                    if code == "analysis_qc_peak_review":
+                        code = ("analysis_qc_internal_standard_invalid" if any(
+                            m.get("invalid_internal_standard") for m in group["members"] if m["included"])
+                            else "analysis_qc_peak_missing")
+                    raise AnalysisError(code, errors[0]["message"])
                 if not group['statistics']['effective_count']:
                     raise AnalysisError('analysis_qc_no_effective_repeat', '请恢复至少一次有效重复后再确认')
                 snapshot_id = request.get('qc_snapshot_id')
@@ -272,6 +292,8 @@ class QualityService:
                 run_id,
                 {
                     "decision_id": int(cursor.lastrowid),
+                    **({"peak_fallback": member["peak_fallback"], "reviewed_snapshot_id": request["qc_snapshot_id"],
+                        "source_sha256": member["source_sha256"]} if confirm_peak else {}),
                     "qc_snapshot_id": snapshot_id,
                     "acquisition_task_id": task_id,
                     "sample_group_position": group_position,

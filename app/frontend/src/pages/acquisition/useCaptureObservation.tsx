@@ -93,8 +93,8 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
 
   // The task list hides the workbench without unmounting it.
   useEffect(() => {
-    if (evaporation && !active) setCalibration(undefined)
-  }, [active, evaporation])
+    if (!active) setCalibration(undefined)
+  }, [active])
 
   useEffect(() => {
     calibrationRequest.current?.abort()
@@ -198,7 +198,7 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
       setManual(undefined)
       setFocusRevision(revision => revision + 1)
       const failed = result.positions.filter(position => position.found === false).length
-      onToast(scope === 'reference' ? '参考线已校正' : `已校正 ${found.length} 条谱线${failed ? `，${failed} 条未找到峰` : ''}`)
+      onToast(scope === 'reference' ? '参考线已校正，同转角其余谱线的寻峰中心同步移动' : `已校正 ${found.length} 条谱线${failed ? `，${failed} 条未找到峰` : ''}`)
     } catch (error) {
       if (!request.signal.aborted) onToast(error instanceof Error ? error.message : '谱线校正失败')
     } finally {
@@ -211,12 +211,12 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
 
   const samplePositions = task?.task_kind === 'sample' && savedRepeat != null
   const canEditPositions = Boolean(canCalibrate && canWrite && (evaporation || (samplePositions && savedPositions)))
-  const moveLine = (line: NonNullable<typeof selectedLine>, point: number) => {
-    if (!canEditPositions || point < 0 || point >= (geometry?.points_per_ccd ?? 0)) return
+  const moveLine = (line: NonNullable<typeof selectedLine>, point: number, restore = false) => {
+    if ((!canEditPositions && !restore) || point < 0 || point >= (geometry?.points_per_ccd ?? 0)) return
     const next = { ...positions }
     const place = (item: typeof line, index: number) => {
       if (index < 0 || index >= (geometry?.points_per_ccd ?? 0)) return
-      if (evaporation && index === item.point_index) delete next[item.id]
+      if ((evaporation || restore) && index === item.point_index) delete next[item.id]
       else next[item.id] = index
     }
     place(line, point)
@@ -262,7 +262,7 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
         ? { ...current, data: { ...current.data, saved_positions: result.positions, inherited_from_sample_id: undefined } } : current)
       setCalibration(undefined)
       setPositionRevision(revision => revision + 1)
-      onToast('已保存谱线位置，同批次后续样品在相同方法版本和转角下会沿用')
+      onToast('已保存寻峰中心。同批后续样品沿用中心，在扫描范围内重新寻峰')
     } catch (error) {
       if (!request.signal.aborted) onToast(error instanceof Error ? error.message : '保存谱线位置失败')
     } finally {
@@ -284,6 +284,7 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
 
   return {
     markers, focusRevision, chooseMarker: choose, reading, appliedBand, wavelengths,
+    previewCenters: samplePositions && changed && positions ? [{ turn_index: turnIndex, positions }] : undefined,
     followingLine: Boolean(selectedLine && selectedLine.ccd_index === ccd && selection.viewKey === viewKey),
     positionRevision, inherited: Boolean(inherited && !changed),
     // The display subtracts the reference displacement. Spectrum outputs add a step offset.
@@ -299,8 +300,8 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
           ...(samplePositions && canEditPositions && manual?.key === viewKey && manual.ccd === line.ccd_index ?
             [{ label: '移到当前定位点', run: () => moveLine(line, manual.point) }] : []),
           { label: '还原实际位置', run: () => {
-            if (evaporation && canEditPositions) {
-              moveLine(line, line.point_index + (line.reference_baseline ? 0 : referenceShift))
+            if (evaporation || samplePositions) {
+              moveLine(line, line.point_index + (line.reference_baseline ? 0 : referenceShift), true)
               return
             }
             const remaining = { ...positions }
@@ -324,7 +325,7 @@ export function useCaptureObservation({ token, task, turnIndex, ccd, ccdIndices,
           title={evaporation ? '向长波移动一点（Ctrl+→），仅本次观察有效' : '谱线右移一点（Ctrl+→）'}
           disabled={!canNudge(1)} onClick={() => nudge(1)}>→</button>
         {samplePositions && <button type="button" className="secondary-button capture-position-save"
-          title={`${inherited ? '已沿用同批样品记录 ' + inherited + ' 的校正。' : ''}保存后，同批后续样品在相同方法版本和转角下会沿用`}
+          title={`${inherited ? '已沿用同批样品记录 ' + inherited + ' 的校正。' : ''}保存寻峰中心。同批后续样品在相同方法版本和转角下沿用中心，各自重新寻峰`}
           disabled={!canEditPositions || !changed} onClick={() => void save()}>保存位置</button>}
       </div>}
     </div>,

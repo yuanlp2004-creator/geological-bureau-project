@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rtumotor-api"
+version = "1.6.3"
+description = "Standalone AgeMotion single-axis motor control API"
+requires-python = ">=3.10"
+dependencies = ["pydantic>=2,<3", "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pyserial>=3.5,<4"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10", "httpx>=0.27,<1"]
+
+[project.scripts]
+rtumotor-api = "rtumotor_api.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["rtumotor_api*"]
+
+[tool.setuptools.package-data]
+rtumotor_api = ["web/*.html", "web/*.js", "web/*.css", "native/*.dll"]

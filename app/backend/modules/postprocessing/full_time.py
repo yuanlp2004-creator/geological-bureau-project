@@ -28,7 +28,7 @@ class FullTimeExport:
         self.methods = methods
         self.acquisition = AcquisitionService(database)
 
-    def _batches(self):
+    def _batches(self, requested=None):
         groups = defaultdict(list)
         with self.database.read() as db:
             db.execute('BEGIN')
@@ -36,14 +36,14 @@ class FullTimeExport:
             # A prepared import creates one acquisition per source record.
             # Read collection membership, numbers and task headers in one snapshot.
             samples = db.execute(
-                f"SELECT id, task_id, task_name, burn_frame_count, sample_name, completed_at, method_id "
+                f"SELECT id, task_id, task_name, burn_frame_count, sample_name, completed_at, method_id, sample_file_group "
                 f"FROM ({AcquisitionService.spectrum_index_sql()}) "
-                "WHERE task_kind='sample' AND storage_mode='full_interval' ORDER BY id"
+                "WHERE task_kind='sample' AND storage_mode='full_interval' ORDER BY sort_time, sort_slot"
             )
             by_id = {row['id']: {
                 'id': row['id'], 'task_id': row['task_id'], 'burn_count': row['burn_frame_count'],
                 'name': row['task_name'], 'sample_name': row['sample_name'], 'created_at': row['completed_at'],
-                'method_bound': row['method_id'] is not None,
+                'method_bound': row['method_id'] is not None, 'group': row['sample_file_group'],
             } for row in samples}
             for target in db.execute("SELECT id,name,revision,updated_at,records_json FROM postprocessing_prepared_targets "
                                      "WHERE storage_mode='full_interval' ORDER BY updated_at DESC"):
@@ -70,10 +70,14 @@ class FullTimeExport:
         for sample in by_id.values():
             if sample['id'] in previous and 'collection_position' not in sample:
                 sample['replaced'] = True
-            groups[f"task:{sample['task_id']}"].append(sample)
+            groups[sample['group']].append(sample)
+            # Keep explicit task selections from v1 files and earlier API clients
+            # usable without listing a second source for every queue item.
+            if requested == f"task:{sample['task_id']}" and requested != sample['group']:
+                groups[requested].append(sample)
         return groups
 
-    def options(self):
+    def options(self, requested=None):
         current = self.methods.current()
         version = current.get('referenced_version')
         return {
@@ -85,7 +89,7 @@ class FullTimeExport:
                             if key.startswith('task:') else {}),
                          'created_at': max(row['created_at'] or '' for row in rows),
                          'record_count': len(rows), 'burn_count': min(row['burn_count'] for row in rows)}
-                        for key, rows in self._batches().items()],
+                        for key, rows in self._batches(requested).items()],
         }
 
     def export(self, payload, actor):
@@ -93,7 +97,7 @@ class FullTimeExport:
         from openpyxl.cell import WriteOnlyCell
 
         source, start, end = (payload[key] for key in ('source_id', 'start_frame', 'end_frame'))
-        records = self._batches().get(source)
+        records = self._batches(source).get(source)
         if not records:
             if source.startswith('prepared:'):
                 raise PostProcessingError('full_time_source_changed', '预备摄谱已更换或追加记录，请刷新后重新选择', status_code=409)
@@ -178,7 +182,7 @@ class FullTimeExport:
                     snapshot = self.acquisition.spectrum_snapshot(record['id'], include_frames=True)
                     sample = snapshot['sample']
                     sample_name = record['sample_name']
-                    label = number if source.startswith('prepared:') else int(sample['repeat_index']) + 1
+                    label = int(sample['repeat_index']) + 1 if source.startswith('task:') else number
                     version, method_name, positions = self._sample_method(snapshot, method_id, version, method_name)
                     locate = lambda line: positions.get(line['id'])
                     decode = lambda slot: acquired_exposure_frames(snapshot, slot)
@@ -251,7 +255,7 @@ class FullTimeExport:
                 ['未检出或越界的谱线数', missed], ['来源标识', source],
             ]:
                 append(information, row)
-            if source.startswith('prepared:'):
+            if source.startswith(('prepared:', 'session:')):
                 append(information, ['记录', '样品编号', '任务 ID', '样品记录 ID'])
                 for number, record in enumerate(records, 1):
                     append(information, [number, record['sample_name'], record['task_id'], record['id']])

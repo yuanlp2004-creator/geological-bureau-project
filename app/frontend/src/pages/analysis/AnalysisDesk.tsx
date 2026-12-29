@@ -12,7 +12,8 @@ import { LegacyViewingDesk } from '../../components/LegacyViewingDesk'
 import { useSampleManagement, type ManageSamples } from '../../components/useSampleManagement'
 import { RowSelectionArrow } from '../../components/RowSelectionArrow'
 import { CompensationNotice, SampleNumber } from '../../components/SampleCompensation'
-import { CompletedSampleConcentrations, useSampleConcentrationRows } from '../../components/SampleConcentrationRows'
+import { CompletedSampleConcentrations, useSampleConcentrationRows, type PreviewTurnCenters } from '../../components/SampleConcentrationRows'
+import type { AnalysisSnapshotSample } from '../../api/coreResponses.generated'
 import { analysisSampleLabel } from './analysisSampleNames'
 import { SpectrumPointDetails } from '../../components/SpectrumPointDetails'
 import { formatSpectrumTime } from '../../components/dateFormat'
@@ -55,6 +56,28 @@ type Props = {
 
 function intervalLabel(interval: AnalysisSpectrum['exposure_interval']) {
   return interval ? `[${interval[0]}-${interval[1]}]` : ''
+}
+
+function previewCenters(lines: AnalysisSpectrum['lines'], measured: ManualAnalysisPoints, manual: ManualAnalysisPoints,
+  saved: AnalysisSnapshotSample['saved_line_positions']): PreviewTurnCenters[] {
+  const turns = new Map<number, PreviewTurnCenters>()
+  for (const line of lines) {
+    const point = manual[line.id] ?? measured[line.id]
+    if (point === undefined) continue
+    const turn = line.turn_index ?? 0
+    let group = turns.get(turn)
+    if (!group) {
+      // A preview replaces the edited turn, so retain untouched centers from the same frozen sample.
+      const positions = Object.fromEntries(Object.entries(saved ?? {}).filter(([, loc]) => loc.turn_index === turn)
+        .map(([id, loc]) => [id, loc.point_index]))
+      group = { turn_index: turn, positions }
+      turns.set(turn, group)
+    }
+    // The per-sample estimate uses one center per source line, even for interval-specific internal standards.
+    const id = line.source_line_id ?? line.id
+    group.positions[id] = manual[id] ?? manual[line.id] ?? measured[id] ?? point
+  }
+  return [...turns.values()]
 }
 
 function projectWavelengths(band: AnalysisSpectrum['bands'][number] | undefined,
@@ -402,7 +425,7 @@ export function AnalysisDesk(p: Props) {
     return lineBand && point >= 0 && point < lineBand.mean_points.length ? point : null
   }
   const shiftedReferencePeers = (line: AnalysisSpectrum['lines'][number], delta: number): ManualAnalysisPoints => {
-    if (!delta || line.line_type !== 'baseline' || run?.calculation_profile !== 'legacy_2_0_2') return {}
+    if (!delta || line.line_type !== 'baseline') return {}
     return Object.fromEntries(lines.flatMap(peer => {
       if (peer.id === line.id || (peer.turn_index ?? 0) !== (line.turn_index ?? 0)) return []
       const shifted = shiftedPoint(peer, delta)
@@ -471,8 +494,10 @@ export function AnalysisDesk(p: Props) {
           setCalibration(null)
           const baseline = line.line_type === 'baseline'
           setPreflight(baseline ? {} : { sample_position: sample, reference_source_key: referenceKey, reference_search_points: referenceSearchPoints })
-          setMeasuredPositions(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
-          setManualPositions(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
+          const peers = shiftedReferencePeers(line, Math.round(line.point) - Math.round(viewLinePosition(line)))
+          setMeasuredPositions(current => ({ ...Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)), ...peers }))
+          setManualPositions(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)
+            .map(([key, point]) => [key, peers[key] ?? point])))
           setRestoredLines(current => current.includes(id) ? current : [...current, id])
           chooseLine(line, line.point)
         } },
@@ -513,12 +538,17 @@ export function AnalysisDesk(p: Props) {
   const continuing = measuring && !running
   const startLabel = continuing ? '继续测量' : '开始测量'
   const snapshotSamples = run?.input_snapshot?.samples ?? []
+  const current = snapshotSamples[sample]
+  const centers = useMemo(() => data && !measuring && positionSample === sample && data.run_id === run?.id
+    && data.acquisition_sample_id === active?.acquisition_sample_id
+    ? previewCenters(data.lines, measuredPositions, manualPositions, typeof current === 'object' ? current.saved_line_positions : undefined)
+    : undefined, [data, measuring, positionSample, sample, run?.id, active?.acquisition_sample_id, measuredPositions, manualPositions, current])
   const captureCount = snapshotSamples.filter(item => typeof item === 'object' && item.saved_line_positions).length
   const reviewed = snapshotSamples[reviewSample]
   const saved = typeof reviewed === 'object' ? reviewed.saved_line_positions : undefined
   const measurementStatus = checkpoint && !p.canIntervene ? '测量已暂停，需要慢进人工干预权限'
     : needsCalibration && p.canExecute ? startBlock || (captureCount
-      ? `${captureCount} 条记录有摄谱保存点。当前记录采用本次校线点，其他记录优先采用各自保存点，可在「校线结果」逐条核对。`
+      ? `${captureCount} 条记录已保存寻峰中心。当前记录按本次校线中心寻峰，其他记录优先按各自保存的中心寻峰。`
       : '') : ''
   return <LegacyViewingDesk>
     <div ref={shortcuts} className="legacy-view-top analysis-desk-top" role="toolbar" aria-label="样品分析工具">
@@ -583,6 +613,7 @@ export function AnalysisDesk(p: Props) {
                 <td className="spectrum-concentration-toggle">{p.canReadConcentrations && concentrations.toggle(id, item.position + 1)}</td>
               </tr>
               {concentrations.detail(id, <CompletedSampleConcentrations key={`${id}:${refresh}:${p.revision}`} token={token} name={label}
+                centers={active?.acquisition_sample_id === id ? centers : undefined}
                 sample={{ id, task_id: taskIdFor(id), method_version_id: run.method_version_id }} />)}
             </Fragment>
           })}</tbody>
@@ -634,7 +665,7 @@ export function AnalysisDesk(p: Props) {
       </div>
       {calibration && <div className="table-scroll dialog-scroll-region" role="region" aria-label="校线结果列表" tabIndex={0}>
         <table><thead><tr><th>谱线</th>{observation.count > 0 && <th>区间</th>}
-          <th>理论 (nm)</th><th>原保存 (nm)</th><th>校线 (nm)</th><th>偏移（点）</th><th>寻峰</th><th>采用点位</th></tr></thead><tbody>
+          <th>理论 (nm)</th><th>原保存 (nm)</th><th>校线 (nm)</th><th>偏移（点）</th><th>寻峰</th><th>寻峰中心</th></tr></thead><tbody>
           {calibration.positions.filter(row => scope === 'all' || row.line_type === 'baseline').map(row => {
             const capture = saved?.[row.source_line_id ?? row.line_id]
             const capturePoint = capture?.ccd_index === row.ccd_index && capture.turn_index === (row.turn_index ?? 0)

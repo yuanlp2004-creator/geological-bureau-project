@@ -77,6 +77,7 @@ export async function checkSampleWorkbenchParity(page, checks, output) {
   assert.equal((await call(page, `${source}/tasks/${named.id}`)).status, 'draft')
   await selection.selectOption(`task:${named.id}`)
   await start.click()
+  await page.locator('.legacy-capture-desk:visible[data-status=completed]').waitFor()
   await desk.getByText('待测样号:', { exact: true }).waitFor()
   assert.equal(await selection.inputValue(), `queue:${mixed.items[1].id}`)
   assert.equal(await repeats.inputValue(), '2')
@@ -135,6 +136,8 @@ export async function checkSampleWorkbenchParity(page, checks, output) {
   })
   await b('刷新').click()
   const list = page.getByRole('region', { name: '样品摄谱任务列表' })
+  const queueRow = list.locator('tr[data-task-id]').filter({ hasText: '0/57' })
+  await queueRow.getByRole('button', { name: /^查看队列任务/ }).click()
   const firstRow = list.locator(`[data-task-id="${oldest.id}"]`)
   await b('下一页').waitFor()
   assert.equal(await firstRow.count(), 0)
@@ -153,5 +156,5 @@ export async function checkSampleWorkbenchParity(page, checks, output) {
   assert.equal(await combo.inputValue(), 'task:' + oldest.id)
   assert.equal(await combo.locator('option[value^="task:"]').count(), q.items.length)
   await b('结束').click()
-  checks.push('57 条草稿跨页查找，大小写不敏感，打开首条时恢复同批全部 57 个任务')
+  checks.push('主列表合并为 0/57，队列明细跨页查找草稿，大小写不敏感，打开首条时恢复同批全部 57 个任务')
 }

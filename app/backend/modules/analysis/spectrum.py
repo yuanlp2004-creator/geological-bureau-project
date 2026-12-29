@@ -158,7 +158,7 @@ def analysis_spectrum(
         if snapshot.get('capture_turn', {}).get('multiple'):
             raise AnalysisError('analysis_sample_turn_incomplete', '单角记录仅供观察，请选择完整样品摄谱记录')
         # Stored method wavelengths of legacy peers are relative to the reference.
-        # Apply its existing shift once, before exact capture points replace defaults.
+        # Apply its existing shift once, before absolute capture centers replace defaults.
         baseline = next((item for item in locations if item['line_type'] == 'baseline'), None)
         if reference and baseline and run['calculation_profile'] == 'legacy_2_0_2':
             reference_locator = locator
@@ -178,7 +178,10 @@ def analysis_spectrum(
         saved_positions = fixed.get('saved_line_positions', {})
         source_ids = {line['id']: line.get('source_line_id', line['id']) for line in lines}
         for line in locations:
-            saved = saved_positions.get(str(source_ids.get(line['id'], line['id'])))
+            source_id = source_ids.get(line['id'], line['id'])
+            if source_id != line['id']:
+                line['source_line_id'] = source_id
+            saved = saved_positions.get(str(source_id))
             if saved and saved['ccd_index'] == line['ccd_index'] and saved['turn_index'] == line.get('turn_index', 0):
                 line['point'] = saved['point_index']
         interval = observation_interval or (exposure_interval(selected_line, payload.get('conditions', {})) if selected_line else None)

@@ -60,6 +60,33 @@ class SampleQueueService:
         # 旧表按谱带展开时 0 次占一格，但预录采集跳过它，不能自动激发。
         return not item["spectrum_hash"] and item["repeats"] > 0
 
+    @staticmethod
+    def capture_rows(connection: sqlite3.Connection, queue_ids: set[int]) -> dict[int, dict[str, Any]]:
+        """Read effective sample numbers in queue order within the caller's snapshot."""
+        queues = {}
+        if queue_ids:
+            rows = connection.execute(
+                f"""SELECT q.id AS queue_id, q.name, i.id, i.repeats, i.spectrum_hash,
+                           COALESCE(NULLIF(i.post_name, ''), i.pre_name, '') AS sample_name
+                    FROM sample_queues q
+                    LEFT JOIN sample_queue_items i ON i.queue_id=q.id AND i.repeats>0
+                    WHERE q.id IN ({','.join('?' for _ in queue_ids)}) ORDER BY q.id, i.position""",
+                tuple(queue_ids))
+            for row in rows:
+                queue = queues.setdefault(row['queue_id'], {'name': row['name'], 'items': {}})
+                if row['id'] is not None:
+                    queue['items'][row['id']] = row
+        return queues
+
+    @staticmethod
+    def matching_queue_ids(connection: sqlite3.Connection, search: str) -> list[int]:
+        """A grouped search also finds a queue by its name or a not-yet-captured number."""
+        return [row[0] for row in connection.execute(
+            """SELECT id FROM sample_queues WHERE instr(lower(name), lower(?)) > 0
+               UNION SELECT queue_id FROM sample_queue_items WHERE repeats>0 AND
+                    instr(lower(COALESCE(NULLIF(post_name, ''),pre_name)), lower(?)) > 0""",
+            (search, search))]
+
     @classmethod
     def _status(cls, items, previous: str) -> str:
         acquired = any(item["spectrum_hash"] for item in items)

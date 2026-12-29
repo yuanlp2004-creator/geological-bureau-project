@@ -45,6 +45,7 @@ type PanelProps = {
   recordTasks?: readonly AcquisitionTask[]
   recordQueue?: SampleQueue
   hasQueuedSample?: boolean
+  sampleReady?: boolean
   onShowFormalTask: () => void
   onChooseTurnTask: (id: number) => void
   apply: (action: "start" | "preheat" | "pause" | "resume" | "stop", turnIndex?: number, singleTurn?: boolean) => Promise<void>
@@ -63,7 +64,7 @@ export function SampleAcquisitionMonitor({
   token, active = true, canExport, canReadSpectra, canReadAnalysis, canReadMethods, canWrite, onToast, finish, canFinish, inputToolbar, sampleInput,
   selected,
   canWriteSamples, sampleMode,
-  formalTask, onManageSamples, recordTasks = [], recordQueue, hasQueuedSample = false,
+  formalTask, onManageSamples, recordTasks = [], recordQueue, hasQueuedSample = false, sampleReady = false,
   onShowFormalTask,
   onChooseTurnTask,
   apply, intervene,
@@ -171,11 +172,15 @@ export function SampleAcquisitionMonitor({
   }, [previewKey])
   useEffect(() => { setSampleId(null) }, [selected?.id])
   useEffect(() => { if (acquiring) setSampleId(null) }, [acquiring])
-  const newestSampleId = completed.filter(sample => sample.task_id === formal?.id)
+  // A previously prepared draft has no bands of its own. Keep the last saved
+  // record in this session visible while the controls target the draft.
+  const showSessionResult = sampleReady && session && formal?.status === 'draft'
+  const newestSampleId = completed.filter(sample => showSessionResult || sample.task_id === formal?.id)
     .sort((a, b) => Date.parse(b.completed_at ?? b.created_at) - Date.parse(a.completed_at ?? a.created_at) || b.id - a.id)[0]?.id
   useEffect(() => {
-    if (!isPreheat && newestSampleId !== undefined && ['completed', 'between_repeats', 'stopped', 'failed'].includes(selected?.status ?? '')) setSampleId(newestSampleId)
-  }, [selected?.id, selected?.status, newestSampleId, isPreheat])
+    if (active && !isPreheat && newestSampleId !== undefined &&
+      (showSessionResult || ['completed', 'between_repeats', 'stopped', 'failed'].includes(selected?.status ?? ''))) setSampleId(newestSampleId)
+  }, [active, selected?.id, selected?.status, newestSampleId, isPreheat, showSessionResult])
   useEffect(() => {
     setBand(null); setError('')
     if (!observedSample) return
@@ -285,7 +290,7 @@ export function SampleAcquisitionMonitor({
     !summary || summary === notice || monitoring?.state.status !== 'alert')
   return (
     <SpectroscopyConsole className="acquisition-monitor" commandShortcuts={active} showSimulationTransport={simulationTransport}
-      inputToolbar={inputToolbar} sampleInput={sampleInput}
+      inputToolbar={inputToolbar} sampleInput={sampleInput} sampleReady={sampleReady}
       monitoring={showSaved ? notice && <div className="capture-monitoring" data-monitoring-state="alert"
         role="status" title={notice}>{briefCompensation(notice)}</div> : selected && monitoring &&
         <AcquisitionMonitoring key={selected.id} monitoring={monitoring} acquiring={acquiring} enabled={enabled} intervene={intervene} />}
@@ -321,6 +326,7 @@ export function SampleAcquisitionMonitor({
               selected?.turns?.multiple ? `${selected.turns.plan.length} 转角` : null,
               `${new Set(sample.bands.map(band => band.ccd_index)).size} CCD`].filter(Boolean).join(' · ') : undefined,
             concentrations: canShowConcentrations && <CompletedSampleConcentrations key={`${sample.id}:${captureLines.positionRevision}`}
+              centers={observedSample?.id === sample.id ? captureLines.previewCenters : undefined}
               token={token} sample={sample} name={name} inherited={observedSample?.id === sample.id && captureLines.inherited} /> }
         })}
         selected={measuring ? null : observedSample?.id ?? null} disabled={!canBrowseRecords} onChoose={id => {

@@ -89,6 +89,39 @@ async function checkStrip(capture, expected) {
   return [strip.height, curve.height]
 }
 
+async function checkSearchCenters(page, host, preview, capture) {
+  const select = host.getByRole('combobox', { name: capture ? '选择谱线' : '选择分析谱线', exact: true })
+  await select.selectOption('A-none')
+  await host.locator('[data-marker-key="A-none"]').first().waitFor({ state: 'attached' })
+  const estimate = async (key, center) => {
+    const pending = page.waitForResponse(response => response.url().endsWith('/completed-samples/1/concentrations')
+      && response.request().method() === (key === 'save' ? 'GET' : 'POST'), { timeout: 8000 })
+    if (key === 'save') await host.getByRole('button', { name: '保存位置', exact: true }).click()
+    else await select.press(key)
+    const response = await pending
+    assert.ok(response.ok(), await response.text())
+    if (key !== 'save') {
+      const { turns } = response.request().postDataJSON()
+      assert.equal(turns.length, 1)
+      assert.equal(turns[0].turn_index, 0)
+      const { positions } = turns[0]
+      assert.deepEqual([positions['reference-baseline'], positions.AL, positions.IS, positions['A-none']],
+        [502, 602, 702, center])
+    }
+    const copper = (await response.json()).rows.find(row => row.line_id === 'A-none')
+    assert.equal(copper.expected_point_index, center)
+    assert.equal(copper.point_index, 902)
+    assert.equal(copper.peak_found, true)
+    assert.equal(Math.round(copper.concentration), 79)
+    await preview.locator(`li[title*="寻峰中心 ${center + 1}"][title*="峰位 903"]`).waitFor({ timeout: 5000 })
+    assert.equal((await preview.innerText()).includes('临时校线'), key !== 'save')
+  }
+  await estimate('F5', 902)
+  await estimate('Control+ArrowLeft', 901)
+  if (capture) await estimate('save', 901)
+  await estimate('F6', 902)
+}
+
 export async function checkSampleFeedback(page, checks, output) {
   await page.setViewportSize({width: 1440, height: 920})
   await navigate(page, 'analysis-tests', '样品摄谱', '[data-testid="sample-acquisition-page"]')
@@ -117,6 +150,8 @@ export async function checkSampleFeedback(page, checks, output) {
   const compact = await checkStrip(capture, 58)
   assert.ok(await rail.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
   await page.screenshot({path:path.join(output, 'sample-compact.png'), scale:'css'})
+  await checkSearchCenters(page, capture, preview, true)
+  checks.push('摄谱 F5 同步定位线、内标线、分析线的中心。手调 Cu 至 902 后，保存前后均在 903 检出，F6 重新定位')
   await toggle.click()
   assert.equal(await preview.count(), 0)
   await page.setViewportSize({width:1240, height:760})
@@ -142,6 +177,8 @@ export async function checkSampleFeedback(page, checks, output) {
   await page.setViewportSize({width: 1060, height: 680})
   assert.ok(await samples.locator('.legacy-view-table-wrap').evaluate(node => node.scrollWidth <= node.clientWidth + 1))
   assert.ok(await first.evaluate(button => parseFloat(getComputedStyle(button, '::after').width) > 0 && button.clientWidth > 0))
+  await checkSearchCenters(page, analysis, samples.getByRole('region', { name: '已完成样品含量' }), false)
+  checks.push('分析临时移线和 F5、F6 使用当前中心刷新参考含量，未锁定单点')
   const requested = page.waitForResponse(response => response.url().endsWith('/concentrations'))
   await second.click()
   assert.equal((await (await requested).json()).sample_name, 'A2')

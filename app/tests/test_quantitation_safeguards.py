@@ -6,6 +6,7 @@ import pytest
 from backend.config import AppConfig
 from backend.db import Database, utc_now
 from backend.modules.analysis import AnalysisError, quantitation_error, repeat_statistics
+from backend.modules.reports import ReportError
 from backend.runtime import Runtime
 from tests.test_reference_correction import _next_run, _with_saved_points
 from tests.test_s16_analysis import _finish, _seed
@@ -15,6 +16,95 @@ from tests.test_spec_gap_closure import _sample_chain
 
 def _analysis(tmp_path, database):
     return Runtime(AppConfig(data_dir=tmp_path), database=database).analysis_service()
+
+
+def test_subthreshold_reading_needs_a_current_individual_review_before_report(tmp_path):
+    database, runtime, _, line_id, task_id, sample_id, run = _sample_chain(tmp_path, lower_peak=600)
+    service, reports = runtime.analysis_service(), runtime.reports_service()
+    run_id = run["id"]
+    row = service.completed_sample_concentrations(sample_id)["rows"][0]
+    assert row["peak_found"] is False and row["peak_fallback"] == "分析线峰值未达标"
+    assert row["concentration"] == pytest.approx(4.8)
+    qc = service.build_quality(run_id)["quality"]["latest_snapshot"]
+    member = qc["groups"][0]["members"][0]
+    assert not qc["publishable"] and not member["peak_confirmed"] and member["value"] == 480
+    report = {"analysis_run_ids": [run_id], "table_layout": "detail"}
+    with pytest.raises(ReportError) as blocked:
+        reports.create(report)
+    assert blocked.value.code == "report_peak_review_required"
+    with pytest.raises(AnalysisError):
+        service.fit_standard_curve(run_id, line_id, {"initial_only": True})
+    action = dict(acquisition_task_id=task_id, line_id=line_id, line_result_id=member["line_result_id"],
+                  reason="复核原谱，确认采用", action="accept", confirm_peak_fallback=True, qc_snapshot_id=qc["id"])
+    for bad, actor in [({}, None), ({"reason": "  "}, 1), ({"confirm_peak_fallback": False}, 1),
+                       ({"line_result_id": None}, 1), ({"qc_snapshot_id": None}, 1)]:
+        with pytest.raises(AnalysisError):
+            service.decide_quality(run_id, {**action, **bad}, actor)
+    fresh = service.build_quality(run_id)["quality"]["latest_snapshot"]
+    with pytest.raises(AnalysisError, match="测量已变化"):
+        service.decide_quality(run_id, action, 1)
+    action["qc_snapshot_id"] = fresh["id"]
+    accepted = service.decide_quality(run_id, action, 1)["quality"]["latest_snapshot"]
+    group = accepted["groups"][0]
+    assert accepted["publishable"] and group["members"][0]["peak_confirmed"]
+    assert group["members"][0]["invalid_peak"] and group["statistics"]["mean"] == 480
+    fitted = service.fit_standard_curve(run_id, line_id, {"initial_only": True})
+    fit = fitted["curves"]["lines"][0]["snapshots"][-1]
+    assert fit["diagnostics"]["sample_preview"][0]["peak_fallback"] == row["peak_fallback"]
+    assert fitted["curves"]["lines"][0]["reference_samples"][0]["peak_fallback"] == row["peak_fallback"]
+    service.publish_standard_curve(run_id, line_id, fit["id"], "核对曲线", 1)
+    measured = service.measurement_results(runtime.acquisition_service().measurement_snapshot(task_id))["rows"][0]
+    assert measured["peak_fallback"] == row["peak_fallback"]
+    assert measured["concentration"] == pytest.approx(row["concentration"])
+    service.merge_results(run_id, "合并参考值", 1)
+    draft = reports.create(report)
+    result = draft["model"]["rows"][0]
+    assert result["calculated_value"] == pytest.approx(row["concentration"])
+    assert result["qc_status"] == "峰值未达标（已人工确认）"
+    assert result["qc_status"] in reports.preview(draft["id"])
+    assert reports.confirm(draft["id"])["status"] == "confirmed"
+    draft = reports.create(report)
+    for change in ("exclude", "restore"):
+        updated = service.decide_quality(run_id, {**action, "action": change, "confirm_peak_fallback": False}, 1)
+    restored = updated["quality"]["latest_snapshot"]
+    assert not restored["publishable"] and not restored["groups"][0]["members"][0]["peak_confirmed"]
+    with pytest.raises(ReportError):
+        reports.confirm(draft["id"])
+    with pytest.raises(ReportError) as blocked:
+        reports.create(report)
+    assert blocked.value.code == "report_peak_review_required"
+
+
+def test_review_is_per_repeat_and_does_not_waive_repeatability(tmp_path):
+    from backend.auth import AuthService
+
+    db = Database(tmp_path / "repeat-review.sqlite3")
+    _, ids = _seed(db, copper_only=True, complete_conditions=True, sample_names=("R1", "R2", "R3"),
+                   copper_peak=(70, 90, 800))
+    AuthService(db).bootstrap("reviewer", "correct-horse")
+    service = _analysis(tmp_path, db)
+    run = _finish(service, service.create_run({"acquisition_sample_ids": ids,
+                  "sample_numbering": [{"name": "N1", "repeats": 3}]}))
+    qc = service.build_quality(run["id"])["quality"]["latest_snapshot"]
+    group, = qc["groups"]
+    assert group["statistics"]["mean"] == 790
+    scope = {key: group[key] for key in ("acquisition_task_id", "sample_group_position", "line_id")}
+    accept = dict(scope, action="accept", reason="逐次核对")
+    for index in (0, 1):
+        result = service.decide_quality(run["id"], dict(accept, line_result_id=group["members"][index]["line_result_id"],
+                                        confirm_peak_fallback=True, qc_snapshot_id=qc["id"]), 1)
+        qc = result["quality"]["latest_snapshot"]
+        group, = qc["groups"]
+        assert group["statistics"]["effective_count"] == index + 2
+        assert not qc["publishable"] and not group["warning_accepted"]
+        if index == 0:
+            assert not group["members"][1]["peak_confirmed"]
+            with pytest.raises(AnalysisError, match="峰值未达标"):
+                service.decide_quality(run["id"], accept, 1)
+    assert group["statistics"]["mean"] == pytest.approx((60 + 80 + 790) / 3)
+    assert any(w["code"] == "analysis_qc_id_exceeded" for w in group["warnings"])
+    accepted = service.decide_quality(run["id"], dict(accept, qc_snapshot_id=qc["id"]), 1)
+    assert accepted["quality"]["latest_snapshot"]["publishable"]
 
 
 def test_f6_position_save_invalidates_only_changed_signals_and_restore_recovers_original(tmp_path):
@@ -63,6 +153,7 @@ def test_missing_peak_keeps_observation_but_cannot_be_accepted(tmp_path, profile
 
     # 模拟升级前已经保存的快照。读取时修正当前准入，旧快照及其原始标记不得回写。
     group["members"][0].pop("invalid_peak")
+    group["members"][0]["peak_confirmed"] = True  # 快照字段不能代替对应人员的逐条决定。
     group.update(warnings=[], statistics=repeat_statistics([height - 10]))
     old = json.dumps(qc["groups"])
     with database.write() as db:

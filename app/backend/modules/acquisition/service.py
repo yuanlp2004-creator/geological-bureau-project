@@ -775,16 +775,17 @@ class AcquisitionService:
             if continue_turn and not adapter.stop_requested and not self._sequence.cancelled(task_id):
                 self._continue_serial_turn(task_id, adapter, actor_user_id)
         result = self.repository._task_dict(task_id, include_points=True)
-        if next_state == 'completed':
-            self._save_work_files(result, actor_user_id)
+        if next_state in {'between_repeats', 'completed'}:
+            self._save_work_file(result, sample['id'], actor_user_id)
         return result
 
-    def _save_work_files(self, task, actor):
-        # Only the final repeat commits the entire task and its queue binding.
-        if self._on_work_file is None or task['status'] != 'completed' or task['sample_kind'] == 'preheat':
+    def _save_work_file(self, task, sample_id, actor):
+        # Each complete repeat is committed independently of the final queue binding.
+        if self._on_work_file is None or task['sample_kind'] == 'preheat':
             return
         if task['task_kind'] == 'evaporation':
-            if task['sample_kind'] == 'evaporation' and any(s['finalized'] and not s['discarded'] for s in task['samples']):
+            if (task['status'] == 'completed' and task['sample_kind'] == 'evaporation'
+                    and any(s['finalized'] and not s['discarded'] for s in task['samples'])):
                 try:
                     self._on_work_file('evaporation', task['id'], actor, task['name'])
                 except Exception:
@@ -793,13 +794,13 @@ class AcquisitionService:
         if (task['task_kind'] != 'sample' or not task['method_version_id']
                 or (task.get('capture_turn') or {}).get('multiple')):
             return
-        for sample in task['samples']:
-            if sample['finalized'] and not sample['discarded'] and sample['sample_kind'] != 'preheat':
-                try:
-                    self._on_work_file('sample', sample['id'], actor, sample['sample_name'])
-                except Exception:
-                    # A failed export cannot roll back or retry a completed excitation.
-                    logging.getLogger(__name__).exception('样品 %s 已入库，保存工作文件失败', sample['id'])
+        sample = next((s for s in task['samples'] if s['id'] == sample_id), None)
+        if sample and sample['finalized'] and not sample['discarded'] and sample['sample_kind'] != 'preheat':
+            try:
+                self._on_work_file('sample', sample_id, actor, sample['sample_name'])
+            except Exception:
+                # A failed export cannot roll back or retry a completed excitation.
+                logging.getLogger(__name__).exception('样品 %s 已入库，保存工作文件失败', sample_id)
 
     @staticmethod
     def _read_serial_frame(adapter: SerialAcqAdapter, request: _FrameRequest) -> DeviceEvent | None:
@@ -1003,8 +1004,8 @@ class AcquisitionService:
         elif status != 'paused':
             self._close_adapter(task_id)
         result = self.repository._task_dict(task_id)
-        if status == 'completed':
-            self._save_work_files(result, actor)
+        if status in {'between_repeats', 'completed'}:
+            self._save_work_file(result, sample['id'], actor)
         return result
 
     def stop(self, task_id: int, actor_user_id: int | None = None) -> dict[str, Any]:
@@ -1074,9 +1075,11 @@ class AcquisitionService:
 
     def list_tasks(self, limit: int = 50, *, task_kind: str | None = None,
                    include_discarded: bool = True, offset: int = 0, search: str | None = None,
-                   sample_session_id: str | None = None) -> list[dict[str, Any]]:
+                   sample_session_id: str | None = None, queue_id: int | None = None,
+                   group_by_queue: bool = False) -> list[dict[str, Any]]:
         tasks = self.repository.list_tasks(limit, task_kind=task_kind, include_discarded=include_discarded,
-                                           offset=offset, search=search, sample_session_id=sample_session_id)
+                                           offset=offset, search=search, sample_session_id=sample_session_id,
+                                           queue_id=queue_id, group_by_queue=group_by_queue)
         for task in tasks:
             if (current := self._sequence.current(task['id'])) is not None:
                 task['active_capture_id'] = current
@@ -1387,7 +1390,7 @@ class AcquisitionService:
                     for band in bands}
 
     def get_task(self, task_id: int, *, include_points: bool = False) -> dict[str, Any]:
-        task = self.repository._task_dict(task_id, include_points=include_points)
+        task = self.repository.get_task(task_id, include_points=include_points)
         current = self._sequence.current(task_id)
         if current is not None:
             task['active_capture_id'] = current

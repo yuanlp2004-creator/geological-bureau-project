@@ -1,14 +1,17 @@
 """Native files through the runtime, HTTP permissions and actual on-disk directories."""
 import json
+from io import BytesIO
 from pathlib import Path
 from shutil import copyfile
 from zipfile import ZipFile
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from backend.config import AppConfig
 from backend.main import create_app
+from backend.modules.acquisition import write_sample
 from backend.runtime import Runtime
 from tests.seed_analysis_units import seed
 from tests.test_data_location import ADMIN, login
@@ -34,39 +37,130 @@ def test_capture_commits_samples_before_publishing_and_opens_the_same_ids(tmp_pa
         assert client.get(DIRECTORY).json()["directory"] == str(folder)
         acquisition = runtime.acquisition_service()
         task = acquisition.create_task({"method_id": method, "sample_name": "A2", "repeat_count": 2})
-        assert finish_repeat(acquisition, task["id"])["status"] == "between_repeats"
-        assert not list(folder.iterdir())
+        first = finish_repeat(acquisition, task["id"])
+        assert first["status"] == "between_repeats"
+        [path] = folder.iterdir()
+        assert path.suffix == suffix and "A2" in path.name
+        assert client.post(OPEN, json={"purpose": "spectra", "path": str(path)}).json()["sample_ids"] == [
+            first["samples"][0]["id"]]
         done = finish_repeat(acquisition, task["id"])
-        paths = sorted(folder.iterdir())
-        assert len(paths) == 2 and all(p.suffix == suffix and "A2" in p.name for p in paths)
-        with ZipFile(paths[0]) as archive:
+        assert list(folder.iterdir()) == [path]
+        ids = [s["id"] for s in done["samples"]]
+        with ZipFile(path) as archive:
             manifest = json.loads(archive.read("manifest.json"))
-            assert manifest["format"] == "GeoSpectrum.gsamp" and manifest["version"] == 1
-            assert manifest["capture"]["storage_mode"] == ("full_interval" if multiple else "averaged")
-        ids = [client.post(OPEN, json={"purpose": "analysis", "path": str(p)}).json()["sample_ids"][0]
-               for p in paths]
-        assert ids == [s["id"] for s in done["samples"]]
-        purposes = ["spectra", "full-time"] if multiple else ["spectra"]
+            assert manifest["format"] == "GeoSpectrum.gsamp" and manifest["version"] == 2
+            assert [r["capture"]["id"] for r in manifest["records"]] == ids
+            assert {r["capture"]["storage_mode"] for r in manifest["records"]} == {
+                "full_interval" if multiple else "averaged"}
+        purposes = ["spectra", "analysis"] + (["full-time"] if multiple else [])
         for purpose in purposes:
-            opened = client.post(OPEN, json={"purpose": purpose, "path": str(paths[0])})
+            opened = client.post(OPEN, json={"purpose": purpose, "path": str(path)})
             assert opened.is_success, opened.text
-            assert opened.json()["sample_ids"] == ids[:1] and opened.json()["task_id"] == task["id"]
-        alias = copyfile(paths[0], tmp_path / "previous.gsamp")
-        assert client.post(OPEN, json={"purpose": "analysis", "path": str(alias)}).json()["sample_ids"] == ids[:1]
+            assert opened.json()["sample_ids"] == ids and opened.json()["task_id"] == task["id"]
+        alias = copyfile(path, tmp_path / "previous.gsamp")
+        assert client.post(OPEN, json={"purpose": "analysis", "path": str(alias)}).json()["sample_ids"] == ids
         if not multiple:
             rejected = client.post(OPEN, json={"purpose": "full-time", "path": str(alias)})
             assert rejected.status_code == 422 and rejected.json()["detail"]["code"] == "sample_work_file_full_time"
-        wrong = copyfile(paths[0], tmp_path / ("wrong.cdt" if multiple else "wrong.cmt"))
+        wrong = copyfile(path, tmp_path / ("wrong.cdt" if multiple else "wrong.cmt"))
         mismatch = client.post(OPEN, json={"purpose": "analysis", "path": str(wrong)})
         assert mismatch.status_code == 422 and mismatch.json()["detail"]["code"] == "sample_work_file_mode"
         damaged = tmp_path / ("damaged" + suffix)
-        damaged.write_bytes(paths[0].read_bytes()[:-1])
+        damaged.write_bytes(path.read_bytes()[:-1])
         assert client.post(OPEN, json={"purpose": "analysis", "path": str(damaged)}).status_code == 422
-        legacy = client.post(LEGACY, json={"purpose": "batch-spectra", "path": str(paths[0])})
+        legacy = client.post(LEGACY, json={"purpose": "batch-spectra", "path": str(path)})
         assert legacy.status_code == 422 and legacy.json()["detail"]["code"] == "spectrum_work_file"
         scan = client.get("/api/v1/spectrum-migration/sources", params={"root": str(folder)})
         assert scan.json()["candidates"] == []
         assert client.post("/api/v1/analyses/runs", json={"acquisition_sample_ids": ids}).status_code == 201
+
+
+def test_five_queue_tasks_append_one_cmt_and_export_as_one_batch(tmp_path):
+    database, method = seed_capture(tmp_path, multiple=False)
+    with database.write() as db:
+        db.execute("""INSERT INTO method_versions(method_id,version,state,payload_json,validation_errors_json,created_at)
+            SELECT method_id,3,'published',json_set(payload_json,
+                '$.conditions.angle_exposures[0].storage_mode','full_interval'),'[]',created_at
+            FROM method_versions WHERE method_id=? AND version=2""", (method,))
+        db.execute("UPDATE methods SET current_version=3 WHERE id=?", (method,))
+    runtime = Runtime(AppConfig(data_dir=tmp_path), database=database)
+    with TestClient(create_app(runtime=runtime)) as client:
+        assert client.post("/api/v1/auth/bootstrap", json=ADMIN).is_success
+        login(client)
+        service = runtime.acquisition_service()
+        names = [f"A{i:03}" for i in range(1, 6)]
+        queue = service.sample_queues.create("Queue", [{"pre_name": n, "repeats": 1} for n in names], None)
+        folder = runtime.work_files.default
+        folder.mkdir(exist_ok=True)
+        conflict = folder / "20261229测试.cmt"
+        original = b"\x00\x01\x00\x00Standard Jet DB\x00"
+        conflict.write_bytes(original)
+        task_ids, ids = [], []
+        for item in queue["items"]:
+            selection = dict(queue_id=queue["id"], queue_item_id=item["id"], sample_name=item["pre_name"], repeat_count=1)
+            if not task_ids:
+                draft = service.create_task(dict(method_id=method, name="20261229测试", **selection),
+                                            check_session_number=True)
+            else:
+                draft = service.prepare_queued_sample(task_ids[-1], selection, None)
+            done = finish_repeat(service, draft["id"])
+            assert done["status"] == "completed"
+            task_ids.append(done["id"])
+            ids.append(done["samples"][0]["id"])
+            [path] = set(folder.iterdir()) - {conflict}
+            assert path.name == "20261229测试 (2).cmt" and conflict.read_bytes() == original
+            response = client.post(OPEN, json={"purpose": "full-time", "path": str(path)})
+            assert response.is_success, response.text
+            opened = response.json()
+            assert opened["sample_ids"] == ids and opened["task_ids"] == task_ids
+        group = opened["full_time_source_id"]
+        assert group == opened["file_group"] and group.startswith("session:")
+        records = client.get("/api/v1/spectra/records", params={"group": group}).json()
+        assert [(r["sample_name"], r["sample_no"]) for r in records] == list(zip(names, range(1, 6)))
+        selected = client.post("/api/v1/postprocessing/output-sources/full-time/select", json={"source_id": group})
+        assert selected.json()["sources"][0]["record_count"] == len(ids)
+        result = client.post("/api/v1/postprocessing/full-time/export",
+                             json={"source_id": group, "start_frame": 1, "end_frame": 2})
+        assert result.is_success, result.text
+        book = load_workbook(BytesIO(result.content), read_only=True)
+        assert list(book["批次信息"].values)[-5:] == list(zip(range(1, 6), names, task_ids, ids))
+        book.close()
+        opened = client.post(OPEN, json={"purpose": "analysis", "path": str(path)}).json()
+        assert opened["sample_ids"] == ids
+        assert client.post("/api/v1/analyses/runs", json={"acquisition_sample_ids": ids}).status_code == 201
+
+
+def test_upgrade_v1_and_retry_interrupted_replace_without_duplicate(tmp_path, monkeypatch):
+    database, method = seed_capture(tmp_path)
+    config = AppConfig(data_dir=tmp_path)
+    runtime = Runtime(config, database=database)
+    service = runtime.acquisition_service()
+    draft = service.create_task(dict(method_id=method, name="续测", sample_name="A001", repeat_count=2),
+                                check_session_number=True)
+    first = finish_repeat(service, draft["id"])
+    [path] = runtime.work_files.default.iterdir()
+    # Model a previous release's audited single-record work file.
+    with database.write() as db:
+        db.execute("DELETE FROM app_settings WHERE key GLOB 'work_files.batch.*'")
+    write_sample(database, first["samples"][0]["id"], path)
+    previous = path.read_bytes()
+    with monkeypatch.context() as patch:
+        def locked(source, target):
+            assert target == path
+            raise PermissionError("busy")
+        patch.setattr(Path, "replace", locked)
+        done = finish_repeat(service, draft["id"])
+    assert done["status"] == "completed" and runtime.work_files.status()["failed_count"] == 1
+    assert path.read_bytes() == previous and list(path.parent.iterdir()) == [path]
+    restarted = Runtime(config, database=database).work_files
+    assert restarted.retry(None)["failed_count"] == 0
+    ids = [row["id"] for row in done["samples"]]
+    restarted.save("sample", ids[-1], None)
+    assert list(path.parent.iterdir()) == [path] and not restarted.status()["last_error"]
+    assert restarted.open(str(path), "analysis", None, {"analysis.execute"})["sample_ids"] == ids
+    path.write_bytes(b"unrelated file")
+    restarted.save("sample", ids[-1], None)
+    assert path.read_bytes() == b"unrelated file" and restarted.status()["failed_count"] == 1
 
 
 def test_retry_excludes_only_discarded_capture_and_keeps_the_other_file(tmp_path):

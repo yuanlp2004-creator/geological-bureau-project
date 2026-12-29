@@ -57,6 +57,8 @@ export async function readSpectrumCatalog(
   }
   const visible = viewing === 'evaporation'
     ? records.filter(item => item.format === 'edt' || item.task_kind === 'evaporation') : records
-  visible.sort(compareRecords)
+  // Session pages already follow the saved list order. The repeat index
+  // starts at zero again for each sample in the queue.
+  if (!chosen?.key.startsWith('session:')) visible.sort(compareRecords)
   return { files, records: visible, requestedId, angle, group: chosen?.key ?? '', missing: !!explicit && !chosen }
 }

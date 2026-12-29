@@ -41,7 +41,7 @@ def inherit_positions(db, task, sample_id):
 
 
 def saved_line_positions(db, sample_id):
-    """Return the exact CCD coordinates of the sample's explicitly saved lines."""
+    """Return absolute CCD search centers saved for or inherited by this sample."""
     return {line_id: {**location, 'turn_index': row['turn_index']}
             for row in db.execute('SELECT turn_index, positions_json FROM acquisition_saved_line_positions WHERE sample_id=?',
                                   (sample_id,))

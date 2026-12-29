@@ -65,8 +65,8 @@ export function useOutputSources(token: string, tab: Tab, active: boolean) {
 type Catalog = ReturnType<typeof useOutputSources>
 type CommonProps = { catalog: Catalog; disabled: boolean; onChoose?: (source: OutputSource) => void }
 
-export function OutputFileActions({ catalog, disabled, target, onChoose, onRefresh, canReadAnalysis = true }: CommonProps & {
-  target?: HTMLElement | null; onRefresh?: () => void; canReadAnalysis?: boolean
+export function OutputFileActions({ catalog, disabled, target, onChoose, onRefresh, onToast, canReadAnalysis = true }: CommonProps & {
+  target?: HTMLElement | null; onRefresh?: () => void; onToast?: (message: string) => void; canReadAnalysis?: boolean
 }) {
   const { tab, active, token, load, setOpening, busy } = catalog
   const refresh = async (opened?: LegacyOpened) => {
@@ -77,10 +77,11 @@ export function OutputFileActions({ catalog, disabled, target, onChoose, onRefre
     <OpenLegacyFile token={token} purpose={tab} disabled={disabled || busy}
       onSample={tab !== 'full-time' ? undefined : async sample => {
         if (!sample.task_id) throw new Error('未找到样品文件对应的全时批次')
-        const id = `task:${sample.task_id}`
+        const id = sample.full_time_source_id ?? `task:${sample.task_id}`
         const first = await load(id)
         if (!first || first.kind !== 'sample' || first.id !== id) throw new Error('未找到样品文件对应的全时批次')
         onChoose?.(first)
+        if (sample.warning) onToast?.(sample.warning)
       }}
       onBusyChange={setOpening} onOpened={refresh} onOutput={tab === 'full-time' || !canReadAnalysis ? undefined : async result => {
         const first = await load(result.source_id)
@@ -97,6 +98,7 @@ function describe(item: OutputSource) {
     return `${item.name || '分析 ' + item.id}（分析批次，${item.record_count} 条） · ${item.method_name} v${item.method_version}`
   }
   if (item.kind === 'sample') {
+    if (item.id.startsWith('session:')) return `${item.name}（样品摄谱，整批 ${item.record_count} 条）`
     if (item.id.startsWith('prepared:')) return `${item.name}（预备摄谱，整批 ${item.record_count} 条）`
     const position = item.replaced ? '已替换的历史记录，' : item.collection_position ? `预备摄谱第 ${item.collection_position} 条，` : ''
     return `${item.name}（${position}样品摄谱 #${item.id.slice(5)}，${item.record_count} 条）`

@@ -636,9 +636,13 @@ def test_s16_multi_sample_profiles_internal_standards_and_replay(tmp_path: Path)
     assert replay["result_sha256"] == modern["result_sha256"]
 
 
-def test_invalid_internal_peak_cannot_be_accepted_as_quantitative_signal(tmp_path):
+@pytest.mark.parametrize("height", [10, 70, 65535])
+def test_internal_peak_only_allows_individual_review_with_usable_divisor(tmp_path, height):
+    from backend.auth import AuthService
+
     database = Database(tmp_path / "invalid-internal.sqlite3")
-    version_id, samples = _seed(database, internal_peak=70.0)
+    version_id, samples = _seed(database, internal_peak=height)
+    AuthService(database).bootstrap("peak-reviewer", "correct-horse")
     service = Runtime(AppConfig(data_dir=tmp_path), database=database).analysis_service()
     run = _finish(service, service.create_run({
         "name": "内标未达到阈值", "acquisition_sample_ids": samples[:1],
@@ -652,13 +656,29 @@ def test_invalid_internal_peak_cannot_be_accepted_as_quantitative_signal(tmp_pat
     invalid = groups["A-gaussian"]
     assert invalid["members"][0]["invalid_internal_standard"]
     assert invalid["statistics"]["mean"] is None
-    assert invalid["warnings"][0]["code"] == "analysis_qc_internal_standard_invalid"
+    expected = "analysis_qc_peak_review" if height == 70 else "analysis_qc_internal_standard_invalid"
+    assert invalid["warnings"][0]["code"] == expected
     with pytest.raises(AnalysisError) as blocked:
         service.decide_quality(run["id"], {
             "acquisition_task_id": invalid["acquisition_task_id"], "line_id": "A-gaussian",
             "action": "accept", "reason": "不能接受无效分母",
         })
     assert blocked.value.code == "analysis_qc_internal_standard_invalid"
+    member = invalid["members"][0]
+    review = {"acquisition_task_id": invalid["acquisition_task_id"], "line_id": "A-gaussian",
+              "action": "accept", "reason": "核对内标", "confirm_peak_fallback": True,
+              "line_result_id": member["line_result_id"], "qc_snapshot_id": qc["id"]}
+    if height == 70:
+        assert "内标 Fe" in member["peak_fallback"]
+        accepted = service.decide_quality(run["id"], review, 1)["quality"]["latest_snapshot"]
+        assert accepted["publishable"]
+        ni = next(g for g in accepted["groups"] if g["line_id"] == "A-gaussian")
+        assert ni["statistics"]["mean"] == member["value"] and ni["members"][0]["peak_confirmed"]
+    else:
+        assert not member.get("peak_fallback")
+        with pytest.raises(AnalysisError) as failure:
+            service.decide_quality(run["id"], review, 1)
+        assert failure.value.code == "analysis_peak_review_invalid"
 
 
 def test_s16_rechecks_stale_candidates_and_keeps_validation_order(tmp_path: Path) -> None:

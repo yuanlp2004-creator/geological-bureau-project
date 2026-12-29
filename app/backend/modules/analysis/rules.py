@@ -43,7 +43,7 @@ def internal_standard_diagnostic(line: dict, lines: list[dict], reason: str) -> 
 
 
 def _measurement_flags(intermediates: dict[str, Any]) -> dict[str, bool]:
-    """缺峰时的兼容读数只供观察。早期无寻峰记录的结果不据此推断失败。"""
+    """原始异常保持不变。仅在质控层核对单条参考值的人工确认。"""
     flags = {}
     if measurement_saturated(intermediates):
         flags["saturated"] = True
@@ -68,21 +68,39 @@ def quantitation_error(intermediates: dict[str, Any], *, recorded_only: bool = F
 
 def _measurement_warnings(members: list[dict]) -> list[dict]:
     warnings = []
+    pending = [m for m in members if m["included"] and m.get("peak_fallback")
+               and not m.get("peak_confirmed") and not m.get("saturated")]
+    if pending:
+        repeats = "、".join(str(m["repeat_index"] + 1) for m in pending)
+        reasons = "；".join(dict.fromkeys(m["peak_fallback"] for m in pending))
+        warnings.append({"code": "analysis_qc_peak_review",
+                         "message": f"第 {repeats} 次{reasons}，确认后可用于正式报告。"})
     for flag, (code, message) in _INVALID_MEASUREMENTS.items():
-        invalid = [str(m["repeat_index"] + 1) for m in members if m["included"] and m.get(flag)]
+        invalid = [str(m["repeat_index"] + 1) for m in members if m["included"] and m.get(flag)
+                   and (flag == "saturated" or not m.get("peak_fallback"))]
         if invalid:
             if flag == "invalid_internal_standard":
-                reasons = dict.fromkeys(m["internal_error"] for m in members if m["included"] and m.get("internal_error"))
+                reasons = dict.fromkeys(m["internal_error"] for m in members
+                                        if m["included"] and m.get("internal_error") and not m.get("peak_fallback"))
                 message = "；".join(reasons) or message
             action = "请剔除无效重复或重新测量" if any(
-                m["included"] and not any(m.get(key) for key in _INVALID_MEASUREMENTS) for m in members
+                m["included"] and (m.get("peak_confirmed") or not any(m.get(key) for key in _INVALID_MEASUREMENTS))
+                for m in members
             ) else "本组无有效重复，请重新测量"
             warnings.append({"code": code, "message": f"第 {'、'.join(invalid)} 次重复未计入均值。{message}。{action}"})
     return warnings
 
 
+def reviewed_peak_notes(group: dict) -> dict[str, str]:
+    """Carry only the included, individually confirmed readings into displayed results."""
+    reasons = dict.fromkeys(m["peak_fallback"] for m in group.get("members", ())
+                            if m["included"] and m.get("peak_confirmed"))
+    return {"peak_fallback": "；".join(reasons)} if reasons else {}
+
+
 def blocking_measurement_warning(group: dict[str, Any]) -> dict[str, Any] | None:
-    return next((w for w in group["warnings"] if w["code"] in _BLOCKING_QC_CODES), None)
+    return next((w for w in group["warnings"] if w["code"] in _BLOCKING_QC_CODES
+                 or w["code"] == "analysis_qc_peak_review"), None)
 
 
 def _qc_group_publishable(group: dict[str, Any]) -> bool:

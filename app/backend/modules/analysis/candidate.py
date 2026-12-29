@@ -3,12 +3,13 @@ import json
 import math
 from typing import Any
 from .errors import AnalysisError
-from .rules import ADC_LIMIT, INTERNAL_SATURATION, measurement_saturated
+from .rules import ADC_LIMIT, INTERNAL_SATURATION, internal_standard_diagnostic, measurement_saturated
 from .algorithms import _float32, _legacy_floor, legacy_gaussian, _bounded_range, _search_peak, meets_peak_threshold, MIN_SIGNAL
 
 
-def validate_internal_standard(line: dict, internal: dict | None, profile: str) -> None:
-    """Reject an invalid divisor before using the result for quantitation.
+def validate_internal_standard(line: dict, internal: dict | None, profile: str, *,
+                               allow_peak_fallback: bool = False) -> bool:
+    """Reject invalid divisors. Return True only for a usable subthreshold reading.
 
     Candidate arithmetic floors weak signals for compatibility. The floor is
     not evidence of a valid internal standard. For background mode the caller
@@ -16,7 +17,7 @@ def validate_internal_standard(line: dict, internal: dict | None, profile: str) 
     """
     mode = line.get("internal_standard_mode")
     if mode not in {"line", "background"}:
-        return
+        return False
 
     def usable(value):
         return value is not None and math.isfinite(value) and value > MIN_SIGNAL
@@ -24,7 +25,7 @@ def validate_internal_standard(line: dict, internal: dict | None, profile: str) 
     if mode == "background":
         if not internal or not usable(internal.get("background")):
             raise AnalysisError("analysis_internal_standard_missing", "背景内标强度不足，无法计算浓度")
-        return
+        return False
     if not internal:
         raise AnalysisError("analysis_internal_standard_missing", "普通内标线尚未产生有效结果")
     details = internal.get("intermediates") or json.loads(internal.get("intermediates_json") or "{}")
@@ -33,7 +34,9 @@ def validate_internal_standard(line: dict, internal: dict | None, profile: str) 
     accepted = (internal.get('intervention_id') and internal.get('intervention_action') == 'accept'
                 and details.get('position_source') == 'manual_review')
     search = details.get("search", {})
-    if search.get("selected_valid") is False or (not accepted and not search.get("found")):
+    weak = not accepted and not search.get("found")
+    if search.get("selected_valid") is False or (weak and not (
+            allow_peak_fallback and search.get("found") is False and "selected_valid" not in search)):
         raise AnalysisError("analysis_frame_internal_peak_missing", "内标线未找到满足方法阈值的峰")
     if internal.get("calculation_error"):
         raise AnalysisError("analysis_internal_standard_missing", "内标线计算失败，无法计算浓度")
@@ -45,7 +48,22 @@ def validate_internal_standard(line: dict, internal: dict | None, profile: str) 
     elif line.get("peak_mode") == "gaussian":
         denominator = internal.get("quantitative_signal")
     if not usable(internal.get("net_signal")) or not usable(denominator):
+        if weak:
+            raise AnalysisError("analysis_frame_internal_peak_missing", "内标峰未达标且净强度不足，无法计算浓度")
         raise AnalysisError("analysis_internal_standard_missing", "内标净强度不足，无法计算浓度")
+    return weak
+
+
+def peak_fallback_reason(line, lines, candidate, weak_internal):
+    """Keep the detector decision intact. Only automatic fallback readings can be reviewed."""
+    details = candidate["intermediates"]
+    search = details["search"]
+    if measurement_saturated(details) or ("selected_valid" in search and not search["found"]):
+        return None
+    reasons = [] if search["found"] else ["分析线峰值未达标"]
+    if weak_internal:
+        reasons.append(internal_standard_diagnostic(line, lines, "峰值未达标"))
+    return "；".join(reasons) or None
 
 
 def calculate_candidate(
@@ -61,15 +79,20 @@ def calculate_candidate(
     calculation_profile: str,
     forced_position: int | None,
     *,
-    fixed_position: int | None = None,
+    search_center: int | None = None,
 ) -> dict[str, Any]:
     """Calculate one candidate from validated input values and prior line results."""
     count = len(values)
     reference = next((item for item in lines if item.get("line_type") == "baseline"), None)
-    correction = offsets.get(str(reference.get("id")), 0) if reference and fixed_position is None else 0
+    # Saved coordinates already include the method's static correction. Only the
+    # residuals measured on this turn move the search window (TAnaThread.AnaLine).
+    correction = offsets.get(str(reference.get("id")), 0) if reference else 0
     alignment_id = line.get("alignment_line_id")
-    alignment = offsets.get(str(alignment_id), 0) if fixed_position is None else 0
-    source_position = expected_float if fixed_position is None else fixed_position
+    alignment = offsets.get(str(alignment_id), 0)
+    if search_center is not None and not 0 <= search_center < count:
+        raise AnalysisError("analysis_adjustment_outside_ccd", "寻峰中心超出 CCD 范围",
+                            details={"position": search_center, "point_count": count})
+    source_position = expected_float if search_center is None else search_center
     center = int(round(source_position))
     if calculation_profile == "legacy_2_0_2":
         if not 0 <= center + correction < count:
@@ -79,6 +102,9 @@ def calculate_candidate(
     correction += alignment
     expected = center + correction
     checked = line.get("line_type") not in {"baseline", "positioning"}
+    # SpecDirect reruns LocateRef even for a calibrated band. Unlike positioning
+    # and quantitative lines, the reference can peak on a boundary or plateau.
+    locate_reference = line.get("line_type") == "baseline" and calculation_profile == "legacy_2_0_2"
     lower_peak = float(line.get("lower_peak", 300))
     minimum_ratio = float(line.get("minimum_peak_ratio", 1.5))
     search = _search_peak(
@@ -88,11 +114,14 @@ def calculate_candidate(
         checked=checked,
         lower_peak=lower_peak,
         minimum_ratio=minimum_ratio,
+        maximum=locate_reference,
     )
+    if locate_reference and search["peak"] <= 0:
+        point = max(search["window_start"], min(search["window_end"], expected))
+        search.update(position=point, peak=float(values[point]), found=False)
     # Include both boundaries and plateaus, even if a different point wins the peak search.
     saturated = any(v >= ADC_LIMIT for v in values[search["window_start"]:search["window_end"] + 1])
-    peak_position = int(forced_position if forced_position is not None
-                        else fixed_position if fixed_position is not None else search["position"])
+    peak_position = int(forced_position if forced_position is not None else search["position"])
     if not 0 <= peak_position < count:
         raise AnalysisError(
             "analysis_adjustment_outside_ccd",
@@ -108,7 +137,7 @@ def calculate_candidate(
                 details={"position": peak_position, "window_start": allowed_left, "window_end": allowed_right},
             )
     peak_height = float(values[peak_position])
-    if checked and (forced_position is not None or fixed_position is not None):
+    if checked and forced_position is not None:
         # 人工选中的肩点允许偏离峰顶，但实际采点本身须过阈值。保留自动搜索证据。
         valid = meets_peak_threshold(peak_height, search["minimum"], lower_peak, minimum_ratio)
         search.update(automatic_found=search["found"], selected_peak=peak_height, selected_valid=valid,

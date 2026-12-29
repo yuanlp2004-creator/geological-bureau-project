@@ -9,7 +9,7 @@ from ..methods import MethodDomainError
 from ..spectral_lines import exposure_interval
 from ..spectrum_calibration import LegacyLineLocator
 from .algorithms import evaluate_curve
-from .candidate import calculate_candidate, validate_internal_standard
+from .candidate import calculate_candidate, peak_fallback_reason, validate_internal_standard
 from .curve_range import curve_range_status
 from .curves import fit_standard_points, published_line_curves
 from .errors import AnalysisError
@@ -56,6 +56,24 @@ def acquired_source(db, methods, version, sample_id):
     return locate, values_for, saved
 
 
+def preview_centers(lines, bands, locate, saved, centers):
+    """Replace only edited turns for this read. An empty turn restores method centers."""
+    sizes = {(band.get("turn_index") or 0, band["ccd_index"]): band["points_count"] for band in bands}
+    if centers.keys() - {turn for turn, _ in sizes}:
+        raise AnalysisError("analysis_preview_turn_invalid", "样品没有指定的转角", status_code=422)
+    by_id = {str(line.get("source_line_id", line["id"])): line for line in lines}
+    result = {key: point for key, point in saved.items() if point["turn_index"] not in centers}
+    for turn, positions in centers.items():
+        for key, point in positions.items():
+            target = locate(by_id[key]) if key in by_id else None
+            if (target is None or (target[0] or 0) != turn
+                    or not 0 <= point < sizes.get((turn, target[1]), 0)):
+                raise AnalysisError("analysis_preview_center_invalid", "校正中心须位于本转角对应谱线的 CCD 内",
+                                    status_code=422, details={"line_id": key, "turn_index": turn})
+            result[key] = {"turn_index": turn, "ccd_index": target[1], "point_index": point}
+    return result
+
+
 def calculate_preview(db, version, locate, values_for, saved_positions=None, *, observe_frame=False):
     conditions = version.payload["conditions"]
     profile = calculation_profile(conditions)
@@ -74,7 +92,7 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
         if target is None:
             raise AnalysisError("analysis_line_outside_ccd", "谱线不在该谱图的 CCD 覆盖范围内")
         turn, ccd, expected = target
-        saved = AnalysisInputs._saved_point(saved_positions or {}, identifier, ccd,
+        saved = AnalysisInputs._saved_point(saved_positions or {}, line.get('source_line_id', identifier), ccd,
                                             {'turn_index': turn} if turn is not None else None)
         values = values_for(turn, ccd, interval)
         if not values:
@@ -82,14 +100,18 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
         offsets = turn_offsets.setdefault(turn, {})
 
         def measure(target):
+            weak_internal = False
             if not observe_frame and target.get("internal_standard_mode") == "line":
                 internal_id = str(target.get("internal_standard_line_id"))
                 internal = previous.get(internal_id)
                 if internal and indexed_lines[internal_id][1]["line_type"] != "internal_standard":
                     internal = None
-                validate_internal_standard(target, internal, profile)
-            return calculate_candidate(target, lines, 0, position, ccd, expected, values, offsets, previous, profile, None,
-                                       fixed_position=saved)
+                weak_internal = validate_internal_standard(target, internal, profile, allow_peak_fallback=True)
+            result = calculate_candidate(target, lines, 0, position, ccd, expected, values, offsets, previous,
+                                         profile, None, search_center=saved)
+            if not observe_frame and target["line_type"] == "analysis":
+                result["peak_fallback"] = peak_fallback_reason(target, lines, result, weak_internal)
+            return result
 
         try:
             measured = measure(line)
@@ -116,6 +138,7 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
                "raw_intensity": None, "peak_found": None}
         if quantitative:
             rows.append(row)
+        fallback_reason = None
         try:
             interval = exposure_interval(line, conditions)
             row['exposure_interval'] = interval
@@ -133,7 +156,7 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
             prior[identifier] = measured
             turn = locations[identifier][0]
             search = measured['intermediates']['search']
-            if search["found"] and search["peak"] > 0 and search["peak"] > search["minimum"]:
+            if search["found"]:
                 turn_offsets[turn][identifier] = measured["peak_position"] - measured["corrected_expected_position"]
             if quantitative:
                 found = search['found']
@@ -144,7 +167,8 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
                     if observe_frame:
                         raise AnalysisError('analysis_frame_saturated', '峰位达到 ADC 上限，信号可能饱和')
                     raise AnalysisError(*SATURATION_ERROR)
-                if not found:
+                fallback_reason = measured.get("peak_fallback")
+                if not found and (observe_frame or not (fallback_reason or measured.get("calculation_error"))):
                     raise AnalysisError('analysis_frame_peak_missing', '扫描窗口内未找到满足方法阈值的峰')
                 if observe_frame and internal_id in previous:
                     if not previous[internal_id]['intermediates']['search']['found']:
@@ -182,12 +206,19 @@ def calculate_preview(db, version, locate, values_for, saved_positions=None, *, 
                 elif row.get("content_status") in {"above", "below"}:
                     row["message"] = "浓度高于标准点上限" if row["content_status"] == "above" else "浓度低于标准点下限"
                     row["code"] = "analysis_content_out_of_range"
+                if fallback_reason:
+                    row["peak_fallback"] = fallback_reason
+                    row["code"] = "analysis_peak_fallback"
+                    row["message"] = "；".join(filter(None, (
+                        fallback_reason, "按当前点位估算，正式报告前须人工确认", row["message"])))
         except (AnalysisError, AcquisitionError, MethodDomainError) as exc:
             row["code"] = exc.code
             row["message"] = ("缺少可用标准曲线，且有效的强度–浓度标准点不足"
                               if exc.code == "analysis_curve_points_insufficient" else exc.message)
             if exc.code in {"analysis_internal_standard_missing", "analysis_frame_internal_peak_missing"}:
                 row["message"] = internal_standard_diagnostic(line, lines, exc.message)
+            elif fallback_reason:
+                row["message"] = f'{fallback_reason}；{row["message"]}'
         except ArithmeticError:
             row["code"] = "analysis_curve_result_invalid"
             row["message"] = "拟合结果超出可显示范围"

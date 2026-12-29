@@ -441,7 +441,8 @@ class CaptureProgress:
             "|".join(row["result_sha256"] or "" for row in sample_hashes).encode("ascii")
         ).hexdigest()
         corrections = compensation_notices(db, task_id, winners=accepted_attempts)
-        message = '全部采集完成'
+        queued = task["queue_id"] is not None and task["queue_item_id"] is not None and task["sample_kind"] != "preheat"
+        message = '本样号采集完成' if queued else '全部采集完成'
         if corrections:
             message += '，' + (corrections[0] if len(corrections) == 1 else f'含 {len(corrections)} 次缺帧补偿')
         db.execute(
@@ -449,7 +450,7 @@ class CaptureProgress:
             "completed_at=?, last_message=?, updated_at=? WHERE id=?",
             (completed_repeats, task_hash, utc_now(), message, utc_now(), task_id),
         )
-        if task["queue_id"] is not None and task["queue_item_id"] is not None and task["sample_kind"] != "preheat":
+        if queued:
             self.repository.sample_queues.attach_acquisition(
                 int(task["queue_id"]),
                 int(task["queue_item_id"]),

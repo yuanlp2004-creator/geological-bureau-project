@@ -17,6 +17,7 @@ type Props = {
 
 const reasons = {
   accept: '人工复核后接受当前重复性提示',
+  confirmPeak: '人工复核后确认采用该次参考值，计入均值并用于正式报告',
   exclude: '重复测量复核后剔除',
   restore: '恢复原始重复测量',
 }
@@ -24,7 +25,10 @@ const reasons = {
 // 重新编号的分析副本按组位置区分同名样品，原批次沿用采集任务。
 const groupId = (group: AnalysisQcGroup) => group.sample_group_position ?? group.acquisition_task_id
 
-const invalidReason = (member: AnalysisQcMember) => member.saturated ? '信号饱和'
+const needsReview = (member: AnalysisQcMember) =>
+  member.included && member.peak_fallback && !member.peak_confirmed && !member.saturated
+
+const invalidReason = (member: AnalysisQcMember) => member.saturated ? '信号饱和' : member.peak_fallback ? null
   : member.invalid_internal_standard ? '内标无效' : member.invalid_peak ? '分析线缺峰' : null
 
 function reading(value: number | null, digits = 5) {
@@ -63,32 +67,37 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
   const stats = group.statistics
   const reviewable = qcGroups.filter(item => item === group || qcGroupBlocksPublishing(item) || qcGroupReviewed(item))
   const current = group.members.find(member => member.line_result_id === selectedId)
-    ?? group.members.find(member => !member.included) ?? group.members[0]
+    ?? group.members.find(needsReview) ?? group.members.find(member => !member.included) ?? group.members[0]
   const canAccept = writable && stats.effective_count > 0 && !qcHasInvalidMeasurement(group)
   const canExclude = (member: AnalysisQcMember) =>
-    member.included && stats.effective_count > (invalidReason(member) ? 0 : 1)
+    member.included && stats.effective_count > (invalidReason(member) || needsReview(member) ? 0 : 1)
   const reportError = (failure: unknown) =>
     setError(failure instanceof Error ? failure.message : '数据检查失败，请重新统计')
 
   const save = async (action: keyof typeof reasons | 'recalculate', member?: AnalysisQcMember) => {
     if (!writable || !snapshot) return
     if (action === 'accept' && (!blocked || !canAccept)) return
+    if (action === 'confirmPeak' && (!member || !needsReview(member))) return
     if (action === 'exclude' && (!member || !canExclude(member))) return
     if (action === 'restore' && (!member || member.included)) return
     setError('')
-    if (action !== 'accept') setHeldGroupId(groupId(group))
+    if (action !== 'accept' && action !== 'confirmPeak') setHeldGroupId(groupId(group))
     const saved = await mutate(() => action === 'recalculate'
       ? api.recalculateAnalysisQuality(token, selected.id)
       : api.decideAnalysisQuality(token, selected.id, {
           acquisition_task_id: group.acquisition_task_id,
           sample_group_position: group.sample_group_position,
-          qc_snapshot_id: action === 'accept' ? snapshot.id : undefined,
+          qc_snapshot_id: action === 'accept' || action === 'confirmPeak' ? snapshot.id : undefined,
           line_id: group.line_id,
-          action,
+          action: action === 'confirmPeak' ? 'accept' : action,
+          confirm_peak_fallback: action === 'confirmPeak' || undefined,
           line_result_id: member?.line_result_id ?? null,
           reason: reasons[action],
         }), '', undefined, reportError)
-    if (saved && action === 'accept') setHeldGroupId(null)
+    if (saved && (action === 'accept' || action === 'confirmPeak')) {
+      setSelectedId(null)
+      setHeldGroupId(null)
+    }
   }
 
   return (
@@ -129,8 +138,12 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
                       <td>{member.repeat_index + 1}</td>
                       <td>{invalid
                         ? <span title="无有效定量强度，请在测量结果中复核原始峰值">—</span>
-                        : <span title={String(member.value)}>{reading(member.value, 6)}</span>}</td>
-                      <td>{!member.included ? '已剔除' : invalid ?? '有效'}</td>
+                        : <span className={member.included && member.peak_fallback ? 'review-value' : undefined}
+                            title={member.peak_fallback || String(member.value)}>{reading(member.value, 6)}</span>}</td>
+                      <td>{!member.included ? '已剔除' : invalid ?? (member.peak_fallback
+                        ? <span className={member.peak_confirmed ? undefined : 'review-value'} title={member.peak_fallback}>
+                            {member.peak_confirmed ? '已确认' : '待复核'}
+                          </span> : '有效')}</td>
                     </tr>
                   )
                 })}
@@ -152,7 +165,7 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
           {blocked ? group.warnings.map(warningText).join('，') || '本组无有效重复，请恢复或重新测量'
             : group.warning_accepted && group.warnings.length ? `已接受提示　${group.warnings.map(warningText).join('，')}` : '本组检查通过'}
         </div>
-        {qcHasInvalidMeasurement(group) &&
+        {qcHasInvalidMeasurement(group) && !group.members.some(needsReview) &&
           <p>本线暂不能拟合。关闭后可切换至其他谱线继续复核，合并结果前须处理所有异常。</p>}
         {!canQuality && <p role="note">当前账户只能查看，请由有重复质控权限的人员处理。</p>}
         {error && <p role="alert">{error}</p>}
@@ -163,12 +176,15 @@ export function AnalysisQuality({ selected, busy, canQuality, mutate, token, qcG
             onClick={() => void save('restore', current)}>恢复</button>
           <button type="button" className="secondary-button" accessKey="n" disabled={!writable || !current || !canExclude(current)}
             onClick={() => void save('exclude', current)}>剔除</button>
-          <button type="button" className="primary-button" accessKey="o" disabled={busy || (blocked && !canAccept)}
+          {current && needsReview(current) ?
+            <button type="button" className="primary-button" disabled={!writable}
+              onClick={event => { if (event.detail <= 1) void save('confirmPeak', current) }}>确认采用参考值</button>
+          : <button type="button" className="primary-button" accessKey="o" disabled={busy || (blocked && !canAccept)}
             onClick={event => {
               if (event.detail > 1) return
               if (blocked) void save('accept')
               else setHeldGroupId(null)
-            }}>{blocked ? '接受提示' : '确定'}</button>
+            }}>{blocked ? '接受提示' : '确定'}</button>}
         </footer>
       </div>
     </ViewerDialog>

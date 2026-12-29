@@ -9,6 +9,7 @@ from ...db import Database, utc_now
 from ..devices import DeviceProfiles
 from ..sample_queues import SampleQueueError, SampleQueueService, normalize_name
 from .codec import average_points
+from .queue_progress import FORMAL_QUEUE_TASK, VISIBLE_TASK, queue_summaries
 from .sample_list import require_visible, sample_order
 from .monitoring import normalize_monitoring_config
 from .monitoring_repository import (
@@ -266,9 +267,21 @@ class AcquisitionRepository:
             result["last_event"] = event
         return result
 
+    def get_task(self, task_id: int, *, include_points: bool = False) -> dict[str, Any]:
+        # Keep this lookup off the per-frame _task_dict path.
+        with self.database.read() as db:
+            db.execute('BEGIN')
+            task = self._task_dict(task_id, db, include_points=include_points)
+            if task['queue_id'] is not None:
+                summary = queue_summaries(db, {task['queue_id']}).get(task['queue_id'])
+                if summary and task_id in summary.task_ids:
+                    task['queue_progress'] = summary.progress
+            return task
+
     def list_tasks(self, limit: int = 50, *, task_kind: str | None = None,
                    include_discarded: bool = True, offset: int = 0, search: str | None = None,
-                   sample_session_id: str | None = None) -> list[dict[str, Any]]:
+                   sample_session_id: str | None = None, queue_id: int | None = None,
+                   group_by_queue: bool = False) -> list[dict[str, Any]]:
         if task_kind is not None and task_kind not in _TASK_KINDS:
             raise AcquisitionError("acquisition_task_kind_invalid", "采集类型必须是 evaporation 或 sample")
         filters = ["task_kind=?"] if task_kind is not None else []
@@ -276,29 +289,49 @@ class AcquisitionRepository:
         if sample_session_id:
             filters.append("t.task_kind='sample' AND json_extract(t.excitation_condition_json, '$.sample_session_id')=?")
             args.append(sample_session_id)
-        if search and search.strip():
-            filters.append("""(instr(lower(t.name), lower(?)) > 0 OR instr(lower(t.sample_name), lower(?)) > 0
-                OR EXISTS(SELECT 1 FROM acquisition_samples s JOIN acquisition_sample_numbers n ON n.sample_id=s.id
-                          WHERE s.task_id=t.id AND instr(lower(n.number_name), lower(?)) > 0))""")
-            args.extend([search.strip()] * 3)
-        if not include_discarded:
-            filters.append("""t.discarded_at IS NULL AND (
-                NOT EXISTS(SELECT 1 FROM acquisition_samples s
-                    JOIN acquisition_sample_disposals d ON d.sample_id=s.id WHERE s.task_id=t.id)
-                OR EXISTS(SELECT 1 FROM acquisition_samples s WHERE s.task_id=t.id
-                    AND NOT EXISTS(SELECT 1 FROM acquisition_sample_disposals d WHERE d.sample_id=s.id))
-            )""")
-        clause = " WHERE " + " AND ".join(filters) if filters else ""
+        if queue_id is not None:
+            filters.append(f"{FORMAL_QUEUE_TASK} AND t.queue_id=?")
+            args.append(queue_id)
+        grouped = group_by_queue and queue_id is None and not sample_session_id and task_kind != 'evaporation'
+        if grouped:
+            filters.append("NOT (t.task_kind='sample' AND t.sample_kind='preheat')")
+        if grouped or not include_discarded:
+            filters.append(VISIBLE_TASK)
         with self.database.read() as db:
-            ids = [
-                row[0]
-                for row in db.execute(
-                    f"SELECT id FROM acquisition_tasks t{clause} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
-                    (*args, max(1, min(int(limit), 200)), max(0, int(offset))),
-                ).fetchall()
-            ]
-            order = sample_order(db) if ids and task_kind != 'evaporation' else {}
-            return [self._task_dict(task_id, db, order=order) for task_id in ids]
+            db.execute('BEGIN')
+            if search and search.strip():
+                term = search.strip()
+                match = """instr(lower(t.name), lower(?)) > 0 OR instr(lower(t.sample_name), lower(?)) > 0
+                    OR EXISTS(SELECT 1 FROM acquisition_samples s JOIN acquisition_sample_numbers n ON n.sample_id=s.id
+                              WHERE s.task_id=t.id AND instr(lower(n.number_name), lower(?)) > 0)"""
+                args.extend([term] * 3)
+                if grouped:
+                    match += " OR t.queue_id IN (SELECT value FROM json_each(?))"
+                    args.append(json.dumps(self.sample_queues.matching_queue_ids(db, term)))
+                filters.append(f"({match})")
+            clause = " WHERE " + " AND ".join(filters) if filters else ""
+            # Group before paging. Unbound samples keep independent rows; a search hit on
+            # any member is later expanded against the whole queue, not just this page.
+            query = f"SELECT t.id,t.queue_id,t.updated_at FROM acquisition_tasks t{clause}"
+            if grouped:
+                query = f"""SELECT id,queue_id,updated_at FROM (
+                    SELECT t.id,t.queue_id,t.updated_at,
+                        ROW_NUMBER() OVER (PARTITION BY COALESCE(t.queue_id,-t.id)
+                                           ORDER BY t.updated_at DESC,t.id DESC) AS rank
+                    FROM acquisition_tasks t{clause}) WHERE rank=1"""
+            rows = db.execute(f"{query} ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?",
+                              (*args, max(1, min(int(limit), 200)), max(0, int(offset)))).fetchall()
+            summaries = queue_summaries(db, {row['queue_id'] for row in rows if row['queue_id'] is not None})
+            order = sample_order(db) if rows and task_kind != 'evaporation' else {}
+            tasks = []
+            for row in rows:
+                summary = summaries.get(row['queue_id'])
+                task_id = summary.representative_id if grouped and summary else row['id']
+                task = self._task_dict(task_id, db, order=order)
+                if summary and task_id in summary.task_ids:
+                    task['queue_progress'] = summary.progress
+                tasks.append(task)
+            return tasks
 
     @staticmethod
     def analysis_sample_options(db: sqlite3.Connection) -> list[dict[str, Any]]:

@@ -48,7 +48,19 @@ def test_batch_numbering_isolated_and_revision_bound(client_state):
     assert other != path
     assert call(other)['records'][0]['sample_no'] == -1
     assert call(path) == snapshot
-    named = call(path, {'revision': snapshot['revision'],
+    group = f"session:{session}:{first['method_version_id']}:{first['storage_mode']}"
+    files = call('/spectra/files?kind=sample')
+    assert [(row['key'], row['record_count']) for row in files if row['key'] == group] == [(group, 3)]
+    assert len([row for row in files if row['key'].startswith('session:')]) == 2
+    records = '/spectra/records?group=' + group
+    page = call(records + '&limit=2') + call(records + '&limit=2&offset=2')
+    assert [row['id'] for row in page] == [row['record_id'] for row in snapshot['records']]
+    assert [row['sample_no'] for row in page] == [1, 1, 2]
+    assert all(row['file_group_key'] == group for row in page)
+    assert call(f"/spectra/records?group=task:{retry['id']}") == page[2:]
+    group_numbers = '/spectra/sample-numbers?group=' + group
+    assert call(group_numbers) == snapshot
+    named = call(group_numbers, {'revision': snapshot['revision'],
                         'entries': [{'name': 'R01', 'repeats': 2}, {'name': 'R02', 'repeats': 1}]}, 'PUT')
     assert call(path) == named
     assert call('/spectra/sample-numbers?group=task:' + str(retry['id']))['records'][0]['sample_name'] == 'R02'

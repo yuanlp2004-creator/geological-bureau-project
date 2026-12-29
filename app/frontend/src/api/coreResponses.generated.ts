@@ -120,6 +120,7 @@ export type AcquisitionInterventionResponse = {
   "progress": number
   "queue_id": number | null
   "queue_item_id": number | null
+  "queue_progress"?: AcquisitionQueueProgress
   "repeat_count": number
   "result_sha256": string | null
   "sample_kind": "evaporation" | "blank" | "normal" | "standard" | "test" | "preheat"
@@ -208,6 +209,17 @@ export type AcquisitionProfileResponse = {
   [key: string]: unknown
 }
 
+export type AcquisitionQueueProgress = {
+  "completed": number
+  "next_item_id": number | null
+  "next_sample_name": string | null
+  "queue_name": string
+  "resume_task_id": number | null
+  "task_count": number
+  "total": number
+  [key: string]: unknown
+}
+
 export type AcquisitionSampleResponse = {
   "bands": Array<AcquisitionBandSummary>
   "compensation_notice"?: string
@@ -281,6 +293,7 @@ export type AcquisitionTaskResponse = {
   "progress": number
   "queue_id": number | null
   "queue_item_id": number | null
+  "queue_progress"?: AcquisitionQueueProgress
   "repeat_count": number
   "result_sha256": string | null
   "sample_kind": "evaporation" | "blank" | "normal" | "standard" | "test" | "preheat"
@@ -574,6 +587,7 @@ export type AnalysisCurveSamplePreview = {
   "content_status"?: "below" | "within" | "above" | null
   "intensity": number | null
   "management_sample": boolean
+  "peak_fallback"?: string
   "range_label"?: string
   "range_limited"?: boolean
   "range_max"?: number
@@ -740,6 +754,7 @@ export type AnalysisMergedValue = {
   "element": string
   "intensity": number
   "line_id": string
+  "peak_fallback"?: string
   "range_label"?: string
   "range_limited"?: boolean
   "range_max"?: number
@@ -851,6 +866,8 @@ export type AnalysisQcMember = {
   "invalid_peak"?: boolean
   "last_decision_id": number | null
   "line_result_id": number
+  "peak_confirmed"?: boolean
+  "peak_fallback"?: string
   "repeat_index": number
   "sample_position": number
   "saturated"?: boolean
@@ -905,6 +922,7 @@ export type AnalysisReferenceSample = {
   "eligible": boolean
   "intensity": number | null
   "management_sample": boolean
+  "peak_fallback"?: string
   "range_label"?: string
   "range_limited"?: boolean
   "range_max"?: number
@@ -1103,6 +1121,7 @@ export type AnalysisSpectrumLine = {
   "id": string
   "line_type"?: string | null
   "point": number
+  "source_line_id"?: string | null
   "turn_index"?: number
   "wavelength_nm": number
   [key: string]: unknown
@@ -2247,6 +2266,7 @@ export type SpectrumConcentrationRow = {
   "expected_point_index": number | null
   "line_id": string
   "message": string | null
+  "peak_fallback"?: string
   "peak_found": boolean | null
   "point_index": number | null
   "quantitative_signal"?: number | null
@@ -2602,6 +2622,7 @@ export type CoreResponses = {
   "POST /api/v1/acquisitions/tasks/{task_id}/start": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/step": AcquisitionTaskResponse
   "POST /api/v1/acquisitions/tasks/{task_id}/stop": AcquisitionTaskResponse
+  "POST /api/v1/analyses/completed-samples/{sample_id}/concentrations": CompletedSampleConcentrations
   "POST /api/v1/analyses/legacy-sources": AnalysisLegacyImportResponse
   "POST /api/v1/analyses/runs": AnalysisRunResponse
   "POST /api/v1/analyses/runs/{run_id}/cancel": AnalysisRunResponse

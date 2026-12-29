@@ -91,6 +91,16 @@ def test_committed_burn_frames_stay_observable_until_full_exposure_and_dark_are_
     assert row['quantitative_signal'] == pytest.approx((800 / 2 - 10 / 0.5) - (20 / 2 - 2 / 0.5))
     assert row['concentration'] == pytest.approx(37.4)
     assert copper(frame(0))['code'] == 'analysis_frame_exposure_incomplete'
+    # The saved center moves both detector windows, not the measured intensity.
+    client.put(base + '/saved-positions', headers=headers, json={
+        'turn_index': 0, 'repeat_index': 0, 'positions': {'A-none': 897}, 'previous_positions': {},
+    }).raise_for_status()
+    shifted = copper(frame(1))
+    assert (shifted['expected_point_index'], shifted['point_index']) == (897, 900)
+    assert shifted['raw_intensity'] == 1000 and shifted['concentration'] == pytest.approx(37.4)
+    snapshot = runtime.acquisition_service().measurement_snapshot(task_id)
+    measured = runtime.analysis_service().measurement_results(snapshot)
+    assert next(r for r in measured['rows'] if r['line_id'] == 'A-none')['peak_position'] == 900
     with runtime.database.read() as db:
         assert not db.execute('SELECT 1 FROM analysis_runs').fetchone()
         assert not db.execute('SELECT 1 FROM analysis_curve_snapshots').fetchone()

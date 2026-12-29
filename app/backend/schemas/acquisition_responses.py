@@ -180,6 +180,16 @@ class AcquisitionDeviceEvent(OpenResponse):
     details: AcquisitionEventDetails = None
 
 
+class AcquisitionQueueProgress(OpenResponse):
+    queue_name: str
+    completed: int
+    total: int
+    task_count: int
+    next_item_id: int | None
+    next_sample_name: str | None
+    resume_task_id: int | None
+
+
 class AcquisitionTaskResponse(OpenResponse):
     id: int
     task_kind: Literal["evaporation", "sample"]
@@ -193,6 +203,7 @@ class AcquisitionTaskResponse(OpenResponse):
     method_version: int | None
     queue_id: int | None
     queue_item_id: int | None
+    queue_progress: AcquisitionQueueProgress = None
     sample_name: str
     sample_kind: SampleKind
     name_length: Literal[10, 12, 20]

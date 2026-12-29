@@ -76,8 +76,9 @@ export function CaptureMeasurement({ observation }: { observation: ReturnType<ty
           <td>{row.raw_intensity == null ? '—' : formatAnalysisValue(row.raw_intensity, 0)}</td>
           <td>{row.diagnostic && <div>{row.diagnostic}</div>}
             {row.concentration == null ? row.message ?? '无法估值' : <>
-              {formatAnalysisValue(row.concentration, row.decimal_places)} {row.unit} · 曝光 {row.reference_interval.join('–')} 帧
-              {row.message ? ` · ${row.message}` : ''}
+              <span className={row.peak_fallback || row.range_label ? 'review-value' : undefined} title={row.message ?? undefined}>
+                {formatAnalysisValue(row.concentration, row.decimal_places)} {row.unit}
+              </span> · 曝光 {row.reference_interval.join('–')} 帧
             </>}</td>
         </tr>)}</tbody></table></div>
     </details>}

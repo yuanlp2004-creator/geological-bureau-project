@@ -80,8 +80,8 @@ class OutputSources:
         self.analysis = analysis
         self.full_time = full_time
 
-    def options(self, tab, *, include_analysis, include_pdt):
-        result = self.full_time.options() if tab == 'full-time' else {'sources': []}
+    def options(self, tab, *, include_analysis, include_pdt, requested=None):
+        result = self.full_time.options(requested) if tab == 'full-time' else {'sources': []}
         with self.database.read() as db:
             sources = result['sources']
             if tab != 'full-time' and include_analysis:
@@ -96,7 +96,7 @@ class OutputSources:
         return result
 
     def select(self, tab, source_id, actor, **access):
-        result = self.options(tab, **access)
+        result = self.options(tab, requested=source_id, **access)
         sources = result['sources']
         for index, item in enumerate(sources):
             if item['id'] == source_id:

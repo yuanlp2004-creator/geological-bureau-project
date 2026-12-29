@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from .rules import (_analysis_lines, _base_curve_points, _qc_group_publishable, blocking_measurement_warning,
-                    check_standard_sources, method_baseline)
+                    check_standard_sources, method_baseline, reviewed_peak_notes)
 
 import json
 import math
@@ -344,6 +344,7 @@ class CurveService:
                     pass
             rows.append({"sample_name": group["sample_name"], "intensity": intensity,
                          "calculated_value": calculated, "management_sample": group.get("management_sample", False),
+                         **reviewed_peak_notes(group),
                          **curve_range_status(fit, intensity, coordinate, calculated)})
         return rows
 
@@ -816,6 +817,8 @@ class CurveService:
                     details={"line_ids": stale},
                 )
             candidates: dict[tuple[int, str], list[dict[str, Any]]] = {}
+            reviewed = {(group.get("sample_group_position", group["acquisition_task_id"]), group["line_id"]):
+                        reviewed_peak_notes(group) for group in groups}
             sample_meta: dict[int, dict[str, Any]] = {}
             line_by_id = {str(line["id"]): line for line in lines}
             for line_id, snapshot_id in active.items():
@@ -847,6 +850,7 @@ class CurveService:
                             "wavelength_nm": float(line["wavelength_nm"]),
                             "curve_snapshot_id": snapshot_id,
                             "value": float(row["calculated_value"]),
+                            **reviewed.get((group_key, line_id), {}),
                             "unit": line.get("unit", ""),
                             "decimal_places": line.get("decimal_places", 2),
                             "intensity": float(row["intensity"]),

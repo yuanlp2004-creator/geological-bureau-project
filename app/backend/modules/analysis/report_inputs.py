@@ -93,6 +93,11 @@ class AnalysisReportReader:
         db = self._connection
         qc = AnalysisRepository._latest_qc(db, run_id, required=False)
         quality = {key: qc[key] for key in ('id', 'publishable')} if qc is not None else None
+        if qc and not quality["publishable"]:
+            quality["pending_peak_review"] = any(
+                m["included"] and m.get("peak_fallback") and not m.get("peak_confirmed")
+                for g in json.loads(qc["groups_json"]) for m in g["members"]
+            )
         merge = db.execute(
             "SELECT * FROM analysis_result_merges WHERE run_id=? ORDER BY sequence DESC LIMIT 1", (run_id,)
         ).fetchone()

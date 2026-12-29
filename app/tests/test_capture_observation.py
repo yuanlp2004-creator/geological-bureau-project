@@ -42,6 +42,11 @@ def test_saved_capture_positions_are_for_one_repeat_and_turn_and_frozen_in_new_a
         line_id = line['id']
         point = line['point_index'] + 1
         patch = {'turn_index': 1, 'repeat_index': 0, 'positions': {line_id: point}, 'previous_positions': {}}
+        url = f"/api/v1/analyses/completed-samples/{sample['id']}/concentrations"
+        turn = {'turn_index': 1, 'positions': {line_id: point}}
+        assert client.post(url, json={'turns': [{**turn, 'turn_index': 0}]}).status_code == 422
+        trial = client.post(url, json={'turns': [turn]}).raise_for_status().json()
+        assert client.get(f'{root}/observation-lines?turn_index=1&repeat_index=0').json()['saved_positions'] == {}
         assert client.put(f'{root}/saved-positions', json={**patch, 'turn_index': 0}).status_code == 422
         assert client.put(f'{root}/saved-positions', json={**patch, 'repeat_index': 1}).status_code == 409
         assert client.put(f'{root}/saved-positions', json={**patch, 'positions': {line_id: 999999}}).status_code == 422
@@ -49,6 +54,9 @@ def test_saved_capture_positions_are_for_one_repeat_and_turn_and_frozen_in_new_a
         assert client.put(f'{root}/saved-positions', json={**patch, 'positions': {line_id: point + 1}}).status_code == 409
         assert client.get(f'{root}/observation-lines?turn_index=0&repeat_index=0').json()['saved_positions'] == {}
         assert client.get(f'{root}/observation-lines?turn_index=1&repeat_index=0').json()['saved_positions'] == {line_id: point}
+        assert client.get(url).raise_for_status().json() == trial
+        preview = next(item for item in trial['rows'] if item['line_id'] == line_id)
+        assert preview['peak_found'] and preview['point_index'] == 905
         run = analysis.create_run(payload)
         assert next(row for row in analysis.spectrum(run['id'], 0, acquisition)['lines'] if row['id'] == line_id)['point'] == point
         original = next(row for row in analysis.spectrum(old_run['id'], 0, acquisition)['lines'] if row['id'] == line_id)
@@ -63,7 +71,9 @@ def test_saved_capture_positions_are_for_one_repeat_and_turn_and_frozen_in_new_a
         result = analysis.step(run['id'])
     assert result['status'] == 'completed'
     row = next(row for row in result['line_results'] if row['line_id'] == str(line_id))
-    assert row['peak_position'] == row['intermediates']['saved_capture_position'] == point
+    assert row['intermediates']['saved_capture_position'] == point == 901
+    assert row['peak_position'] == row['intermediates']['search']['position'] == preview['point_index']
+    assert row['intermediates']['search']['found']
     assert row['intermediates']['turn_index'] == 1
     task = finish_repeat(acquisition, task['id'])
     assert task['completed_repeats'] == 2

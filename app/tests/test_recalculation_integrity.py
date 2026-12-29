@@ -155,14 +155,26 @@ def test_saved_position_changes_the_recalculation_key_and_preserves_the_prior_ex
     with runtime.database.write() as db:
         observer = CaptureObservation(runtime.acquisition_service(), db, int(before["acquisition_task_id"]), 0)
         observer.save_positions(0, {"A-none": 903}, {}, None)
+    # A pre-fix batch may have the exact same stored coordinates but took the
+    # intensity at that point. Its cache key must not serve a new peak search.
+    current_sha = recalculation._sha
+    with monkeypatch.context() as previous:
+        def prior_sha(data):
+            if isinstance(data, dict) and "recalculation_revision" in data:
+                data = {key: value for key, value in data.items() if key != "saved_position_mode"}
+            return current_sha(data)
+
+        previous.setattr(recalculation, "_sha", prior_sha)
+        fixed_batch = recalculate(b)
     second = recalculate(b)
-    assert second["id"] != first["id"] and recalculate(b)["id"] == second["id"]
+    assert second["id"] not in {first["id"], fixed_batch["id"]}
+    assert recalculate(b)["id"] == second["id"]
     assert recalculate("recalc:" + first["id"])["status"] == "blocked"
     alone = _csv(service, second, tmp_path)[0]
     combined = _csv(service, recalculate(a, b), tmp_path)
     assert alone == next(row for row in combined if row["source_record_id"] == b) | {"source_id": alone["source_id"]}
-    assert alone["ccd_point"] == "904" and alone["position_source"] == "saved_capture"
-    assert float(alone["calculated_value"]) == pytest.approx((800 / 3 - 10) / 10)
+    assert alone["ccd_point"] == "903" and alone["position_source"] == "saved_capture"
+    assert float(alone["calculated_value"]) == pytest.approx(79)
     assert _csv(service, first, tmp_path)[0] == before
 
 

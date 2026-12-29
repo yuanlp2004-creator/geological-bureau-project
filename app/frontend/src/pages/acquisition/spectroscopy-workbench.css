@@ -146,6 +146,7 @@
 :root .app-shell .capture-record-table th:first-child { width: 42px; }
 :root .app-shell .capture-record-table :is(th, td) { padding: 5px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 :root .app-shell .capture-record-table button { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; padding: 3px 0; border: 0; background: transparent; color: var(--ink); text-align: left; }
+:root .app-shell .spectroscopy-records[data-record-kind='sample'] .capture-record-table button[aria-pressed] { align-items: center; text-align: center; }
 :root .app-shell .capture-record-table strong { font-size: 12px; overflow-wrap: anywhere; font-weight: 500; }
 :root .app-shell .capture-record-table small { font-size: 10px; color: var(--muted); }
 :root .app-shell .capture-record-table tr[aria-selected="true"] { background: var(--ui-soft); }

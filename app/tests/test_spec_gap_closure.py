@@ -171,7 +171,7 @@ def test_standards_reuse_whole_set_and_legacy_merge():
     assert merge_legacy_lines([{**low, 'value': 5}, high])['line_id'] == 'low'
 
 
-def _sample_chain(tmp_path, exposure_mode='line_interval'):
+def _sample_chain(tmp_path, exposure_mode='line_interval', *, lower_peak=100):
     database = Database(tmp_path / 'spec-gap.sqlite3')
     database.initialize()
     from backend.auth import AuthService
@@ -188,7 +188,7 @@ def _sample_chain(tmp_path, exposure_mode='line_interval'):
         'calculation_profile': 'legacy_2_0_2', 'exposure_mode': exposure_mode,
         'angle_exposures': [{'angle_deg': 0, 'storage_mode': 'averaged', 'start_frame': 1, 'end_frame': 3}]
     }), 1)
-    line = SpectralLineInput(element='Cu', wavelength_nm=wave(900), lower_peak=100,
+    line = SpectralLineInput(element='Cu', wavelength_nm=wave(900), lower_peak=lower_peak,
         exposure_start_frame=1, exposure_end_frame=2, background_offset_points=20,
         standard_points=[{'name': f'S{i}', 'value': i, 'original_intensity': i * 90,
                          'adjusted_intensity': i * 100, 'intensity_valid': True} for i in range(1, 5)])

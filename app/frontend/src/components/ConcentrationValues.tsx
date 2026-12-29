@@ -18,7 +18,7 @@ export const previewErrors: Record<string, string> = {
 }
 
 function concentrationDisplay(row: ConcentrationRow) {
-  const failure = previewErrors[row.code ?? ''] ?? (row.peak_found === false ? '未检出峰' : null)
+  const failure = previewErrors[row.code ?? ''] ?? (row.peak_found === false && !row.peak_fallback ? '未检出峰' : null)
   if (failure || row.concentration == null || !Number.isFinite(row.concentration)) {
     return { status: failure ?? row.message ?? '无法估算', invalid: true }
   }
@@ -39,7 +39,7 @@ function concentrationDisplay(row: ConcentrationRow) {
     limit ? `按旧版规则${limit}的兼容值 ${value}，仅供参考` : '超出标定范围，仅供参考',
     signalStatus && contentStatus,
   ].filter(Boolean).join('\n')
-  if (limit) return { status: `${signalStatus}（${limit}）`, details }
+  if (limit) return { value: row.peak_fallback ? value : undefined, status: `${signalStatus}（${limit}）`, details }
   return { value, status: `${signalStatus ?? contentStatus}（估计值）`, details }
 }
 
@@ -50,13 +50,16 @@ export function ConcentrationValues({ preview, byWavelength = false }: { preview
  for (const { element } of rows) counts.set(element, (counts.get(element) ?? 0) + 1)
  return <ul aria-label="元素浓度">{(byWavelength ? displayLines(rows) : rows).map(row => {
    const { status, invalid, value, details } = concentrationDisplay(row)
+   const warning = value && (row.peak_fallback || status)
    const line = `${row.element} ${row.wavelength_nm} nm`
-   const title = [line, value, status, row.message, details, `${method_name}（版本 ${method_version}）`, method_notice].filter(Boolean).join('\n')
+   const center = row.expected_point_index == null ? null : `寻峰中心 ${row.expected_point_index + 1}`
+   const peak = row.point_index == null ? null : `${row.peak_found ? '峰位' : '取值点'} ${row.point_index + 1}`
+   const title = [line, value, status, center, peak, row.message || row.peak_fallback, details, `${method_name}（版本 ${method_version}）`, method_notice].filter(Boolean).join('\n')
    return <li key={row.line_id} title={title} aria-label={title}>
      <span>{row.element}{(counts.get(row.element) ?? 0) > 1 && ` ${Number(row.wavelength_nm.toFixed(4))} nm`}</span>
      <span className="spectrum-concentration-value">
-       {value}
-       {status && <span className={invalid ? 'spectrum-concentration-error' : 'spectrum-concentration-warning'}>{status}</span>}
+       {value ? warning ? <span className="review-value">{value}</span> : value
+         : <span className={invalid ? 'spectrum-concentration-error' : 'spectrum-concentration-warning'}>{status}</span>}
      </span>
    </li>
  })}</ul>
